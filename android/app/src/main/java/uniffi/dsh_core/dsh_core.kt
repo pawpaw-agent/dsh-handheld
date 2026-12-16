@@ -741,6 +741,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_events_stream(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_file_upload(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_open_stream(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_rpc(
@@ -812,6 +814,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_events_stream(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_file_upload(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`dataBase64`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_open_stream(`ptr`: Long,`endpoint`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_rpc(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -991,6 +995,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_events_stream() and 0xFFFF) != 23617) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_file_upload() and 0xFFFF) != 655) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_open_stream() and 0xFFFF) != 21200) {
@@ -1468,6 +1475,11 @@ public interface DshClientInterface {
     fun `eventsStream`(): DshStream
     
     /**
+     * Stage one file for a Session; returns `{receiptId, file}` JSON.
+     */
+    fun `fileUpload`(`sessionId`: kotlin.String, `dataBase64`: kotlin.String, `name`: kotlin.String?): kotlin.String
+    
+    /**
      * Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
      */
     fun `openStream`(`endpoint`: kotlin.String, `argsJson`: kotlin.String): DshStream
@@ -1663,6 +1675,26 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_events_stream(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Stage one file for a Session; returns `{receiptId, file}` JSON.
+     */
+    @Throws(DshException::class)override fun `fileUpload`(`sessionId`: kotlin.String, `dataBase64`: kotlin.String, `name`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_file_upload(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`dataBase64`),
+        FfiConverterOptionalString.lower(`name`),_status)
 }
     }
     )

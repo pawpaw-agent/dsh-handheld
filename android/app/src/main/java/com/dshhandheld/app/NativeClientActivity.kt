@@ -142,6 +142,15 @@ class NativeClientActivity : ComponentActivity() {
     fun sendPromptContent(sessionId: String, contentJson: String): String =
         ensureClient().sessionPromptContent(sessionId, contentJson, "queue")
 
+    fun uploadFile(sessionId: String, dataBase64: String, name: String): String {
+        val response = JSONObject(ensureClient().fileUpload(sessionId, dataBase64, name))
+        val receiptId = response.optString("receiptId")
+        if (receiptId.isEmpty()) {
+            throw IllegalStateException("fileUploads/upload did not return receiptId")
+        }
+        return receiptId
+    }
+
     fun createSession(workspaceId: String?): String {
         val root = JSONObject(ensureClient().sessionCreate(null, workspaceId, null))
         val sessionId = root.optString("sessionId")
@@ -228,10 +237,13 @@ data class NativeWorkspace(val workspaceId: String, val title: String, val path:
 
 data class NativePickedImage(val mime: String, val base64: String, val name: String)
 
+data class NativePickedFile(val name: String, val base64: String)
+
 data class NativeSearchItem(val sessionId: String, val snippet: String)
 
 private val IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
+private const val MAX_FILE_BYTES = 4 * 1024 * 1024
 
 data class NativeImageRef(val attachmentJson: String, val name: String)
 
@@ -731,6 +743,7 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var pendingImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
+    var pendingFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             scope.launch {
@@ -764,6 +777,33 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
         }
     }
 
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val picked = withContext(Dispatchers.IO) {
+                        val resolver = context.contentResolver
+                        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw IllegalStateException("无法读取所选文件")
+                        if (bytes.size > MAX_FILE_BYTES) {
+                            throw IllegalArgumentException("文件超过 4MB 上限")
+                        }
+                        val name = uri.lastPathSegment?.substringAfterLast('/')?.take(120) ?: "file"
+                        NativePickedFile(
+                            name = name,
+                            base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                        )
+                    }
+                    pendingFile = picked
+                    error = null
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    error = "选择文件失败：${t.message ?: t.javaClass.simpleName}"
+                }
+            }
+        }
+    }
     LaunchedEffect(session.sessionId) {
         var stream: DshStream? = null
         try {
@@ -995,23 +1035,44 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
         }
         Spacer(Modifier.height(8.dp))
         val attachedImage = pendingImage
-        if (attachedImage == null) {
-            TextButton(
-                enabled = !sending,
-                onClick = { imagePicker.launch("image/" + "*") },
-            ) { Text("添加图片") }
-        } else {
+        val attachedFile = pendingFile
+        if (attachedImage == null && attachedFile == null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "图片：${attachedImage.name} (${attachedImage.mime})",
-                    modifier = Modifier.weight(1f),
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                TextButton(enabled = !sending, onClick = { imagePicker.launch("image/" + "*") }) { Text("更换") }
-                TextButton(enabled = !sending, onClick = { pendingImage = null }) { Text("移除") }
+                TextButton(enabled = !sending, onClick = { imagePicker.launch("image/" + "*") }) { Text("添加图片") }
+                TextButton(enabled = !sending, onClick = { filePicker.launch("*" + "/" + "*") }) { Text("添加文件") }
+            }
+        } else {
+            if (attachedImage == null) {
+                TextButton(enabled = !sending, onClick = { imagePicker.launch("image/" + "*") }) { Text("添加图片") }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "图片：${attachedImage.name} (${attachedImage.mime})",
+                        modifier = Modifier.weight(1f),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(enabled = !sending, onClick = { imagePicker.launch("image/" + "*") }) { Text("更换") }
+                    TextButton(enabled = !sending, onClick = { pendingImage = null }) { Text("移除") }
+                }
+            }
+            if (attachedFile == null) {
+                TextButton(enabled = !sending, onClick = { filePicker.launch("*" + "/" + "*") }) { Text("添加文件") }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "文件：${attachedFile.name}",
+                        modifier = Modifier.weight(1f),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(enabled = !sending, onClick = { filePicker.launch("*" + "/" + "*") }) { Text("更换") }
+                    TextButton(enabled = !sending, onClick = { pendingFile = null }) { Text("移除") }
+                }
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1024,32 +1085,42 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
             )
             Spacer(Modifier.fillMaxWidth(0.02f))
             Button(
-                enabled = (input.isNotBlank() || pendingImage != null) && !sending,
+                enabled = (input.isNotBlank() || pendingImage != null || pendingFile != null) && !sending,
                 onClick = {
                     val text = input.trim()
                     val image = pendingImage
-                    if ((text.isEmpty() && image == null) || sending) return@Button
-                    val content = JSONArray()
-                    if (text.isNotEmpty()) {
-                        content.put(JSONObject().put("type", "text").put("text", text))
-                    }
-                    if (image != null) {
-                        content.put(
-                            JSONObject()
-                                .put("type", "image")
-                                .put("mediaType", image.mime)
-                                .put("data", image.base64)
-                                .put("name", image.name),
-                        )
-                    }
+                    val file = pendingFile
+                    if ((text.isEmpty() && image == null && file == null) || sending) return@Button
                     sending = true
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
+                                val content = JSONArray()
+                                if (text.isNotEmpty()) {
+                                    content.put(JSONObject().put("type", "text").put("text", text))
+                                }
+                                if (image != null) {
+                                    content.put(
+                                        JSONObject()
+                                            .put("type", "image")
+                                            .put("mediaType", image.mime)
+                                            .put("data", image.base64)
+                                            .put("name", image.name),
+                                    )
+                                }
+                                if (file != null) {
+                                    val receipt = activity.uploadFile(session.sessionId, file.base64, file.name)
+                                    content.put(
+                                        JSONObject()
+                                            .put("type", "file")
+                                            .put("receiptId", receipt),
+                                    )
+                                }
                                 activity.sendPromptContent(session.sessionId, content.toString())
                             }
                             input = ""
                             pendingImage = null
+                            pendingFile = null
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (t: Throwable) {
