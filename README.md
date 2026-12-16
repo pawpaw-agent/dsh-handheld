@@ -220,12 +220,12 @@ metadata 版本 ≤ 编译器可读上限）。
 android/
   app/                         # App 本体：连接屏 + WebView 壳 + 隧道编排（唯一模块）
     src/main/java/com/dshhandheld/
-      app/                     # MainActivity / DshApp / HostSwitcher / SshConfig+SshHosts …
+      app/                     # MainActivity / DshApp / HostSwitcher / SshConfig+SshHosts / TokenFetcher / WebZoom …
       protocol/                # SshTunnel（dbclient 进程编排）/ HarnessEventsClient
       diag/                    # DiagLog（机内取证日志）
     src/main/assets/licenses/  # dropbear 许可证文本（随 APK 打包；CI 用与二进制同源的那份覆盖）
     src/main/jniLibs/arm64-v8a/ # dbclient / dropbearkey / dropbearconvert（CI 阶段构建后放入，不入库）
-    src/test/                  # JVM 单测：配置序列化与旧格式兼容、多主机三条规则、
+    src/test/                  # JVM 单测：配置序列化、多主机、{token 候选解析 / 失败原因提示}
                                #   隧道 origin 判定、胶囊位置、主机健康记录
 scripts/                       # dropbear 交叉编译、隧道校验、API 推送
 tools/                         # 真机取证与守卫脚本（背景见 docs/known-issues.md 第二十一节起）

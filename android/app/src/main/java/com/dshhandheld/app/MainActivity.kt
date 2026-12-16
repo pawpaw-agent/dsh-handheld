@@ -612,37 +612,6 @@ class MainActivity : Activity() {
         /** 诊断页里的「WebView 远程调试」开关（真机取证用；默认关）。 */
         const val PREF_WEBVIEW_DEBUG = "webview_debug"
 
-        /**
-         * WebView 缩放百分比（100 = 原样）。
-         *
-         * 为什么放 prefs 而不是写死：这是**显示偏好** —— 同一份页面在不同人眼里合适的大小
-         * 不同，存下来调值不必改代码重编。
-         *
-         * 语义 = **显示缩放**（视图级）：75 表示整个页面画到 75%，同时把布局视口放宽，
-         * 于是「一屏看到更多内容」。见 [applyWebScale]。
-         *
-         * ⚠️ 为什么要用视图级缩放而不是 WebView 的缩放 API（2026-10-30 实测）：
-         * dsh 的 viewport 是 `width=device-width, initial-scale=1`，
-         * `setInitialScale()` 会被它覆盖，`zoomBy()` 走 page scale 又被 Blink 钳制在
-         * 适配宽度 —— 请求 0.75/0.9/0.5 全部回落到 1.0，只有放大（1.25/1.5）生效。
-         * 那两条路都做不出「小于 100%」，视图级缩放可以。
-         *
-         * 默认 85：2026-10-30 用户先试 0.75、真机看过后定为 0.85。
-         * 真机实测（SM-S9280，dpr 3.75）：body 字号 16px → **13.6px**。
-         */
-        const val PREF_WEB_ZOOM = "web_zoom_pct"
-        const val DEFAULT_WEB_ZOOM_PCT = 85
-
-        /**
-         * 是否连**布局**一起缩放（默认关）。
-         *
-         * 关（默认）：只用 [android.webkit.WebSettings.setTextZoom] 缩放字号 —— 一行代码、
-         *   零风险，且不受 page scale 钳制影响。代价是图标/间距/列宽不变，布局仍是 384 px。
-         * 开：额外做视图级缩放（布局放到 1/scale 再整体缩），于是 CSS 视口变宽
-         *   （0.75 → 512），列也一起变宽 —— 「看到更多内容」的效果更强，但改动更重。
-         */
-        const val PREF_WEB_ZOOM_LAYOUT = "web_zoom_layout"
-
         // 2026-11-05：界面注入已全部移除（用户要求零注入，避免 dsh 升级时的兼容性问题）。
         // dsh 0.2.2 起自带移动端 UI：抽屉式侧栏、内容不位移、顶栏开关、行内归档/置顶按钮。
 
@@ -725,15 +694,7 @@ class MainActivity : Activity() {
                 "t.click();return true" +
             "})()"
 
-        const val PREF_SERVER_TOKEN = "server_token" // dsh 0.1.2+ 一次性启动 token（服务重启后自动更新）
-
-        /**
-         * 自动抓取 token 时最多验证多少个候选。
-         *
-         * 候选来自「运行日志 + 老路径 + 三路 journal」，历史重启越多候选越多；
-         * 每个候选要回环 curl 验证一次（~10ms），12 个已在 100ms 量级，够用且不至于拖慢连接。
-         */
-        private const val MAX_TOKEN_CANDIDATES = 12
+        const val PREF_SERVER_TOKEN = "server_token"
 
     }
 
@@ -798,7 +759,7 @@ class MainActivity : Activity() {
                 "wideViewport=${settings.useWideViewPort} " +
                 "overview=${settings.loadWithOverviewMode} " +
                 "textZoom=${settings.textZoom}")
-            // 缩放不走 WebView 的 API（对自带 viewport 的页面无效，见 [applyWebScale]）
+            // 缩放不走 WebView 的 API（对自带 viewport 的页面无效，见 [WebZoom.applyScale]）
 
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -833,8 +794,8 @@ class MainActivity : Activity() {
                         "(navFailed=$navFailed authFailed=$mainFrameAuthFailed)")
                     // 页面切换后重新套一次显示缩放（root 尺寸/子 view 布局可能变过）
                     if (u?.startsWith("http") == true) {
-                        applyTextZoom()
-                        applyWebScale()
+                        WebZoom.applyTextZoom(webView, prefs)
+                        WebZoom.applyScale(webView, prefs)
                     }
                     hostSwitcher?.onPageLoaded(u)
                 }
@@ -1051,11 +1012,11 @@ class MainActivity : Activity() {
         // 显示缩放（prefs 里的 web_zoom_pct）：布局尺寸变了就重新套一遍
         //（旋转、键盘弹出、分屏都会改 root 尺寸，不重算的话页面只缩放一部分）。
         root.addOnLayoutChangeListener { _, l, t, r, bo, ol, ot, orr, ob ->
-            if (r - l != orr - ol || bo - t != ob - ot) applyWebScale()
+            if (r - l != orr - ol || bo - t != ob - ot) WebZoom.applyScale(webView, prefs)
         }
         root.post {
-            applyTextZoom()   // 默认路径：只缩字号（一行的事）
-            applyWebScale()   // 若开了「连布局一起缩放」才真正动布局
+            WebZoom.applyTextZoom(webView, prefs)   // 默认路径：只缩字号（一行的事）
+            WebZoom.applyScale(webView, prefs)   // 若开了「连布局一起缩放」才真正动布局
         }
 
         // 细进度条（WebView 加载时顶部一条白线，保持沉浸、不遮挡内容）
@@ -1193,7 +1154,7 @@ class MainActivity : Activity() {
                     // 拿不到签名就退回原来的通用文案，绝不把英文机器文本直接上屏。
                     // 失败后会由 DshApp 的退避引擎自动重试（见 DshApp 的「拨号失败后的
                     // 自动退避重试」一节），所以这里说的是「正在重试」而不是「请手动重试」。
-                    status(tunnelFailureHint(app.lastTunnelError)
+                    status(TunnelFailureHints.hint(app.lastTunnelError)
                         ?: "自动连接失败，正在自动重试…")
                     refreshConnectState()
                     endConnect()
@@ -1201,7 +1162,7 @@ class MainActivity : Activity() {
                 return@Thread
             }
             // 自动获取最新 token（服务重启后旧 token 失效；失败静默回退）
-            autoFetchToken(tunnel)
+            TokenFetcher.fetch(tunnel, prefs)
             onUi {
                 if (connectAttempt != attempt) {
                     DiagLog.i(TAG, "autoConnectSsh: 这次尝试已被取消/取代，不切屏")
@@ -2293,174 +2254,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // ── WebView 直连 ─────────────────────────────────────────
-    /**
-     * 通过 SSH 自动获取 dsh web 的浏览器认证 token（服务端 journald 日志）。
-     *
-     * dsh 0.1.2+ 的 launch token 每次服务重启会变化，手动查日志很麻烦；
-     * SSH 模式下 App 直接代跑 journalctl 提取最新 token 并存入 prefs，
-     * 用户不再需要手输。失败（服务端无 journald/Unit 名不同等）时静默
-     * 返回 null，连接流程回退到已存/手输 token。
-     *
-     * 命令选择（2026-10-23 改为「收集候选 + 逐个验证」）：
-     *
-     * 不再赌「哪个来源优先」—— token 落在哪儿取决于 dsh web 是**怎么启动的**：
-     *   - 手动脚本启（nohup / 自己的 restart 脚本）→ 只写进 ~/.dsh/run/web-<时间戳>.log；
-     *   - systemd 启（systemctl --user start dsh-web）→ 只写进 journald。
-     * 两种都真实发生过：2026-10-18 是「文件新、journal 旧」，2026-10-23 反了过来
-     * （journal 新、文件停在 4 天前）。任何固定优先级都会在某一种部署上拿到过期 token，
-     * 而两串 token 长度都是 43，`length >= 40` 的校验拦不住。
-     *
-     * 现在的做法：把各来源的 token 全收集起来，逐个向服务端验证，用第一个被接受的。
-     * 验证走 curl（token 可重复使用 —— 实测同一 token 连续两次都 303，验证不会把它用掉）。
-     * 全部验证失败时回退到第一个候选（保持旧行为，并留日志）。
-     */
-    /** 当前生效的缩放百分比（prefs，默认 [DEFAULT_WEB_ZOOM_PCT]）。 */
-    private fun webZoomPct(): Int =
-        prefs.getInt(PREF_WEB_ZOOM, DEFAULT_WEB_ZOOM_PCT).coerceIn(50, 200)
-
-    /** 同上，转成倍率（1.0 = 原样；0.75 = 整体画到 75%）。 */
-    private fun webZoomScale(): Float = webZoomPct() / 100f
-
-    /**
-     * 按 prefs 里的比例对**整个 WebView 做视图级缩放**。
-     *
-     * 为什么不用 WebView 自己的缩放 API（2026-10-30 实测结论）：
-     *  - `setInitialScale()` 对自带 viewport 的页面会被忽略 —— dsh 的 index.html 是
-     *    `width=device-width, initial-scale=1`；
-     *  - `zoomBy()` / 捏合缩放走 **page scale**，而 Blink 把「缩小」钳制在适配宽度（=1.0）：
-     *    实测请求 0.75/0.9/0.5 全部回落到 1.0，只有放大（1.25/1.5）生效。
-     * 所以上面两条路都做不出「小于 100%」。
-     *
-     * 视图级缩放没有这个限制，而且能真正实现「看到更多内容」：
-     * 先把 WebView 的**布局**放大到 `1/scale`（CSS 视口随之变宽，0.75 → 512），
-     * 再把整个 view 缩到 `scale`。root 负责裁剪，观感正是「缩放到 75%」，
-     * 而页面因为布局变宽会按更宽的视口重排 —— 实测 512 宽时输入区 321→449 CSS px、无横向溢出。
-     *
-     * 只缩放 WebView 自己：错误页/诊断页等是 root 的其它子 view，保持原尺寸。
-     */
-    /** 是否启用了「连布局一起缩放」。关的时候布局保持原样，只由 textZoom 缩字号。 */
-    private fun layoutZoomEnabled(): Boolean = prefs.getBoolean(PREF_WEB_ZOOM_LAYOUT, false)
-
-    /**
-     * 把字号缩放应用到 WebView（**最简单的那个方案**，一行搞定）。
-     *
-     * 为什么不担心钳制：`setTextZoom` 改的是字号倍率，不走 page scale，
-     * 所以 2026-10-30 实测到的那条「缩小被钳制在 1.0」对它不适用。
-     * 布局缩放开启时把字号倍率放回 100，避免「字号缩一次 + 视图再缩一次」变成双重缩小。
-     */
-    private fun applyTextZoom() {
-        val wv = webView ?: return
-        val pct = if (layoutZoomEnabled()) 100 else webZoomPct()
-        if (wv.settings.textZoom != pct) {
-            wv.settings.textZoom = pct
-            DiagLog.i(TAG, "textZoom: ${pct}%")
-        }
-    }
-
-    private fun applyWebScale() {
-        val wv = webView ?: return
-        val host = wv.parent as? ViewGroup ?: return
-        // 布局缩放默认关闭：只缩字号，不动布局（见 PREF_WEB_ZOOM_LAYOUT 注释）
-        val scale = if (layoutZoomEnabled()) webZoomScale() else 1f
-        if (scale >= 0.999f) {
-            // 100%：显式复原，避免上一次缩放残留
-            if (wv.scaleX != 1f || wv.scaleY != 1f) {
-                wv.scaleX = 1f
-                wv.scaleY = 1f
-                wv.pivotX = 0f
-                wv.pivotY = 0f
-                wv.layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                DiagLog.i(TAG, "webScale: 复原为 100%")
-            }
-            return
-        }
-        val rw = host.width
-        val rh = host.height
-        // 还没量过尺寸就返回：root 的 layout 监听会再调一次，别在这里 post 成死循环
-        if (rw <= 0 || rh <= 0) return
-        val targetW = Math.ceil(rw / scale.toDouble()).toInt()
-        val targetH = Math.ceil(rh / scale.toDouble()).toInt()
-        val cur = wv.layoutParams
-        if (cur.width == targetW && cur.height == targetH) return
-        wv.layoutParams = FrameLayout.LayoutParams(targetW, targetH).apply {
-            gravity = Gravity.TOP or Gravity.START
-        }
-        wv.pivotX = 0f
-        wv.pivotY = 0f
-        wv.scaleX = scale
-        wv.scaleY = scale
-        DiagLog.i(TAG, "webScale: ${(scale * 100).toInt()}%" +
-            "（布局 ${rw}x${rh} → ${targetW}x${targetH}，CSS 视口约 ${Math.round(rw / scale)}）")
-    }
-
-    private fun autoFetchToken(tunnel: SshTunnel): String? {
-        // SSH 非交互会话通常没有 XDG_RUNTIME_DIR，而 journalctl --user 依赖它
-        // 定位用户会话的 systemd 实例 —— 显式导出（UID 1000 为主流桌面/服务器用户）。
-        val xdg = "export XDG_RUNTIME_DIR=/run/user/$(id -u 2>/dev/null || echo 1000); "
-        // 收集：**每个来源取最新几条**（不是全部）。关键教训（2026-10-23 第二次踩到）：
-        // 早先这里不截断、把 journal 的全部 token 按时间正序都吐出来，再在 Kotlin 侧
-        // `take(12)` —— 而**最新的那一条排在最后**，还没来得及验证就被截掉了，
-        // 于是 12 个候选全是历史 token、全 401。现在改成「每个来源 tail 取最新」，
-        // 并把 systemd 的 journal 放最前（当前部署就是 systemd 起的）。
-        val collect = xdg +
-            "{ " +
-            // 1) system journal 按用户单元过滤 —— systemd 部署下最新 token 的落点。
-            //
-            //    ⚠️ 窗口必须够大：token 行是**进程启动时**写的那一条，之后 dsh 还会写很多
-            //    日志。2026-10-26 真机踩到：该 unit 当时共 568 行，而这里是 -n 400 ——
-            //    启动那行正好被挤到窗口外，三条 journal 分支**全空**，候选只剩文件里的
-            //    旧 token（3 个全 401）。按 unit 过滤后 journal 本身很小，宁可窗口开大。
-            "journalctl _SYSTEMD_USER_UNIT=dsh-web.service -n 20000 --no-pager 2>/dev/null " +
-            "| grep -oE 'token=[A-Za-z0-9_-]+' | tail -2; " +
-            "journalctl --user -u dsh-web.service -n 20000 --no-pager 2>/dev/null " +
-            "| grep -oE 'token=[A-Za-z0-9_-]+' | tail -2; " +
-            "journalctl -n 20000 --no-pager 2>/dev/null | grep -oE 'token=[A-Za-z0-9_-]+' | tail -2; " +
-            // 2) 手动脚本部署：运行日志按 mtime 新→旧，各取最后一条
-            "ls -t ~/.dsh/run/web-*.log 2>/dev/null | head -3 | while read f; do " +
-            "grep -hoE 'token=[A-Za-z0-9_-]+' \"\$f\" 2>/dev/null | tail -1; done; " +
-            // 3) 老路径兜底
-            "for f in ~/.dsh/web.log ~/.dsh/web_log ~/.dsh/dsh-web.log; do " +
-            "grep -hoE 'token=[A-Za-z0-9_-]+' \"\$f\" 2>/dev/null | tail -1; done; " +
-            "} | sed 's/^token=//' | awk 'length >= 40'"
-        val raw = tunnel.execOnce(collect)
-        val candidates = raw?.split("\n")
-            ?.map { it.trim() }
-            ?.filter { it.length >= 40 }
-            ?.distinct()
-            ?.take(MAX_TOKEN_CANDIDATES)
-            .orEmpty()
-        DiagLog.i(TAG, "autoFetchToken: 收集到 ${candidates.size} 个候选")
-        if (candidates.isEmpty()) {
-            DiagLog.w(TAG, "autoFetchToken: 无候选；fall back to manual token")
-            return null
-        }
-        // 验证：哪个 token 服务端认。只记序号与状态码，不记 token 本身。
-        val remotePort = SshConfig.load(prefs)?.remotePort ?: SshConfig.DEFAULT_REMOTE_PORT
-        for ((i, tok) in candidates.withIndex()) {
-            val code = tunnel.execOnce(
-                "curl -s -o /dev/null -w '%{http_code}' --max-time 6 " +
-                    "'http://127.0.0.1:$remotePort/?token=$tok' 2>/dev/null"
-            )?.trim()
-            val accepted = code == "303" || code == "200"
-            DiagLog.i(TAG, "autoFetchToken: 候选#$i 验证=${code ?: "null"} ${if (accepted) "接受" else "跳过"}")
-            if (accepted) {
-                // 只记长度：令牌前缀本身也是凭据
-                DiagLog.i(TAG, "autoFetchToken: SUCCESS（已验证）len=${tok.length}")
-                SecurePrefs.putString(prefs, PREF_SERVER_TOKEN, tok)
-                return tok
-            }
-        }
-        // 全都验证不过 —— 可能是自定义部署（日志里拿不到 token），回退首个候选让流程照旧走；
-        // 真拿不到就由 401 的令牌提示页兜底。
-        val fallback = candidates.first()
-        DiagLog.w(TAG, "autoFetchToken: 无一验证通过，回退首候选 len=${fallback.length}")
-        SecurePrefs.putString(prefs, PREF_SERVER_TOKEN, fallback)
-        return fallback
-    }
-
     /**
      * 加载 dsh web。DSH 0.1.2+ 的浏览器认证：
      *  - 有 token 且尚未种下 cookie：加载 `/?token=…`，服务端 303 → 换 `Set-Cookie`
@@ -2549,7 +2342,7 @@ class MainActivity : Activity() {
                     connectFailed = true
                     // 提示词跟登录方式：私钥用户看到「检查密码」会懵
                     val what = if (auth is SshTunnel.Auth.KeyPair) "私钥" else "密码"
-                    val hint = tunnelFailureHint(app.lastTunnelError)
+                    val hint = TunnelFailureHints.hint(app.lastTunnelError)
                     status(hint ?: "连不上你的电脑")
                     guideLine(1, "① 检查电脑 ✗ "
                         + (hint ?: "连不上你的电脑（检查地址/账号/$what）"), state = null)
@@ -2566,7 +2359,7 @@ class MainActivity : Activity() {
                 guideLine(1, "① 检查电脑 ✓ 已连上电脑", state = false)
             }
             // 自动获取最新 token（服务重启后旧 token 失效；失败静默回退）
-            val token = autoFetchToken(tunnel)
+            val token = TokenFetcher.fetch(tunnel, prefs)
             onUi {
                 if (connectAttempt != attempt) {
                     DiagLog.i(TAG, "connectViaSsh: 这次尝试已被取消/取代（attempt=$attempt " +
@@ -2654,34 +2447,6 @@ class MainActivity : Activity() {
      * 所以只认几个能改变动作的签名，其余返回 null，由调用方沿用原来的通用文案。
      * 原始值不会丢：它同时在诊断页与 DiagLog 里。
      */
-    private fun tunnelFailureHint(raw: String?): String? {
-        val r = raw?.lowercase() ?: return null
-        return when {
-            // dbclient: "ssh-ed25519 host key mismatch for <host> !"
-            r.contains("host key mismatch") ->
-                "这台电脑的 SSH 身份和上次不一样（重装过系统？）。展开「连接设置」，" +
-                    "点「重置已信任的电脑身份」之后再连"
-            // DshApp.resolveAuth 的判定（dbclient 解不开带口令的密钥）
-            r.contains("带口令") ->
-                "私钥带口令，手机端解不开：请先在电脑上执行 ssh-keygen -p -N \"\" 去掉口令再导入"
-            r.contains("缺少 libdropbearconvert") ->
-                "APK 里缺少私钥转换工具（构建不完整？）"
-            r.contains("不像是一把 ssh 私钥") ->
-                "选中的文件不是 SSH 私钥"
-            r.contains("密钥文件不存在") ->
-                "私钥文件不在了，请重新导入"
-            // dbclient 读不了非 dropbear 格式时的原始输出（正常路径下已被转换挡掉）
-            r.contains("string too long") || r.contains("failed loading keyfile") ->
-                "私钥读不了（dbclient 只认 dropbear 格式）"
-            r.contains("permission denied") || r.contains("no auth methods") ->
-                "服务器拒绝了登录：账号或密码/私钥不对"
-            r.contains("connection refused") ->
-                "电脑上没有 SSH 服务在监听（端口填对了吗？）"
-            r.contains("timed out") || r.contains("timeout") || r.contains("no route to host") ->
-                "连不上这台电脑：地址或网络不通"
-            else -> null
-        }
-    }
 
     /**
      * 清掉 TOFU 记录：`$HOME/.ssh/known_hosts`（HOME = `filesDir`，见 `SshTunnel.homeDir`）。
@@ -3035,7 +2800,7 @@ class MainActivity : Activity() {
         // 但他不需要知道 dsh 内部把它叫 token（全文见 README「连接屏刻意去术语」）。
         status("正在重新确认网页访问权限…")
         Thread {
-            val token = autoFetchToken(tunnel)
+            val token = TokenFetcher.fetch(tunnel, prefs)
             onUi {
                 // autoFetchToken 只在拿到 ≥40 字符的 token 时返回非 null，所以这里
                 // 只需判空（原先还重判了一次 length < 40，那半段不可达）。
@@ -3128,7 +2893,7 @@ class MainActivity : Activity() {
             val prevBase = app.sshTunnel?.localBaseUrl
             val t = app.ensureTunnel(cfg, force = true)
             val base = t?.localBaseUrl
-            // 直接对 t 判空：后面的 autoFetchToken(t) 需要 t 的非空类型，靠 `base != null`
+            // 直接对 t 判空：后面的 TokenFetcher.fetch(t, prefs) 需要 t 的非空类型，靠 `base != null`
             // 去反推 t 非空依赖编译器的智能转换，写明确一点不吃亏。
             if (t == null || base == null) {
                 DiagLog.w(TAG, "rebuildTunnel: 重建失败")
@@ -3149,7 +2914,7 @@ class MainActivity : Activity() {
             val sameOrigin = base == prevBase
             if (!sameOrigin) {
                 DiagLog.i(TAG, "rebuildTunnel: origin 变了（$prevBase → $base），先在后台取令牌再回主线程")
-                autoFetchToken(t)
+                TokenFetcher.fetch(t, prefs)
             }
             onUi {
                 if (connectAttempt != attempt) {
