@@ -1324,6 +1324,15 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(10)
         })
+        // 原生模式（实验）入口：仅供已连接隧道时使用，WebView 主流程不变。
+        brandRow.addView(UiKit.text(this@MainActivity, "原生（实验）", 12f, COL_ACCENT).apply {
+            gravity = Gravity.CENTER
+            isClickable = true
+            setPadding(dp(12), 0, dp(4), 0)
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, NativeClientActivity::class.java))
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
         // 诊断入口留在常显的品牌行：隧道坏掉时这一屏是唯一还能操作的地方。
         // 触摸高度给到 48dp —— 旧版是 12sp 文字 + 6dp 内边距（≈30dp），偏小。
         brandRow.addView(UiKit.text(this@MainActivity, "诊断", 12f, COL_DIM).apply {

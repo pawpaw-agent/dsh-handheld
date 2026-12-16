@@ -50,6 +50,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".NativeClientActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.DshHandheld" />
+
 
         <!-- 隧道保活。specialUse：端口转发不属预置类型（dataSync 在 Android 15+ 还有
              每日时长上限，不适合长会话），故走 catch-all 并写明用途。 -->
