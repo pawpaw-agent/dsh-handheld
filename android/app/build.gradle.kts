@@ -86,6 +86,14 @@ android {
         }
     }
 
+    lint {
+        // release 构建默认会跑 lintVitalRelease，而它会解析一整套 lint 工具依赖；
+        // GitHub Actions 上多次遇到 Maven Central 返回 429（Too Many Requests）导致
+        // release 构建偶发失败。项目没有把 lint 当门禁，这里关掉 release 的 lint 任务，
+        // 避免外部仓库限流拖垮 APK 构建。普通 lint 任务仍可手动运行。
+        checkReleaseBuilds = false
+    }
+
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debug")
