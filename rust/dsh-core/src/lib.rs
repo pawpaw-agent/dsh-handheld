@@ -5,6 +5,9 @@
 
 uniffi::setup_scaffolding!();
 
+mod ssh;
+pub use ssh::{SshAuth, SshError, SshSession};
+
 /// Version string of the Rust core; used by the Android diagnostics page
 /// to verify that the native library loaded successfully.
 #[uniffi::export]
