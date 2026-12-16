@@ -735,6 +735,10 @@ internal object IntegrityCheckingUniffiLib {
     internal fun ensureInitialized() = Unit
     external fun uniffi_dsh_core_checksum_func_core_version(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_answer_event(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_events_stream(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_open_stream(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_rpc(
@@ -795,6 +799,10 @@ internal object UniffiLib {
     external fun uniffi_dsh_core_fn_free_dshclient(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_dsh_core_fn_constructor_dshclient_connect(`baseUrl`: RustBuffer.ByValue,`launchToken`: RustBuffer.ByValue,`interactions`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_answer_event(`ptr`: Long,`clientId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`outcome`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_events_stream(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_open_stream(`ptr`: Long,`endpoint`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
@@ -958,6 +966,12 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_func_core_version() and 0xFFFF) != 52200) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_answer_event() and 0xFFFF) != 15868) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_events_stream() and 0xFFFF) != 23617) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_open_stream() and 0xFFFF) != 26986) {
@@ -1393,6 +1407,16 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 public interface DshClientInterface {
     
     /**
+     * Answer one forwarded waterfall event via `$events/result`.
+     */
+    fun `answerEvent`(`clientId`: kotlin.String, `eventId`: kotlin.String, `outcome`: kotlin.String, `valueJson`: kotlin.String?): kotlin.String
+    
+    /**
+     * Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
+     */
+    fun `eventsStream`(): DshStream
+    
+    /**
      * Open a Remote stream over /api/remote.mux (one WebSocket per stream for now).
      */
     fun `openStream`(`endpoint`: kotlin.String, `argsJson`: kotlin.String): DshStream
@@ -1540,6 +1564,44 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
             }
         }
     }
+
+    
+    /**
+     * Answer one forwarded waterfall event via `$events/result`.
+     */
+    @Throws(DshException::class)override fun `answerEvent`(`clientId`: kotlin.String, `eventId`: kotlin.String, `outcome`: kotlin.String, `valueJson`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_answer_event(
+        it,
+        
+        FfiConverterString.lower(`clientId`),
+        FfiConverterString.lower(`eventId`),
+        FfiConverterString.lower(`outcome`),
+        FfiConverterOptionalString.lower(`valueJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
+     */
+    @Throws(DshException::class)override fun `eventsStream`(): DshStream {
+            return FfiConverterTypeDshStream.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_events_stream(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
 
     
     /**

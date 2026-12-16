@@ -150,6 +150,36 @@ fn session_prompt_args(session_id: &str, text: &str, mode: &str) -> Result<Value
         }
     }))
 }
+fn event_result_args(
+    client_id: &str,
+    event_id: &str,
+    outcome: &str,
+    value_json: Option<&str>,
+) -> Result<Value, DshError> {
+    let outcome_value = match outcome {
+        "next" => json!({ "kind": "next" }),
+        "result" => {
+            let mut map = serde_json::Map::new();
+            map.insert("kind".into(), json!("result"));
+            if let Some(raw) = value_json {
+                let parsed: Value = serde_json::from_str(raw)
+                    .map_err(|e| fail(format!("invalid event result JSON: {e}")))?;
+                map.insert("value".into(), parsed);
+            }
+            Value::Object(map)
+        }
+        "rejected" => {
+            let error = match value_json {
+                Some(raw) => serde_json::from_str(raw)
+                    .map_err(|e| fail(format!("invalid event rejection JSON: {e}")))?,
+                None => json!({ "name": "Error", "message": "rejected by client" }),
+            };
+            json!({ "kind": "rejected", "error": error })
+        }
+        _ => return Err(fail(format!("invalid event outcome: {outcome}"))),
+    };
+    Ok(json!({ "clientId": client_id, "eventId": event_id, "outcome": outcome_value }))
+}
 #[derive(uniffi::Object)]
 pub struct DshStream {
     receiver: Mutex<Receiver<DshStreamEvent>>,
@@ -303,6 +333,23 @@ impl DshClient {
             Err(fail(format!("{code}: {message}")))
         }
     }
+    /// Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
+    pub fn events_stream(&self) -> Result<Arc<DshStream>, DshError> {
+        self.open_stream("$events".into(), "{}".into())
+    }
+
+    /// Answer one forwarded waterfall event via `$events/result`.
+    pub fn answer_event(
+        &self,
+        client_id: String,
+        event_id: String,
+        outcome: String,
+        value_json: Option<String>,
+    ) -> Result<String, DshError> {
+        let args = event_result_args(&client_id, &event_id, &outcome, value_json.as_deref())?;
+        self.rpc("$events/result".into(), args.to_string())
+    }
+
     /// `session/list` with the current `_request` wire parameter.
     pub fn session_list(&self) -> Result<String, DshError> {
         self.rpc("session/list".into(), json!({ "_request": {} }).to_string())
@@ -699,5 +746,26 @@ mod tests {
             eprintln!("live session/follow ok: items={items_seen}");
             stream.shutdown();
         }
+    }
+
+    #[test]
+    fn event_result_payloads_match_protocol() {
+        let approval = event_result_args("c1", "e1", "result", Some("\"allowed-once\"")).unwrap();
+        assert_eq!(approval["clientId"], "c1");
+        assert_eq!(approval["eventId"], "e1");
+        assert_eq!(approval["outcome"]["kind"], "result");
+        assert_eq!(approval["outcome"]["value"], "allowed-once");
+        let answer = event_result_args(
+            "c1",
+            "e2",
+            "result",
+            Some("{\"answers\":[{\"id\":\"q1\",\"selected\":[\"A\"]}]}"),
+        )
+        .unwrap();
+        assert_eq!(answer["outcome"]["value"]["answers"][0]["id"], "q1");
+        let next = event_result_args("c1", "e3", "next", None).unwrap();
+        assert_eq!(next["outcome"]["kind"], "next");
+        assert!(event_result_args("c1", "e4", "bad", None).is_err());
+        assert!(event_result_args("c1", "e5", "result", Some("not-json")).is_err());
     }
 }
