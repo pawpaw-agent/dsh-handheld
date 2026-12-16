@@ -121,7 +121,7 @@ class SshTunnel(
      * 「主机身份变了」「私钥读不了」这类**能改变用户下一步**的失败，全都塌缩成一句
      * 「连不上你的电脑（检查地址/账号/密码）」，把用户引向错误的方向。
      * 这个字段是给调用方把原因带到界面上的通道（见 `DshApp.lastTunnelError` 与
-     * `MainActivity.tunnelFailureHint`）。
+     * `TunnelFailureHints.hint`）。
      */
     @Volatile var lastError: String? = null
         private set
