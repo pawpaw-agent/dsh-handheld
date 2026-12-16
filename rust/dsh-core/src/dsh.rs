@@ -651,4 +651,53 @@ mod tests {
         assert!(session_prompt_args("s1", "   ", "queue").is_err());
         assert!(session_prompt_args("s1", "hello", "bad").is_err());
     }
+
+    #[test]
+    #[ignore = "requires a live dsh web server; set DSH_LIVE_BASE and DSH_LIVE_TOKEN"]
+    fn live_dsh_server_smoke() {
+        let base = std::env::var("DSH_LIVE_BASE").expect("DSH_LIVE_BASE not set");
+        let token = std::env::var("DSH_LIVE_TOKEN").expect("DSH_LIVE_TOKEN not set");
+        let client = DshClient::connect(base, token, "answer".into()).expect("connect failed");
+        let list = client.session_list().expect("session/list failed");
+        let value: Value = serde_json::from_str(&list).expect("invalid session list JSON");
+        let items = value["items"].as_array().expect("session/list missing items");
+        eprintln!("live session/list ok: {} sessions", items.len());
+        if let Some(session_id) = items
+            .iter()
+            .find_map(|item| item.get("sessionId").and_then(Value::as_str))
+        {
+            let events = client
+                .session_events(session_id.to_string(), None, None, Some(5))
+                .expect("session/events failed");
+            let events_value: Value = serde_json::from_str(&events).expect("invalid events JSON");
+            eprintln!(
+                "live session/events ok: records={}",
+                events_value["records"].as_array().map(Vec::len).unwrap_or(0)
+            );
+            let stream = client
+                .session_follow(session_id.to_string(), false)
+                .expect("session/follow open failed");
+            let mut items_seen = 0;
+            loop {
+                match stream.next(5_000) {
+                    Some(DshStreamEvent::Item { .. }) => {
+                        items_seen += 1;
+                        if items_seen >= 1 {
+                            break;
+                        }
+                    }
+                    Some(DshStreamEvent::End) => break,
+                    Some(DshStreamEvent::Error { code, message }) => {
+                        panic!("session/follow error: {code}: {message}");
+                    }
+                    None => {
+                        eprintln!("live session/follow: no frame within timeout");
+                        break;
+                    }
+                }
+            }
+            eprintln!("live session/follow ok: items={items_seen}");
+            stream.shutdown();
+        }
+    }
 }
