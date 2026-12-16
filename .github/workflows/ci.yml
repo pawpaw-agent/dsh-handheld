@@ -131,10 +131,10 @@ jobs:
       - name: Build Rust core for Android arm64
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/${{ steps.ndk.outputs.ndk }}"
-          cargo ndk -t arm64-v8a -o build-rust-output build \
-            --manifest-path rust/Cargo.toml --release -p dsh-core --locked
-          find build-rust-output -type f -ls
-          test -s build-rust-output/arm64-v8a/libdsh_core.so
+          cd rust
+          cargo ndk -t arm64-v8a -o ../build-rust-output build --release -p dsh-core --locked
+          find ../build-rust-output -type f -ls
+          test -s ../build-rust-output/arm64-v8a/libdsh_core.so
 
       - name: Upload Rust core
         uses: actions/upload-artifact@v7
