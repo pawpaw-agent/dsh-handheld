@@ -2,8 +2,11 @@ package com.dshhandheld.app
 
 import android.content.Context
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -107,6 +111,9 @@ class NativeClientActivity : ComponentActivity() {
 
     fun sendPrompt(sessionId: String, text: String): String =
         ensureClient().sessionPrompt(sessionId, text, "queue")
+
+    fun sendPromptContent(sessionId: String, contentJson: String): String =
+        ensureClient().sessionPromptContent(sessionId, contentJson, "queue")
 
     fun createSession(workspaceId: String?): String {
         val root = JSONObject(ensureClient().sessionCreate(null, workspaceId, null))
@@ -191,6 +198,11 @@ private fun parseSessionSummary(item: JSONObject): NativeSessionItem? {
 }
 
 data class NativeWorkspace(val workspaceId: String, val title: String, val path: String)
+
+data class NativePickedImage(val mime: String, val base64: String, val name: String)
+
+private val IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
+private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
 data class NativeMessage(val seq: Long, val role: String, val text: String)
 
@@ -556,6 +568,40 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
     var loadingOlder by remember(session.sessionId) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var pendingImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val picked = withContext(Dispatchers.IO) {
+                        val resolver = context.contentResolver
+                        val mime = resolver.getType(uri)?.lowercase() ?: "image/jpeg"
+                        if (mime !in IMAGE_MIME_TYPES) {
+                            throw IllegalArgumentException("不支持的图片类型：$mime")
+                        }
+                        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw IllegalStateException("无法读取所选图片")
+                        if (bytes.size > MAX_IMAGE_BYTES) {
+                            throw IllegalArgumentException("图片超过 4MB 上限")
+                        }
+                        val name = uri.lastPathSegment?.substringAfterLast('/')?.take(100) ?: "image"
+                        NativePickedImage(
+                            mime = mime,
+                            base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                            name = name,
+                        )
+                    }
+                    pendingImage = picked
+                    error = null
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    error = "选择图片失败：${t.message ?: t.javaClass.simpleName}"
+                }
+            }
+        }
+    }
 
     LaunchedEffect(session.sessionId) {
         var stream: DshStream? = null
@@ -784,6 +830,26 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
             }
         }
         Spacer(Modifier.height(8.dp))
+        val attachedImage = pendingImage
+        if (attachedImage == null) {
+            TextButton(
+                enabled = !sending,
+                onClick = { imagePicker.launch("image/" + "*") },
+            ) { Text("添加图片") }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "图片：${attachedImage.name} (${attachedImage.mime})",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(enabled = !sending, onClick = { imagePicker.launch("image/" + "*") }) { Text("更换") }
+                TextButton(enabled = !sending, onClick = { pendingImage = null }) { Text("移除") }
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = input,
@@ -794,15 +860,32 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
             )
             Spacer(Modifier.fillMaxWidth(0.02f))
             Button(
-                enabled = input.isNotBlank() && !sending,
+                enabled = (input.isNotBlank() || pendingImage != null) && !sending,
                 onClick = {
                     val text = input.trim()
-                    if (text.isEmpty() || sending) return@Button
+                    val image = pendingImage
+                    if ((text.isEmpty() && image == null) || sending) return@Button
+                    val content = JSONArray()
+                    if (text.isNotEmpty()) {
+                        content.put(JSONObject().put("type", "text").put("text", text))
+                    }
+                    if (image != null) {
+                        content.put(
+                            JSONObject()
+                                .put("type", "image")
+                                .put("mediaType", image.mime)
+                                .put("data", image.base64)
+                                .put("name", image.name),
+                        )
+                    }
                     sending = true
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { activity.sendPrompt(session.sessionId, text) }
+                            withContext(Dispatchers.IO) {
+                                activity.sendPromptContent(session.sessionId, content.toString())
+                            }
                             input = ""
+                            pendingImage = null
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (t: Throwable) {
