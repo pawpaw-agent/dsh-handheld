@@ -22,7 +22,7 @@ pub struct TokenFetchOutcome {
 
 fn collect_command() -> String {
     let xdg = "export XDG_RUNTIME_DIR=/run/user/$(id -u 2>/dev/null || echo 1000); ";
-    let body = r#"{ journalctl _SYSTEMD_USER_UNIT=dsh-web.service -n 20000 --no-pager 2>/dev/null | grep -oE 'token=[A-Za-z0-9_-]+' | tail -2; journalctl --user -u dsh-web.service -n 20000 --no-pager 2>/dev/null | grep -oE 'token=[A-Za-z0-9_-]+' | tail -2; journalctl -n 20000 --no-pager 2>/dev/null | grep -oE 'token=[A-Za-z0-9_-]+' | tail -2; ls -t ~/.dsh/run/web-*.log 2>/dev/null | head -3 | while read f; do grep -hoE 'token=[A-Za-z0-9_-]+' "$f" 2>/dev/null | tail -1; done; for f in ~/.dsh/web.log ~/.dsh/web_log ~/.dsh/dsh-web.log; do grep -hoE 'token=[A-Za-z0-9_-]+' "$f" 2>/dev/null | tail -1; done; } | sed 's/^token=/' | awk 'length >= 40'"#;
+    let body = r#"{ journalctl _SYSTEMD_USER_UNIT=dsh-web.service -n 20000 --no-pager 2>/dev/null | grep -oE 'token=[A-Za-z0-9_-]+' | tail -2; journalctl --user -u dsh-web.service -n 20000 --no-pager 2>/dev/null | grep -oE 'token=[A-Za-z0-9_-]+' | tail -2; journalctl -n 20000 --no-pager 2>/dev/null | grep -oE 'token=[A-Za-z0-9_-]+' | tail -2; ls -t ~/.dsh/run/web-*.log 2>/dev/null | head -3 | while read f; do grep -hoE 'token=[A-Za-z0-9_-]+' "$f" 2>/dev/null | tail -1; done; for f in ~/.dsh/web.log ~/.dsh/web_log ~/.dsh/dsh-web.log; do grep -hoE 'token=[A-Za-z0-9_-]+' "$f" 2>/dev/null | tail -1; done; } | sed 's/^token=//' | awk 'length >= 40'"#;
     format!("{xdg}{body}")
 }
 
@@ -133,6 +133,7 @@ mod tests {
     #[test]
     fn commands_cover_all_token_sources_and_verification() {
         let collect = collect_command();
+        assert!(collect.contains("sed 's/^token=//'"));
         assert!(collect.contains("_SYSTEMD_USER_UNIT=dsh-web.service"));
         assert!(collect.contains("journalctl --user -u dsh-web.service"));
         assert!(collect.contains("n 20000 --no-pager"));
