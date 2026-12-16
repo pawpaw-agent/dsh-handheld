@@ -38,7 +38,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -673,7 +679,7 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(message.text, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                    MarkdownContent(message.text)
                 }
             }
         }
@@ -841,5 +847,85 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
                 onSubmit(JSONObject().put("answers", answers).toString())
             },
         ) { Text("提交回答") }
+    }
+}
+@Composable
+private fun MarkdownText(
+    spans: List<MarkdownSpan>,
+    fontSize: TextUnit,
+    color: Color,
+    forceBold: Boolean = false,
+) {
+    val annotated = buildAnnotatedString {
+        spans.forEach { span ->
+            val start = length
+            append(span.text)
+            val end = length
+            if (span.bold || forceBold) {
+                addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, end)
+            }
+            if (span.italic) {
+                addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, end)
+            }
+            if (span.code) {
+                addStyle(SpanStyle(fontFamily = FontFamily.Monospace), start, end)
+            }
+        }
+    }
+    Text(annotated, fontSize = fontSize, color = color)
+}
+
+@Composable
+private fun MarkdownContent(source: String) {
+    val blocks = remember(source) { parseMarkdown(source) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is MarkdownBlock.Paragraph -> MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
+                is MarkdownBlock.Heading -> MarkdownText(
+                    block.spans,
+                    when (block.level) {
+                        1 -> 18.sp
+                        2 -> 16.sp
+                        else -> 14.sp
+                    },
+                    MaterialTheme.colorScheme.onSurface,
+                    forceBold = true,
+                )
+                is MarkdownBlock.CodeBlock -> Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1A1A21), RoundedCornerShape(8.dp))
+                        .padding(8.dp),
+                ) {
+                    if (block.language.isNotBlank()) {
+                        Text(
+                            block.language,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(
+                        block.code,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                is MarkdownBlock.BulletItem -> Row(Modifier.fillMaxWidth()) {
+                    Text("• ", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.weight(1f)) {
+                        MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+                is MarkdownBlock.OrderedItem -> Row(Modifier.fillMaxWidth()) {
+                    Text("${block.number}. ", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.weight(1f)) {
+                        MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+        }
     }
 }
