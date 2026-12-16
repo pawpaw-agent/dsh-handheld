@@ -7,8 +7,10 @@ uniffi::setup_scaffolding!();
 
 mod ssh;
 mod dsh;
+mod token;
 pub use ssh::{SshAuth, SshError, SshSession};
 pub use dsh::{DshClient, DshError};
+pub use token::{fetch_launch_token, TokenFetchOutcome};
 
 /// Version string of the Rust core; used by the Android diagnostics page
 /// to verify that the native library loaded successfully.
