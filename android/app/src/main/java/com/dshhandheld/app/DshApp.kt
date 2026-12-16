@@ -32,11 +32,10 @@ import java.util.concurrent.Executors
  *   重新下载/解析/执行，滚动位置、JS 运行时、会话状态全部保留。
  * - SshTunnel：**所有权在这里**。[ensureTunnel] 是唯一入口，按配置指纹复用；
  *   调用方拿到的都是同一条隧道（此前 MainActivity 与后台通知服务各建一条 =
- *   两个 dbclient / 两个本地端口）。关闭只有 [closeTunnel]（用户手动断开）
- *   或进程结束。
- * - SshTunnel.binPath / SshTunnel.homeDir：dbclient 可执行文件与它的 HOME
- *   （nativeLibraryDir/libdbclient.so、filesDir），SshTunnel 自身无 Context，
- *   由这里注入（方案 B：进程式隧道与终端共用）。
+ *   两个本地转发会话）。底层是 Rust russh 的 [uniffi.dsh_core.SshSession]。关闭只有
+ *   [closeTunnel]（用户手动断开）或进程结束。
+ * - SshTunnel.homeDir：Rust SSH 核心读写 `$HOME/.ssh/known_hosts` 用（由这里注入 filesDir），
+ *   SshTunnel 自身无 Context。
  *
  * 后台行为：**不做保活**（2026-10-31 用户决定）。
  *
@@ -155,7 +154,7 @@ class DshApp : Application() {
     /**
      * 最近一次拨号失败的原因（**只在 [ensureTunnel] 返回 null 时有意义**；成功路径会清空它）。
      *
-     * 数据来自 [SshTunnel.lastError]（dbclient 的真实输出）或本类的认证解析（密钥不可用等）。
+     * 数据来自 [SshTunnel.lastError]（Rust SSH 的真实错误）或本类的认证解析（密钥不可用等）。
      * 为什么要有它：失败原因此前只进 DiagLog，UI 上所有失败都塌缩成
      * 「连不上你的电脑（检查地址/账号/密码）」。而「主机身份变了」「私钥带口令/格式不对」
      * 是两件**用户下一步动作完全不同**的事，其中最糟的一种（主机密钥不匹配）
@@ -184,7 +183,7 @@ class DshApp : Application() {
          *
          * 参数与 [TunnelRetryState] 一一对应：[attempt] = 序列内第几次（**0 = 不在重试**），
          * [nextAtMs] = 下一次拨号的时刻（[SystemClock.elapsedRealtime] 基准；0 = 正在拨号），
-         * [lastError] = 最近一次失败原因（dbclient 的原始机器文本，界面自己决定怎么翻译）。
+         * [lastError] = 最近一次失败原因（Rust SSH 的原始机器文本，界面自己决定怎么翻译）。
          *
          * **带默认实现**：既有订阅者不必改动（目前只有 MainActivity 一处订阅）。
          */
@@ -367,7 +366,7 @@ class DshApp : Application() {
         DiagLog.i(TAG, "rust core: ${com.dshhandheld.core.RustCore.version()}")
         DiagLog.i(TAG, "DshApp.onCreate: ${pkgVersion()}")
         reportLastExit()
-        // HOME 用 filesDir：Rust SSH 核心读写 $HOME/.ssh/known_hosts（与旧 dropbear 同一份）。
+        // HOME 用 filesDir：Rust SSH 核心读写 $HOME/.ssh/known_hosts（沿用旧版同一路径）。
         SshTunnel.homeDir = filesDir.absolutePath
         watchNetworkForTunnel()
         // 开关打开着就把通知渠道准备好（顺手做一次渠道迁移：删掉旧的 dsh-turn）。
@@ -900,7 +899,7 @@ class DshApp : Application() {
             remotePort = cfg.remotePort,
             auth = auth,
             // WebView 的 origin 是 http://127.0.0.1:<port>，所以端口必须稳定
-            // （3080 优先）；见 SshTunnel.pickFreePort。
+            // （3080 优先）；由 Rust SshSession.startForward 按候选端口绑定。
             preferredPorts = SshTunnel.PORT_CANDIDATES,
         )
     }
@@ -943,7 +942,7 @@ class DshApp : Application() {
         /**
          * 一条序列最多自动重试多少次（按 300s 封顶算 ≈ 3 小时）。
          *
-         * 为什么要有上限：电脑整晚关机时，无限重试就是整夜每 5 分钟派生一次 dbclient ——
+         * 为什么要有上限：电脑整晚关机时，无限重试就是整夜每 5 分钟发起一次 SSH 连接 ——
          * 白耗电、白占 SSH 会话，而用户第二天手动点一下就能连上。40 次覆盖
          * 「出门几个小时、回来网还在」的常见情形，再往上只会变成后台空转。
          */
