@@ -957,6 +957,12 @@ class DshApp : Application() {
          */
         const val PREF_NOTIF_TURN = "notif_turn_done"
 
+        /** 连接后是否默认打开 Compose 原生界面（实验）；关闭时保持 WebView 默认。 */
+        const val PREF_OPEN_NATIVE = "open_native_shell"
+
+        /** 从原生界面请求主界面打开网页降级模式的 Intent extra。 */
+        const val EXTRA_OPEN_WEB = "open_web"
+
 
         /** 普通偏好文件名（开关不是凭据，不必走 SecurePrefs）。 */
         const val PREFS = "dsh-handheld"

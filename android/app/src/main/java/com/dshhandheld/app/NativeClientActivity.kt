@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
@@ -598,6 +599,14 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
                     ) { Text(if (creating) "读取中…" else "新建") }
                     TextButton(onClick = { refreshKey++ }) { Text("刷新") }
                 }
+                TextButton(onClick = {
+                    val intent = Intent(activity, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        putExtra(DshApp.EXTRA_OPEN_WEB, true)
+                    }
+                    activity.startActivity(intent)
+                    activity.finish()
+                }) { Text("网页") }
                 TextButton(onClick = { activity.finish() }) { Text("关闭") }
             }
             Spacer(Modifier.height(12.dp))
