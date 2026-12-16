@@ -1,12 +1,15 @@
 package com.dshhandheld.app
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,6 +45,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -118,6 +124,14 @@ class NativeClientActivity : ComponentActivity() {
             result += NativeSearchItem(sessionId, item.optString("snippet"))
         }
         return result
+    }
+
+    fun loadImage(sessionId: String, attachmentJson: String): Bitmap? {
+        val response = JSONObject(ensureClient().sessionAttachment(sessionId, attachmentJson))
+        val data = response.optString("data")
+        if (data.isEmpty()) return null
+        val bytes = Base64.decode(data, Base64.DEFAULT)
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     }
 
     fun openFollow(sessionId: String): DshStream = ensureClient().sessionFollow(sessionId, false)
@@ -219,7 +233,14 @@ data class NativeSearchItem(val sessionId: String, val snippet: String)
 private val IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
-data class NativeMessage(val seq: Long, val role: String, val text: String)
+data class NativeImageRef(val attachmentJson: String, val name: String)
+
+data class NativeMessage(
+    val seq: Long,
+    val role: String,
+    val text: String,
+    val images: List<NativeImageRef> = emptyList(),
+)
 
 data class NativeInteraction(val eventId: String, val kind: String, val request: JSONObject)
 
@@ -289,15 +310,25 @@ private fun applyListEvent(
     }
 }
 
-private fun contentText(message: JSONObject?): String {
-    if (message == null) return ""
-    val content = message.optJSONArray("content") ?: return ""
+private data class ParsedContent(val text: String, val images: List<NativeImageRef>)
+
+private fun parseContent(message: JSONObject?): ParsedContent {
+    if (message == null) return ParsedContent("", emptyList())
+    val content = message.optJSONArray("content") ?: return ParsedContent("", emptyList())
     val out = StringBuilder()
+    val images = ArrayList<NativeImageRef>()
     for (i in 0 until content.length()) {
         val block = content.optJSONObject(i) ?: continue
         when (block.optString("type")) {
             "text" -> out.append(block.optString("text"))
-            "image" -> out.append("[图片]")
+            "image" -> {
+                val attachment = block.optJSONObject("attachment")
+                if (attachment != null) {
+                    images += NativeImageRef(attachment.toString(), attachment.optString("name"))
+                } else {
+                    out.append("[图片]")
+                }
+            }
             "file" -> out.append("[文件]")
             "reasoning" -> {
                 val reasoning = block.optString("text").trim()
@@ -306,7 +337,7 @@ private fun contentText(message: JSONObject?): String {
             "tool-call" -> out.append("[调用 ").append(block.optString("name")).append("]")
         }
     }
-    return out.toString().trim()
+    return ParsedContent(out.toString().trim(), images)
 }
 
 /** Parse one `{type:'event', event:...}` durable record into a displayable message. */
@@ -317,12 +348,14 @@ private fun parseEventRecord(record: JSONObject): NativeMessage? {
     val data = event.optJSONObject("data")
     return when (type) {
         "user/message" -> {
-            val text = contentText(data)
-            if (text.isEmpty()) null else NativeMessage(seq, "你", text)
+            val parsed = parseContent(data)
+            if (parsed.text.isEmpty() && parsed.images.isEmpty()) null
+            else NativeMessage(seq, "你", parsed.text, parsed.images)
         }
         "assistant/message" -> {
-            val text = contentText(data?.optJSONObject("message"))
-            if (text.isEmpty()) null else NativeMessage(seq, "助手", text)
+            val parsed = parseContent(data?.optJSONObject("message"))
+            if (parsed.text.isEmpty() && parsed.images.isEmpty()) null
+            else NativeMessage(seq, "助手", parsed.text, parsed.images)
         }
         "tool/call" -> {
             val name = data?.optString("name").orEmpty()
@@ -330,13 +363,13 @@ private fun parseEventRecord(record: JSONObject): NativeMessage? {
             if (name.isEmpty()) null else NativeMessage(seq, "工具", "调用 $name  $args".trim().take(400))
         }
         "tool/result" -> {
-            val text = contentText(data?.optJSONObject("message"))
-            if (text.isEmpty()) null else NativeMessage(seq, "工具", text)
+            val parsed = parseContent(data?.optJSONObject("message"))
+            if (parsed.text.isEmpty() && parsed.images.isEmpty()) null
+            else NativeMessage(seq, "工具", parsed.text, parsed.images)
         }
         else -> null
     }
 }
-
 private fun runningAfter(records: JSONArray?, initial: Boolean): Boolean {
     var running = initial
     if (records == null) return running
@@ -923,6 +956,9 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
                     )
                     Spacer(Modifier.height(4.dp))
                     MarkdownContent(message.text)
+                    message.images.forEach { imageRef ->
+                        NativeAttachmentImage(activity, session.sessionId, imageRef)
+                    }
                 }
             }
         }
@@ -1101,149 +1137,39 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
             } else {
                 OutlinedTextField(
                     value = custom[qid] ?: "",
-                    onValueChange = { custom = custom + (qid to it) },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("输入回答…") },
-                )
-                if (custom[qid].isNullOrBlank()) answered = false
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Button(
-            enabled = questions.length() > 0 && answered,
-            onClick = {
-                val answers = JSONArray()
-                for (i in 0 until questions.length()) {
-                    val question = questions.optJSONObject(i) ?: continue
-                    val qid = question.optString("id")
-                    if (qid.isEmpty()) continue
-                    val entry = JSONObject().put("id", qid)
-                    val selectedArray = JSONArray()
-                    selected[qid]?.let { selectedArray.put(it) }
-                    entry.put("selected", selectedArray)
-                    custom[qid]?.takeIf { it.isNotBlank() }?.let { entry.put("custom", it) }
-                    answers.put(entry)
-                }
-                onSubmit(JSONObject().put("answers", answers).toString())
-            },
-        ) { Text("提交回答") }
-    }
-}
 @Composable
-private fun MarkdownText(
-    spans: List<MarkdownSpan>,
-    fontSize: TextUnit,
-    color: Color,
-    forceBold: Boolean = false,
+private fun NativeAttachmentImage(
+    activity: NativeClientActivity,
+    sessionId: String,
+    ref: NativeImageRef,
 ) {
-    val annotated = buildAnnotatedString {
-        spans.forEach { span ->
-            val start = length
-            append(span.text)
-            val end = length
-            if (span.bold || forceBold) {
-                addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, end)
-            }
-            if (span.italic) {
-                addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, end)
-            }
-            if (span.code) {
-                addStyle(SpanStyle(fontFamily = FontFamily.Monospace), start, end)
-            }
+    var bitmap by remember(ref.attachmentJson) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(ref.attachmentJson) { mutableStateOf(true) }
+    LaunchedEffect(sessionId, ref.attachmentJson) {
+        try {
+            bitmap = withContext(Dispatchers.IO) { activity.loadImage(sessionId, ref.attachmentJson) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            bitmap = null
+        } finally {
+            loading = false
         }
     }
-    Text(annotated, fontSize = fontSize, color = color)
-}
-
-@Composable
-private fun MarkdownContent(source: String) {
-    val blocks = remember(source) { parseMarkdown(source) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        blocks.forEach { block ->
-            when (block) {
-                is MarkdownBlock.Paragraph -> MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
-                is MarkdownBlock.Heading -> MarkdownText(
-                    block.spans,
-                    when (block.level) {
-                        1 -> 18.sp
-                        2 -> 16.sp
-                        else -> 14.sp
-                    },
-                    MaterialTheme.colorScheme.onSurface,
-                    forceBold = true,
-                )
-                is MarkdownBlock.CodeBlock -> Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF1A1A21), RoundedCornerShape(8.dp))
-                        .padding(8.dp),
-                ) {
-                    if (block.language.isNotBlank()) {
-                        Text(
-                            block.language,
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                    Text(
-                        block.code,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-                is MarkdownBlock.BulletItem -> Row(Modifier.fillMaxWidth()) {
-                    Text("• ", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Box(Modifier.weight(1f)) {
-                        MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-                is MarkdownBlock.OrderedItem -> Row(Modifier.fillMaxWidth()) {
-                    Text("${block.number}. ", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Box(Modifier.weight(1f)) {
-                        MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-        }
-    }
-}
-@Composable
-private fun WorkspacePicker(
-    workspaces: List<NativeWorkspace>,
-    busy: Boolean,
-    onPick: (String) -> Unit,
-    onDefault: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    Column(Modifier.fillMaxSize()) {
-        Text("选择工作区", fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
-        Spacer(Modifier.height(4.dp))
-        Text("新会话将归属到选中的工作区；也可以跳过，使用服务端默认目录。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(10.dp))
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(workspaces, key = { it.workspaceId }) { workspace ->
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-                        .clickable(enabled = !busy) { onPick(workspace.workspaceId) }
-                        .padding(12.dp),
-                ) {
-                    Text(workspace.title, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (workspace.path.isNotBlank() && workspace.path != workspace.title) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(workspace.path, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Button(enabled = !busy, onClick = onDefault) { Text("不指定（默认）") }
-            Spacer(Modifier.fillMaxWidth(0.02f))
-            TextButton(enabled = !busy, onClick = onCancel) { Text("取消") }
-        }
+    val loaded = bitmap
+    if (loaded != null) {
+        Image(
+            bitmap = loaded.asImageBitmap(),
+            contentDescription = ref.name.ifBlank { "图片" },
+            modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp).padding(top = 4.dp),
+            contentScale = ContentScale.Fit,
+        )
+    } else {
+        Text(
+            if (loading) "正在加载图片…" else "图片不可用",
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 }

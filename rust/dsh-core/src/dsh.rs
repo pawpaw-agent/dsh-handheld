@@ -120,6 +120,21 @@ fn session_events_args(
     json!({ "request": request })
 }
 
+fn session_attachment_args(session_id: &str, attachment_json: &str) -> Result<Value, DshError> {
+    let attachment: Value = serde_json::from_str(attachment_json)
+        .map_err(|e| fail(format!("invalid attachment JSON: {e}")))?;
+    if !attachment.is_object() {
+        return Err(fail("attachment must be a JSON object"));
+    }
+    let attachment_id = attachment
+        .get("attachmentId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| fail("attachment missing attachmentId"))?;
+    if attachment_id.is_empty() {
+        return Err(fail("attachmentId must not be empty"));
+    }
+    Ok(json!({ "request": { "sessionId": session_id, "attachment": attachment } }))
+}
 fn session_search_args(query: &str) -> Result<Value, DshError> {
     if query.trim().is_empty() {
         return Err(fail("search query must not be blank"));
@@ -559,6 +574,16 @@ impl DshClient {
         self.rpc("session/list".into(), json!({ "_request": {} }).to_string())
     }
 
+
+    /// Read one durable image attachment (base64 data) by reference.
+    pub fn session_attachment(
+        &self,
+        session_id: String,
+        attachment_json: String,
+    ) -> Result<String, DshError> {
+        let args = session_attachment_args(&session_id, &attachment_json)?;
+        self.rpc("session/attachment".into(), args.to_string())
+    }
     /// Subscribe to a Session's follow stream (opening snapshot + durable events).
     pub fn session_follow(&self, session_id: String, activate: bool) -> Result<Arc<DshStream>, DshError> {
         self.open_stream(
@@ -1065,6 +1090,21 @@ mod tests {
         .is_err());
         assert!(session_prompt_content_args("s1", "not-json", "queue").is_err());
         assert!(session_prompt_content_args("s1", r#"[{"type":"text","text":"hi"}]"#, "bad").is_err());
+    }
+    #[test]
+    fn session_attachment_args_validate_reference() {
+        let args = session_attachment_args(
+            "s1",
+            r#"{"attachmentId":"a1","mediaType":"image/png","bytes":12,"width":4,"height":3}"#,
+        )
+        .unwrap();
+        assert_eq!(args["request"]["sessionId"], "s1");
+        assert_eq!(args["request"]["attachment"]["attachmentId"], "a1");
+        assert_eq!(args["request"]["attachment"]["mediaType"], "image/png");
+        assert!(session_attachment_args("s1", "not-json").is_err());
+        assert!(session_attachment_args("s1", "[]").is_err());
+        assert!(session_attachment_args("s1", r#"{"mediaType":"image/png"}"#).is_err());
+        assert!(session_attachment_args("s1", r#"{"attachmentId":""}"#).is_err());
     }
     #[test]
     fn event_result_payloads_match_protocol() {
