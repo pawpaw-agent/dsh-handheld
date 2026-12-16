@@ -85,6 +85,71 @@ fn parse_stream_frame(raw: &str, stream_id: &str) -> Option<DshStreamEvent> {
     }
 }
 
+fn session_address(session_id: &str) -> Value {
+    json!({ "kind": "session", "sessionId": session_id })
+}
+
+fn session_follow_args(session_id: &str, activate: bool) -> Value {
+    json!({ "request": { "address": session_address(session_id), "activate": activate } })
+}
+
+fn session_events_args(
+    session_id: &str,
+    before_seq: Option<i64>,
+    through_seq: Option<i64>,
+    max_messages: Option<i32>,
+) -> Value {
+    let mut request = json!({ "address": session_address(session_id) });
+    let object = request.as_object_mut().unwrap();
+    if let Some(value) = before_seq {
+        object.insert("beforeSeq".into(), json!(value));
+    }
+    if let Some(value) = through_seq {
+        object.insert("throughSeq".into(), json!(value));
+    }
+    if let Some(value) = max_messages {
+        object.insert("maxMessages".into(), json!(value));
+    }
+    json!({ "request": request })
+}
+
+fn session_create_args(
+    cwd: Option<String>,
+    workspace_id: Option<String>,
+    session_id: Option<String>,
+) -> Result<Value, DshError> {
+    if cwd.is_some() && workspace_id.is_some() {
+        return Err(fail("session/create accepts either cwd or workspaceId, not both"));
+    }
+    let mut request = serde_json::Map::new();
+    if let Some(value) = cwd {
+        request.insert("cwd".into(), json!(value));
+    }
+    if let Some(value) = workspace_id {
+        request.insert("workspaceId".into(), json!(value));
+    }
+    if let Some(value) = session_id {
+        request.insert("sessionId".into(), json!(value));
+    }
+    Ok(json!({ "request": Value::Object(request) }))
+}
+
+fn session_prompt_args(session_id: &str, text: &str, mode: &str) -> Result<Value, DshError> {
+    if mode != "queue" && mode != "steer" {
+        return Err(fail(format!("invalid prompt mode: {mode}")));
+    }
+    if text.trim().is_empty() {
+        return Err(fail("prompt text must not be blank"));
+    }
+    Ok(json!({
+        "request": {
+            "requestId": uuid::Uuid::new_v4().to_string(),
+            "sessionId": session_id,
+            "mode": mode,
+            "content": [ { "type": "text", "text": text } ],
+        }
+    }))
+}
 #[derive(uniffi::Object)]
 pub struct DshStream {
     receiver: Mutex<Receiver<DshStreamEvent>>,
@@ -238,6 +303,63 @@ impl DshClient {
             Err(fail(format!("{code}: {message}")))
         }
     }
+    /// `session/list` with the current `_request` wire parameter.
+    pub fn session_list(&self) -> Result<String, DshError> {
+        self.rpc("session/list".into(), json!({ "_request": {} }).to_string())
+    }
+
+    /// Subscribe to a Session's follow stream (opening snapshot + durable events).
+    pub fn session_follow(&self, session_id: String, activate: bool) -> Result<Arc<DshStream>, DshError> {
+        self.open_stream(
+            "session/follow".into(),
+            session_follow_args(&session_id, activate).to_string(),
+        )
+    }
+
+    /// Read one backwards page of durable Session events.
+    pub fn session_events(
+        &self,
+        session_id: String,
+        before_seq: Option<i64>,
+        through_seq: Option<i64>,
+        max_messages: Option<i32>,
+    ) -> Result<String, DshError> {
+        self.rpc(
+            "session/events".into(),
+            session_events_args(&session_id, before_seq, through_seq, max_messages).to_string(),
+        )
+    }
+
+    /// Create (or reuse a blank) Session anchored by cwd or workspace.
+    pub fn session_create(
+        &self,
+        cwd: Option<String>,
+        workspace_id: Option<String>,
+        session_id: Option<String>,
+    ) -> Result<String, DshError> {
+        let args = session_create_args(cwd, workspace_id, session_id)?;
+        self.rpc("session/create".into(), args.to_string())
+    }
+
+    /// Send a text prompt to a Session; mode is `queue` or `steer`.
+    pub fn session_prompt(
+        &self,
+        session_id: String,
+        text: String,
+        mode: String,
+    ) -> Result<String, DshError> {
+        let args = session_prompt_args(&session_id, &text, &mode)?;
+        self.rpc("session/prompt".into(), args.to_string())
+    }
+
+    /// Request cancellation of the Session's active turn.
+    pub fn session_cancel(&self, session_id: String) -> Result<String, DshError> {
+        self.rpc(
+            "session/cancel".into(),
+            json!({ "request": { "sessionId": session_id } }).to_string(),
+        )
+    }
+
     /// Open a Remote stream over /api/remote.mux (one WebSocket per stream for now).
     pub fn open_stream(&self, endpoint: String, args_json: String) -> Result<Arc<DshStream>, DshError> {
         let endpoint = endpoint.trim().trim_start_matches('/').to_string();
@@ -470,7 +592,7 @@ mod tests {
                 let open: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
                 assert_eq!(open["type"], "open");
                 assert_eq!(open["endpoint"], "session/follow");
-                assert_eq!(open["payload"]["args"]["request"]["sessionId"], "s1");
+                assert_eq!(open["payload"]["args"]["request"]["address"]["sessionId"], "s1");
                 let sid = open["streamId"].as_str().unwrap();
                 let item = json!({"type":"item","streamId":sid,"value":{"kind":"hello"}});
                 ws.send(Message::Text(item.to_string().into())).await.unwrap();
@@ -492,7 +614,7 @@ mod tests {
         let stream = dsh
             .open_stream(
                 "session/follow".into(),
-                "{\"request\":{\"sessionId\":\"s1\"}}".into(),
+                session_follow_args("s1", true).to_string(),
             )
             .unwrap();
         match stream.next(5_000) {
@@ -504,5 +626,29 @@ mod tests {
         assert!(matches!(stream.next(5_000), Some(DshStreamEvent::End)));
         server.join().unwrap();
         stream.shutdown();
+    }
+
+    #[test]
+    fn session_payloads_match_current_wire_shape() {
+        let follow = session_follow_args("s1", true);
+        assert_eq!(follow["request"]["address"]["kind"], "session");
+        assert_eq!(follow["request"]["address"]["sessionId"], "s1");
+        assert_eq!(follow["request"]["activate"], true);
+        let events = session_events_args("s1", Some(10), Some(20), Some(50));
+        assert_eq!(events["request"]["address"]["sessionId"], "s1");
+        assert_eq!(events["request"]["beforeSeq"], 10);
+        assert_eq!(events["request"]["throughSeq"], 20);
+        assert_eq!(events["request"]["maxMessages"], 50);
+        assert!(session_create_args(Some("/tmp".into()), Some("w1".into()), None).is_err());
+        let create = session_create_args(Some("/tmp".into()), None, None).unwrap();
+        assert_eq!(create["request"]["cwd"], "/tmp");
+        let prompt = session_prompt_args("s1", "hello", "queue").unwrap();
+        assert_eq!(prompt["request"]["sessionId"], "s1");
+        assert_eq!(prompt["request"]["mode"], "queue");
+        assert_eq!(prompt["request"]["content"][0]["type"], "text");
+        assert_eq!(prompt["request"]["content"][0]["text"], "hello");
+        assert!(prompt["request"]["requestId"].as_str().is_some());
+        assert!(session_prompt_args("s1", "   ", "queue").is_err());
+        assert!(session_prompt_args("s1", "hello", "bad").is_err());
     }
 }
