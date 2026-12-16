@@ -157,6 +157,74 @@ fn session_prompt_args(session_id: &str, text: &str, mode: &str) -> Result<Value
         }
     }))
 }
+fn session_prompt_content_args(
+    session_id: &str,
+    content_json: &str,
+    mode: &str,
+) -> Result<Value, DshError> {
+    if mode != "queue" && mode != "steer" {
+        return Err(fail(format!("invalid prompt mode: {mode}")));
+    }
+    let content: Value = serde_json::from_str(content_json)
+        .map_err(|e| fail(format!("invalid prompt content JSON: {e}")))?;
+    let parts = content
+        .as_array()
+        .ok_or_else(|| fail("prompt content must be a JSON array"))?;
+    if parts.is_empty() {
+        return Err(fail("prompt content must not be empty"));
+    }
+    for part in parts {
+        let kind = part
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| fail("prompt content part missing type"))?;
+        match kind {
+            "text" => {
+                let text = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| fail("text part missing text"))?;
+                if text.trim().is_empty() {
+                    return Err(fail("text part must not be blank"));
+                }
+            }
+            "image" => {
+                let media_type = part
+                    .get("mediaType")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| fail("image part missing mediaType"))?;
+                if !["image/png", "image/jpeg", "image/webp", "image/gif"].contains(&media_type) {
+                    return Err(fail(format!("unsupported image mediaType: {media_type}")));
+                }
+                let data = part
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| fail("image part missing data"))?;
+                if data.is_empty() {
+                    return Err(fail("image part data must not be empty"));
+                }
+            }
+            "file" => {
+                let receipt = part
+                    .get("receiptId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| fail("file part missing receiptId"))?;
+                if receipt.is_empty() {
+                    return Err(fail("file part receiptId must not be empty"));
+                }
+            }
+            other => return Err(fail(format!("unsupported prompt content part: {other}"))),
+        }
+    }
+    Ok(json!({
+        "request": {
+            "requestId": uuid::Uuid::new_v4().to_string(),
+            "sessionId": session_id,
+            "mode": mode,
+            "content": content,
+        }
+    }))
+}
 fn event_result_args(
     client_id: &str,
     event_id: &str,
@@ -529,6 +597,17 @@ impl DshClient {
         self.rpc("session/prompt".into(), args.to_string())
     }
 
+
+    /// Send a prompt with arbitrary content parts (text / image / file receipt).
+    pub fn session_prompt_content(
+        &self,
+        session_id: String,
+        content_json: String,
+        mode: String,
+    ) -> Result<String, DshError> {
+        let args = session_prompt_content_args(&session_id, &content_json, &mode)?;
+        self.rpc("session/prompt".into(), args.to_string())
+    }
     /// Request cancellation of the Session's active turn.
     pub fn session_cancel(&self, session_id: String) -> Result<String, DshError> {
         self.rpc(
@@ -925,6 +1004,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn prompt_content_accepts_text_and_image_parts() {
+        let args = session_prompt_content_args(
+            "s1",
+            r#"[{"type":"text","text":"hi"},{"type":"image","mediaType":"image/png","data":"aGVsbG8=","name":"a.png"}]"#,
+            "queue",
+        )
+        .unwrap();
+        assert_eq!(args["request"]["sessionId"], "s1");
+        assert_eq!(args["request"]["mode"], "queue");
+        assert!(args["request"]["requestId"].as_str().is_some());
+        assert_eq!(args["request"]["content"][0]["type"], "text");
+        assert_eq!(args["request"]["content"][1]["mediaType"], "image/png");
+        assert_eq!(args["request"]["content"][1]["data"], "aGVsbG8=");
+        assert!(session_prompt_content_args("s1", "[]", "queue").is_err());
+        assert!(session_prompt_content_args("s1", r#"[{"type":"text","text":"  "}]"#, "queue").is_err());
+        assert!(session_prompt_content_args(
+            "s1",
+            r#"[{"type":"image","mediaType":"image/tiff","data":"x"}]"#,
+            "queue",
+        )
+        .is_err());
+        assert!(session_prompt_content_args(
+            "s1",
+            r#"[{"type":"image","mediaType":"image/png","data":""}]"#,
+            "queue",
+        )
+        .is_err());
+        assert!(session_prompt_content_args("s1", "not-json", "queue").is_err());
+        assert!(session_prompt_content_args("s1", r#"[{"type":"text","text":"hi"}]"#, "bad").is_err());
+    }
     #[test]
     fn event_result_payloads_match_protocol() {
         let approval = event_result_args("c1", "e1", "result", Some("\"allowed-once\"")).unwrap();

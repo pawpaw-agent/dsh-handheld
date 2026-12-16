@@ -755,6 +755,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_prompt(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_session_prompt_content(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_next(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_shutdown(
@@ -819,6 +821,8 @@ internal object UniffiLib {
     external fun uniffi_dsh_core_fn_method_dshclient_session_list(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_prompt(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_session_prompt_content(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`contentJson`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_clone_dshstream(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -996,6 +1000,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_prompt() and 0xFFFF) != 55727) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_prompt_content() and 0xFFFF) != 46924) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshstream_next() and 0xFFFF) != 61748) {
@@ -1456,6 +1463,11 @@ public interface DshClientInterface {
      */
     fun `sessionPrompt`(`sessionId`: kotlin.String, `text`: kotlin.String, `mode`: kotlin.String): kotlin.String
     
+    /**
+     * Send a prompt with arbitrary content parts (text / image / file receipt).
+     */
+    fun `sessionPromptContent`(`sessionId`: kotlin.String, `contentJson`: kotlin.String, `mode`: kotlin.String): kotlin.String
+    
     companion object
 }
 
@@ -1749,6 +1761,26 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
         
         FfiConverterString.lower(`sessionId`),
         FfiConverterString.lower(`text`),
+        FfiConverterString.lower(`mode`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Send a prompt with arbitrary content parts (text / image / file receipt).
+     */
+    @Throws(DshException::class)override fun `sessionPromptContent`(`sessionId`: kotlin.String, `contentJson`: kotlin.String, `mode`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_prompt_content(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`contentJson`),
         FfiConverterString.lower(`mode`),_status)
 }
     }
