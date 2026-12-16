@@ -1115,7 +1115,7 @@ class MainActivity : Activity() {
 
     /** 连接后是否默认打开原生界面（实验）；关闭时保持 WebView 默认。 */
     private fun preferNativeShell(): Boolean =
-        prefs.getBoolean(DshApp.PREF_OPEN_NATIVE, false)
+        prefs.getBoolean(DshApp.PREF_OPEN_NATIVE, true)
 
     /** 打开 Compose 原生界面；WebView 可由原生页的「网页」按钮或连接屏主按钮按需打开。 */
     private fun openNativeShell() {
@@ -1901,14 +1901,14 @@ class MainActivity : Activity() {
 
         // ── 2c 连接后默认外壳 ───────────────────────────────────
         val nativeSwitch = android.widget.Switch(this@MainActivity).apply {
-            isChecked = prefs.getBoolean(DshApp.PREF_OPEN_NATIVE, false)
+            isChecked = prefs.getBoolean(DshApp.PREF_OPEN_NATIVE, true)
         }
         val nativeHint = UiKit.text(this@MainActivity, "", 11f, COL_MUTED)
         fun refreshNativeHint() {
             nativeHint.text = if (nativeSwitch.isChecked) {
-                "连接后直接进入原生界面（实验）。关闭原生页回到连接屏；在原生页点「网页」可随时切到 WebView 降级模式。"
+                "默认：连接后直接进入原生界面（实验）。关闭原生页回到连接屏；在原生页点「网页」可随时切到 WebView 降级模式（设置页、终端、语音等仍可走网页）。"
             } else {
-                "连接后打开 dsh 网页（默认）。也可以随时从连接屏品牌行的「原生（实验）」进入原生界面。"
+                "已关闭：连接后打开 dsh 网页（降级）。也可以随时从连接屏品牌行的「原生（实验）」进入原生界面。"
             }
         }
         nativeSwitch.setOnCheckedChangeListener { _, checked ->

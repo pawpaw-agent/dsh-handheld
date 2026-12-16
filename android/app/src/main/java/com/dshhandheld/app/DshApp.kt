@@ -45,7 +45,7 @@ import java.util.concurrent.Executors
  *
  * - 进程被冻结/回收**不视为故障**，回到前台时按需重建隧道；
  * - 重建的时机与判据交给 [SshTunnel] 的看门狗 + 回到前台时的健康检查；
- * - 阈值按真机链路质量放宽（见 SshTunnel 的 PROBE_* 注释），避免把好隧道拆掉。
+ * - 阈值按真机链路质量放宽（见 rust/dsh-core/src/tunnel.rs 的 PROBE_* 常量），避免把好隧道拆掉。
  *
  * 任务完成通知仍由 [Notifier] + Host 事件流提供，与隧道保活无关。
  */
@@ -326,7 +326,7 @@ class DshApp : Application() {
      * 网络恢复时立刻唤醒隧道看门狗。
      *
      * 为什么需要它（2026-10-30 实测）：手机 Wi-Fi 掉一会儿再回来时，隧道看门狗
-     * 正处于 5s / 15s / 45s 的退避等待里（见 SshTunnel.backoffMs）；这段等待与网络状态无关，纯属白等，
+     * 正处于 5s / 15s / 45s 的退避等待里（见 Rust TunnelManager 的 backoff_ms）；这段等待与网络状态无关，纯属白等，
      * 表现就是用户说的「网明明回来了却还是连不上」。这里在系统报告网络可用时
      * 调 [SshTunnel.nudgeNow] 把退避清零并打断睡眠。
      *
@@ -593,7 +593,7 @@ class DshApp : Application() {
     // ── 拨号失败后的自动退避重试 ─────────────────────────────────────────
     //
     // 为什么要有它（用户明确抱怨过的痛点）：[ensureTunnel] 一条命只拨 3 次
-    // （SshTunnel.MAX_ATTEMPTS），失败后返回 null —— 此后**没有任何东西**会再拨。
+    // （Rust TunnelManager 的 MAX_ATTEMPTS），失败后返回 null —— 此后**没有任何东西**会再拨。
     // 手机网络抖一下（Wi-Fi 掉几秒又回来）就永久卡在「连不上」：用户必须手动点重试，
     // 或者切一次前台让 onResume 的探针去重建。
     //
