@@ -270,6 +270,7 @@ class DshApp : Application() {
         // 尾随写法会把它当成 onStatus，编译能过但语义完全错位。
         eventsClient = HarnessEventsClient(
             baseUrl = base,
+            tokenProvider = { SecurePrefs.getString(prefs, TokenFetcher.PREF_SERVER_TOKEN)?.trim().orEmpty() },
             onStatus = { sessionId, running -> onHostTurnStatus(sessionId, running) },
             onSessionNamed = { id, name -> sessionNames[id] = name },
         ).also { it.start() }
