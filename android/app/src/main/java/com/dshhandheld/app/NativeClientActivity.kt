@@ -108,11 +108,51 @@ class NativeClientActivity : ComponentActivity() {
     fun sendPrompt(sessionId: String, text: String): String =
         ensureClient().sessionPrompt(sessionId, text, "queue")
 
-    fun createSession(): String {
-        val root = JSONObject(ensureClient().sessionCreate(null, null, null))
+    fun createSession(workspaceId: String?): String {
+        val root = JSONObject(ensureClient().sessionCreate(null, workspaceId, null))
         val sessionId = root.optString("sessionId")
         if (sessionId.isEmpty()) throw IllegalStateException("session/create did not return sessionId")
         return sessionId
+    }
+
+    fun loadWorkspaces(): List<NativeWorkspace> {
+        val stream = ensureClient().openStream("workspace/follow", "{}")
+        try {
+            var waited = 0
+            while (waited < 20) {
+                val event = stream.next(500)
+                if (event == null) {
+                    waited++
+                    continue
+                }
+                when (event) {
+                    is DshStreamEvent.Item -> {
+                        val frame = JSONObject(event.valueJson)
+                        if (frame.optString("type") == "baseline") {
+                            val items = frame.optJSONObject("value")?.optJSONArray("items") ?: JSONArray()
+                            val result = ArrayList<NativeWorkspace>(items.length())
+                            for (i in 0 until items.length()) {
+                                val item = items.optJSONObject(i) ?: continue
+                                val workspaceId = item.optString("workspaceId")
+                                if (workspaceId.isEmpty()) continue
+                                val path = item.optString("path")
+                                result += NativeWorkspace(
+                                    workspaceId = workspaceId,
+                                    title = item.optString("title").ifBlank { path },
+                                    path = path,
+                                )
+                            }
+                            return result
+                        }
+                    }
+                    DshStreamEvent.End -> throw IllegalStateException("workspace/follow ended before baseline")
+                    is DshStreamEvent.Error -> throw IllegalStateException("${event.code}: ${event.message}")
+                }
+            }
+            throw IllegalStateException("workspace/follow baseline timed out")
+        } finally {
+            runCatching { stream.shutdown() }
+        }
     }
 
     fun cancelSession(sessionId: String): String = ensureClient().sessionCancel(sessionId)
@@ -149,6 +189,8 @@ private fun parseSessionSummary(item: JSONObject): NativeSessionItem? {
         updatedAt = item.optLong("updatedAt"),
     )
 }
+
+data class NativeWorkspace(val workspaceId: String, val title: String, val path: String)
 
 data class NativeMessage(val seq: Long, val role: String, val text: String)
 
@@ -316,6 +358,7 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
     var selected by remember { mutableStateOf<NativeSessionItem?>(null) }
     var creating by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    var workspaceChoices by remember { mutableStateOf<List<NativeWorkspace>?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(refreshKey, selected == null) {
@@ -368,6 +411,32 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
         }
     }
 
+    fun createNewSession(workspaceId: String?) {
+        if (creating) return
+        creating = true
+        actionError = null
+        scope.launch {
+            try {
+                val id = withContext(Dispatchers.IO) { activity.createSession(workspaceId) }
+                val item = NativeSessionItem(
+                    sessionId = id, title = id, cwd = "", running = false,
+                    blank = true, updatedAt = System.currentTimeMillis(),
+                )
+                val current = listState
+                if (current is NativeListState.Ready) {
+                    listState = NativeListState.Ready(listOf(item) + current.sessions)
+                }
+                workspaceChoices = null
+                selected = item
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                actionError = "新建会话失败：${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                creating = false
+            }
+        }
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().padding(18.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -395,26 +464,17 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
                             actionError = null
                             scope.launch {
                                 try {
-                                    val id = withContext(Dispatchers.IO) { activity.createSession() }
-                                    val item = NativeSessionItem(
-                                        sessionId = id, title = id, cwd = "", running = false,
-                                        blank = true, updatedAt = System.currentTimeMillis(),
-                                    )
-                                    val current = listState
-                                    if (current is NativeListState.Ready) {
-                                        listState = NativeListState.Ready(listOf(item) + current.sessions)
-                                    }
-                                    selected = item
+                                    workspaceChoices = withContext(Dispatchers.IO) { activity.loadWorkspaces() }
                                 } catch (ce: CancellationException) {
                                     throw ce
                                 } catch (t: Throwable) {
-                                    actionError = "新建会话失败：${t.message ?: t.javaClass.simpleName}"
+                                    actionError = "读取工作区失败：${t.message ?: t.javaClass.simpleName}"
                                 } finally {
                                     creating = false
                                 }
                             }
                         },
-                    ) { Text(if (creating) "新建中…" else "新建") }
+                    ) { Text(if (creating) "读取中…" else "新建") }
                     TextButton(onClick = { refreshKey++ }) { Text("刷新") }
                 }
                 TextButton(onClick = { activity.finish() }) { Text("关闭") }
@@ -425,8 +485,17 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
                 Spacer(Modifier.height(6.dp))
             }
             val session = selected
+            val choices = workspaceChoices
             if (session != null) {
                 SessionChatScreen(activity, session)
+            } else if (choices != null) {
+                WorkspacePicker(
+                    workspaces = choices,
+                    busy = creating,
+                    onPick = { createNewSession(it) },
+                    onDefault = { createNewSession(null) },
+                    onCancel = { workspaceChoices = null },
+                )
             } else {
                 when (val current = listState) {
                     NativeListState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -926,6 +995,44 @@ private fun MarkdownContent(source: String) {
                     }
                 }
             }
+        }
+    }
+}
+@Composable
+private fun WorkspacePicker(
+    workspaces: List<NativeWorkspace>,
+    busy: Boolean,
+    onPick: (String) -> Unit,
+    onDefault: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Text("选择工作区", fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
+        Spacer(Modifier.height(4.dp))
+        Text("新会话将归属到选中的工作区；也可以跳过，使用服务端默认目录。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(10.dp))
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(workspaces, key = { it.workspaceId }) { workspace ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+                        .clickable(enabled = !busy) { onPick(workspace.workspaceId) }
+                        .padding(12.dp),
+                ) {
+                    Text(workspace.title, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (workspace.path.isNotBlank() && workspace.path != workspace.title) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(workspace.path, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Button(enabled = !busy, onClick = onDefault) { Text("不指定（默认）") }
+            Spacer(Modifier.fillMaxWidth(0.02f))
+            TextButton(enabled = !busy, onClick = onCancel) { Text("取消") }
         }
     }
 }
