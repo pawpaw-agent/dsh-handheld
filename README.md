@@ -52,6 +52,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 ### 原生模式（Compose，实验）
 
 连上隧道并取得 token 后，在连接屏品牌行点 **「原生（实验）」** 进入；WebView 主流程不变，随时「关闭」回到连接屏。
+也可以在连接屏打开 **「连接后直接使用原生界面（实验）」** 开关（默认关闭）：开启后连接成功/冷启动会直接进入原生界面；原生页头部 **「网页」** 按钮可随时切回 WebView 降级模式（设置页、终端、语音等尚未在原生页实现的功能仍可用网页完成）。
 
 当前原生页已实现：
 - **会话列表** — `session/list` 加载，订阅 `$events` 实时应用 `api-session/added|removed|status|activity` 事件；支持手动刷新。
@@ -60,6 +61,10 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - **历史分页** — 按 snapshot 的 `hasMore` / `cursor`，顶部「加载更早」通过 `session/events(beforeSeq)` 前插旧消息。
 - **审批与用户提问** — 订阅 `$events` 的 waterfall，显示「允许一次 / 拒绝」或问题选项/自由文本卡片，通过 `$events/result` 回执；其它 waterfall 自动回 `next`。
 - **新建会话** — 读取 `workspace/follow` baseline 选择工作区（或默认目录）后 `session/create`。
+- **会话操作** — 打开会话先读 `session/state` 初始 running；支持重命名（`session/rename`）与复制会话（`session/fork` 最新完整轮次前缀）。
+- **搜索** — `session/search` 内容搜索；服务端未启用索引时回退本地标题/路径匹配并提示。
+- **附件** — 图片（base64 `image` part，发送后在消息中通过 `session/attachment` 拉取并渲染）与文件（`fileUploads/upload` 取 `receiptId` 后用 `file` part）。
+- **发送方式** — 输入区可切换 `queue` / `steer` 发送模式。
 
 已知限制：原生模式仍需先在连接屏建立隧道与 token；尚未实现附件/图片、语音、终端、设置页等，且尚未在真机全面回归。
 
@@ -70,6 +75,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - `token`：在现有 SshSession 上收集 journald/运行日志候选并逐个 curl 验证启动 token（`fetch_launch_token`，Kotlin 只保存结果与写诊断日志）。
 - `DshClient`：`/connect` token 换取 API Cookie、unary RPC（`session/list` / `events` / `create` / `prompt` / `cancel` 等）、单个共享 `/api/remote.mux` WebSocket 上按 `streamId` 多路复用多个流（`session/follow`、`$events`、`workspace/follow`）、`$events/result` 回执。
 - `DshStream`：阻塞式 `next(timeout)` / `shutdown()`。
+- 事件客户端：`HarnessEventsClient` 通过 Rust `DshClient.eventsStream()` 订阅 Host `api-session/status` / `api-session/added`，用于任务完成通知与 `pageBusy`，并自动把其他 waterfall 回 `next`。
 
 旧的 dropbear `dbclient` / `dropbearkey` / `dropbearconvert` 子进程方案已随 Rust SSH 内核替换而移除；APK 不再打包这些二进制。当前仅构建 **arm64-v8a**（Rust core 与 APK 均只含 arm64）。
 

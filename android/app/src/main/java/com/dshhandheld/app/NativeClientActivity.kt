@@ -140,8 +140,8 @@ class NativeClientActivity : ComponentActivity() {
     fun sendPrompt(sessionId: String, text: String): String =
         ensureClient().sessionPrompt(sessionId, text, "queue")
 
-    fun sendPromptContent(sessionId: String, contentJson: String): String =
-        ensureClient().sessionPromptContent(sessionId, contentJson, "queue")
+    fun sendPromptContent(sessionId: String, contentJson: String, mode: String = "queue"): String =
+        ensureClient().sessionPromptContent(sessionId, contentJson, mode)
 
     fun uploadFile(sessionId: String, dataBase64: String, name: String): String {
         val response = JSONObject(ensureClient().fileUpload(sessionId, dataBase64, name))
@@ -397,6 +397,22 @@ private fun parseEventRecord(record: JSONObject): NativeMessage? {
         }
         else -> null
     }
+}
+private fun titleFromRecord(record: JSONObject): String? {
+    val event = record.optJSONObject("event") ?: return null
+    if (event.optString("type") != "session/title") return null
+    val title = event.optJSONObject("data")?.optString("title").orEmpty().trim()
+    return title.ifEmpty { null }
+}
+
+private fun latestTitle(records: JSONArray?): String? {
+    if (records == null) return null
+    var title: String? = null
+    for (i in 0 until records.length()) {
+        val record = records.optJSONObject(i) ?: continue
+        titleFromRecord(record)?.let { title = it }
+    }
+    return title
 }
 private fun runningAfter(records: JSONArray?, initial: Boolean): Boolean {
     var running = initial
@@ -803,6 +819,7 @@ private fun SessionChatScreen(
     val context = LocalContext.current
     var pendingImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
     var pendingFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
+    var steerMode by remember(session.sessionId) { mutableStateOf(false) }
     var renameOpen by remember(session.sessionId) { mutableStateOf(false) }
     var renameInput by remember(session.sessionId) { mutableStateOf(session.title) }
     var renaming by remember(session.sessionId) { mutableStateOf(false) }
@@ -890,6 +907,7 @@ private fun SessionChatScreen(
                                 lastSeq = maxOf(frame.optLong("cursor"), parsed.maxOfOrNull { it.seq } ?: 0L)
                                 messages = parsed
                                 running = runningAfter(records, session.running)
+                                latestTitle(records)?.let { onTitleChanged(it) }
                                 hasMore = frame.optBoolean("hasMore")
                                 oldestSeq = minRecordSeq(records)
                             }
@@ -899,6 +917,7 @@ private fun SessionChatScreen(
                                     "turn/start" -> running = true
                                     "turn/end" -> running = false
                                 }
+                                titleFromRecord(frame)?.let { onTitleChanged(it) }
                                 val seq = raw.optLong("seq")
                                 if (seq > lastSeq) {
                                     lastSeq = seq
@@ -1205,6 +1224,11 @@ private fun SessionChatScreen(
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(enabled = !sending, onClick = { steerMode = !steerMode }) {
+                Text(if (steerMode) "发送方式：插话（steer）" else "发送方式：排队（queue）")
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
@@ -1245,7 +1269,11 @@ private fun SessionChatScreen(
                                             .put("receiptId", receipt),
                                     )
                                 }
-                                activity.sendPromptContent(session.sessionId, content.toString())
+                                activity.sendPromptContent(
+                                    session.sessionId,
+                                    content.toString(),
+                                    if (steerMode) "steer" else "queue",
+                                )
                             }
                             input = ""
                             pendingImage = null
@@ -1296,7 +1324,7 @@ private fun ApprovalCard(interaction: NativeInteraction, onAnswer: (String) -> U
 @Composable
 private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> Unit) {
     val questions = interaction.request.optJSONArray("questions") ?: JSONArray()
-    var selected by remember(interaction.eventId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var selected by remember(interaction.eventId) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var custom by remember(interaction.eventId) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var answered = questions.length() > 0
     Column(
@@ -1324,16 +1352,29 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
             }
             val options = question.optJSONArray("options")
             if (options != null && options.length() > 0) {
+                val multiSelect = question.optBoolean("multiSelect")
                 for (j in 0 until options.length()) {
                     val option = options.optJSONObject(j) ?: continue
                     val label = option.optString("label")
                     if (label.isEmpty()) continue
-                    val isSelected = selected[qid] == label
-                    TextButton(onClick = { selected = selected + (qid to label) }) {
-                        Text((if (isSelected) "✓ " else "") + label)
+                    val description = option.optString("description")
+                    val selectedLabels = selected[qid].orEmpty()
+                    val isSelected = label in selectedLabels
+                    TextButton(onClick = {
+                        val next = if (multiSelect) {
+                            if (isSelected) selectedLabels - label else selectedLabels + label
+                        } else {
+                            listOf(label)
+                        }
+                        selected = selected + (qid to next)
+                    }) {
+                        Text(
+                            (if (isSelected) "✓ " else "") + label +
+                                if (description.isNotBlank()) "\n$description" else "",
+                        )
                     }
                 }
-                if (selected[qid] == null) answered = false
+                if (selected[qid].orEmpty().isEmpty()) answered = false
             } else {
                 OutlinedTextField(
                     value = custom[qid] ?: "",
@@ -1355,7 +1396,7 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
                     if (qid.isEmpty()) continue
                     val entry = JSONObject().put("id", qid)
                     val selectedArray = JSONArray()
-                    selected[qid]?.let { selectedArray.put(it) }
+                    selected[qid].orEmpty().forEach { selectedArray.put(it) }
                     entry.put("selected", selectedArray)
                     custom[qid]?.takeIf { it.isNotBlank() }?.let { entry.put("custom", it) }
                     answers.put(entry)
