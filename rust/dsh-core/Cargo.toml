@@ -9,7 +9,16 @@ name = "dsh_core"
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
-uniffi = { version = "0.33.0", features = ["cli"] }
+uniffi = { version = "0.33.0", features = ["cli", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync"] }
+thiserror = "2"
+russh = { version = "0.66.2", default-features = false, features = [
+  "ring", "flate2",
+  "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm",
+  "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp",
+  "key-ecdsa", "key-mldsa", "key-rsa", "key-encryption",
+  "hash-sha1",
+] }
 
 [[bin]]
 name = "uniffi-bindgen"
