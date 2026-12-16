@@ -6,6 +6,10 @@ android/.gradle/
 *.apk
 local.properties
 
+# Rust core build outputs
+rust/target/
+build-rust-output/
+
 # local APK downloads (CI artifacts)
 apk-dl/
 .rtree.json

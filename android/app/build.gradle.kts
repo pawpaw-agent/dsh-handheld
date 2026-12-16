@@ -152,6 +152,8 @@ dependencies {
     // 因此当前上限是 core-ktx 1.18.0。再往上走 core-ktx 1.19.0 需要
     // compileSdk 37（连带 build-tools 37 与 `platforms;android-37.0`）—— 单列一步。
     implementation("androidx.core:core-ktx:1.18.0")
+    // Rust 核心的 UniFFI Kotlin 绑定运行在 JNA 上；AAR 自带 Android 侧的 libjnidispatch。
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
     // 单测（JVM，不进 APK）。org.json 是**必须**的：它在 Android 上是框架提供的类，
     // 单测里的 android.jar 只是抛异常的桩，不引真实实现则 JSON 往返测试全红。
     testImplementation("junit:junit:4.13.2")
