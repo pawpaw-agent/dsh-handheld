@@ -1137,6 +1137,152 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
             } else {
                 OutlinedTextField(
                     value = custom[qid] ?: "",
+                    onValueChange = { custom = custom + (qid to it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("输入回答…") },
+                )
+                if (custom[qid].isNullOrBlank()) answered = false
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            enabled = questions.length() > 0 && answered,
+            onClick = {
+                val answers = JSONArray()
+                for (i in 0 until questions.length()) {
+                    val question = questions.optJSONObject(i) ?: continue
+                    val qid = question.optString("id")
+                    if (qid.isEmpty()) continue
+                    val entry = JSONObject().put("id", qid)
+                    val selectedArray = JSONArray()
+                    selected[qid]?.let { selectedArray.put(it) }
+                    entry.put("selected", selectedArray)
+                    custom[qid]?.takeIf { it.isNotBlank() }?.let { entry.put("custom", it) }
+                    answers.put(entry)
+                }
+                onSubmit(JSONObject().put("answers", answers).toString())
+            },
+        ) { Text("提交回答") }
+    }
+}
+@Composable
+private fun MarkdownText(
+    spans: List<MarkdownSpan>,
+    fontSize: TextUnit,
+    color: Color,
+    forceBold: Boolean = false,
+) {
+    val annotated = buildAnnotatedString {
+        spans.forEach { span ->
+            val start = length
+            append(span.text)
+            val end = length
+            if (span.bold || forceBold) {
+                addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, end)
+            }
+            if (span.italic) {
+                addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, end)
+            }
+            if (span.code) {
+                addStyle(SpanStyle(fontFamily = FontFamily.Monospace), start, end)
+            }
+        }
+    }
+    Text(annotated, fontSize = fontSize, color = color)
+}
+
+@Composable
+private fun MarkdownContent(source: String) {
+    val blocks = remember(source) { parseMarkdown(source) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is MarkdownBlock.Paragraph -> MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
+                is MarkdownBlock.Heading -> MarkdownText(
+                    block.spans,
+                    when (block.level) {
+                        1 -> 18.sp
+                        2 -> 16.sp
+                        else -> 14.sp
+                    },
+                    MaterialTheme.colorScheme.onSurface,
+                    forceBold = true,
+                )
+                is MarkdownBlock.CodeBlock -> Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1A1A21), RoundedCornerShape(8.dp))
+                        .padding(8.dp),
+                ) {
+                    if (block.language.isNotBlank()) {
+                        Text(
+                            block.language,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(
+                        block.code,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                is MarkdownBlock.BulletItem -> Row(Modifier.fillMaxWidth()) {
+                    Text("• ", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.weight(1f)) {
+                        MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+                is MarkdownBlock.OrderedItem -> Row(Modifier.fillMaxWidth()) {
+                    Text("${block.number}. ", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.weight(1f)) {
+                        MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+        }
+    }
+}
+@Composable
+private fun WorkspacePicker(
+    workspaces: List<NativeWorkspace>,
+    busy: Boolean,
+    onPick: (String) -> Unit,
+    onDefault: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Text("选择工作区", fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
+        Spacer(Modifier.height(4.dp))
+        Text("新会话将归属到选中的工作区；也可以跳过，使用服务端默认目录。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(10.dp))
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(workspaces, key = { it.workspaceId }) { workspace ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+                        .clickable(enabled = !busy) { onPick(workspace.workspaceId) }
+                        .padding(12.dp),
+                ) {
+                    Text(workspace.title, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (workspace.path.isNotBlank() && workspace.path != workspace.title) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(workspace.path, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Button(enabled = !busy, onClick = onDefault) { Text("不指定（默认）") }
+            Spacer(Modifier.fillMaxWidth(0.02f))
+            TextButton(enabled = !busy, onClick = onCancel) { Text("取消") }
+        }
+    }
+}
 @Composable
 private fun NativeAttachmentImage(
     activity: NativeClientActivity,
