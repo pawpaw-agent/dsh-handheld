@@ -1,6 +1,8 @@
 plugins {
     id("com.android.application")
     // 不再声明 `org.jetbrains.kotlin.android`：AGP 9 内置 Kotlin，见顶级 build.gradle.kts。
+    // Compose 编译器插件（版本与 AGP 内置 Kotlin 2.2.10 对齐）。
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 // ── 发布签名 ────────────────────────────────────────────────────────────────
@@ -86,6 +88,10 @@ android {
         }
     }
 
+    buildFeatures {
+        compose = true
+    }
+
     lint {
         // release 构建默认会跑 lintVitalRelease，而它会解析一整套 lint 工具依赖；
         // GitHub Actions 上多次遇到 Maven Central 返回 429（Too Many Requests）导致
@@ -160,6 +166,13 @@ dependencies {
     // 因此当前上限是 core-ktx 1.18.0。再往上走 core-ktx 1.19.0 需要
     // compileSdk 37（连带 build-tools 37 与 `platforms;android-37.0`）—— 单列一步。
     implementation("androidx.core:core-ktx:1.18.0")
+    // Compose 原生模式 UI（先用于实验性的原生会话列表，WebView 保留降级）。
+    implementation(platform("androidx.compose:compose-bom:2026.06.01"))
+    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // Rust 核心的 UniFFI Kotlin 绑定运行在 JNA 上；AAR 自带 Android 侧的 libjnidispatch。
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     // 单测（JVM，不进 APK）。org.json 是**必须**的：它在 Android 上是框架提供的类，
