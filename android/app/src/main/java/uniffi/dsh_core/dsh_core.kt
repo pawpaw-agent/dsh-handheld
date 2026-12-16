@@ -743,6 +743,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_rpc(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_session_attachment(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_cancel(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_create(
@@ -811,6 +813,8 @@ internal object UniffiLib {
     external fun uniffi_dsh_core_fn_method_dshclient_open_stream(`ptr`: Long,`endpoint`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_rpc(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_session_attachment(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`attachmentJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_cancel(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -986,6 +990,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_rpc() and 0xFFFF) != 55899) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_attachment() and 0xFFFF) != 50301) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_cancel() and 0xFFFF) != 17745) {
@@ -1441,6 +1448,11 @@ public interface DshClientInterface {
     fun `rpc`(`method`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
     
     /**
+     * Read one durable image attachment (base64 data) by reference.
+     */
+    fun `sessionAttachment`(`sessionId`: kotlin.String, `attachmentJson`: kotlin.String): kotlin.String
+    
+    /**
      * Request cancellation of the Session's active turn.
      */
     fun `sessionCancel`(`sessionId`: kotlin.String): kotlin.String
@@ -1659,6 +1671,25 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
         
         FfiConverterString.lower(`method`),
         FfiConverterString.lower(`argsJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Read one durable image attachment (base64 data) by reference.
+     */
+    @Throws(DshException::class)override fun `sessionAttachment`(`sessionId`: kotlin.String, `attachmentJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_attachment(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`attachmentJson`),_status)
 }
     }
     )
