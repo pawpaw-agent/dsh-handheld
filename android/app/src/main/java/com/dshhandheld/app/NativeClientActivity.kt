@@ -92,18 +92,7 @@ class NativeClientActivity : ComponentActivity() {
         val result = ArrayList<NativeSessionItem>(items.length())
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
-            val projections = item.optJSONObject("projections")?.optJSONObject("values")
-            val title = projections?.optString("title").orEmpty().trim()
-            val sessionId = item.optString("sessionId")
-            if (sessionId.isEmpty()) continue
-            result += NativeSessionItem(
-                sessionId = sessionId,
-                title = title.ifEmpty { sessionId },
-                cwd = item.optString("cwd"),
-                running = item.optBoolean("running"),
-                blank = item.optBoolean("blank"),
-                updatedAt = item.optLong("updatedAt"),
-            )
+            parseSessionSummary(item)?.let { result += it }
         }
         return result.sortedByDescending { it.updatedAt }
     }
@@ -122,6 +111,9 @@ class NativeClientActivity : ComponentActivity() {
 
     fun cancelSession(sessionId: String): String = ensureClient().sessionCancel(sessionId)
 
+    fun loadOlder(sessionId: String, beforeSeq: Long): String =
+        ensureClient().sessionEvents(sessionId, beforeSeq, null, 30)
+
     fun openEvents(): DshStream = ensureClient().eventsStream()
 
     fun answerEvent(clientId: String, eventId: String, outcome: String, valueJson: String?): String =
@@ -137,6 +129,21 @@ data class NativeSessionItem(
     val updatedAt: Long,
 )
 
+private fun parseSessionSummary(item: JSONObject): NativeSessionItem? {
+    val projections = item.optJSONObject("projections")?.optJSONObject("values")
+    val title = projections?.optString("title").orEmpty().trim()
+    val sessionId = item.optString("sessionId")
+    if (sessionId.isEmpty()) return null
+    return NativeSessionItem(
+        sessionId = sessionId,
+        title = title.ifEmpty { sessionId },
+        cwd = item.optString("cwd"),
+        running = item.optBoolean("running"),
+        blank = item.optBoolean("blank"),
+        updatedAt = item.optLong("updatedAt"),
+    )
+}
+
 data class NativeMessage(val seq: Long, val role: String, val text: String)
 
 data class NativeInteraction(val eventId: String, val kind: String, val request: JSONObject)
@@ -145,6 +152,66 @@ private sealed interface NativeListState {
     data object Loading : NativeListState
     data class Ready(val sessions: List<NativeSessionItem>) : NativeListState
     data class Failed(val message: String) : NativeListState
+}
+
+private fun minRecordSeq(records: JSONArray?): Long? {
+    if (records == null) return null
+    var minimum: Long? = null
+    for (i in 0 until records.length()) {
+        val record = records.optJSONObject(i) ?: continue
+        val event = record.optJSONObject("event") ?: continue
+        val seq = event.optLong("seq", -1)
+        if (seq <= 0) continue
+        minimum = if (minimum == null) seq else minOf(minimum, seq)
+    }
+    return minimum
+}
+
+private fun applyListEvent(
+    state: NativeListState,
+    eventName: String,
+    args: JSONArray?,
+): NativeListState {
+    if (state !is NativeListState.Ready) return state
+    val sessions = state.sessions
+    return when (eventName) {
+        "api-session/added" -> {
+            val summary = parseSessionSummary(args?.optJSONObject(0) ?: return state) ?: return state
+            NativeListState.Ready(
+                (listOf(summary) + sessions.filterNot { it.sessionId == summary.sessionId })
+                    .sortedByDescending { it.updatedAt },
+            )
+        }
+        "api-session/removed" -> {
+            val id = args?.optString(0).orEmpty()
+            if (id.isEmpty()) return state
+            NativeListState.Ready(sessions.filterNot { it.sessionId == id })
+        }
+        "api-session/status" -> {
+            if (args == null || args.length() < 2) return state
+            val id = args.optString(0)
+            val running = args.optBoolean(1)
+            NativeListState.Ready(
+                sessions.map {
+                    if (it.sessionId == id) {
+                        it.copy(running = running, blank = it.blank && !running)
+                    } else it
+                },
+            )
+        }
+        "api-session/activity" -> {
+            if (args == null || args.length() < 2) return state
+            val id = args.optString(0)
+            val updatedAt = args.optLong(1, 0L)
+            NativeListState.Ready(
+                sessions.map {
+                    if (it.sessionId == id) it.copy(updatedAt = maxOf(it.updatedAt, updatedAt))
+                    else it
+                }.sortedByDescending { it.updatedAt },
+            )
+        }
+        else -> state
+    }
 }
 
 private fun contentText(message: JSONObject?): String {
@@ -252,6 +319,46 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
             withContext(Dispatchers.IO) { NativeListState.Ready(activity.loadSessions()) }
         } catch (t: Throwable) {
             NativeListState.Failed(t.message ?: t.javaClass.simpleName)
+        }
+        if (listState !is NativeListState.Ready) return@LaunchedEffect
+        var stream: DshStream? = null
+        try {
+            stream = withContext(Dispatchers.IO) { activity.openEvents() }
+            var clientId: String? = null
+            while (isActive) {
+                val event = withContext(Dispatchers.IO) { stream.next(500) } ?: continue
+                when (event) {
+                    is DshStreamEvent.Item -> {
+                        val frame = JSONObject(event.valueJson)
+                        when (frame.optString("type")) {
+                            "ready" -> clientId = frame.optString("clientId").takeIf { it.isNotEmpty() }
+                            "emit" -> listState = applyListEvent(
+                                listState,
+                                frame.optString("event"),
+                                frame.optJSONArray("args"),
+                            )
+                            "waterfall" -> {
+                                val cid = clientId
+                                if (cid != null) {
+                                    runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            activity.answerEvent(cid, frame.optString("eventId"), "next", null)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is DshStreamEvent.Error -> break
+                    DshStreamEvent.End -> break
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Keep the loaded list visible when the live-refresh carrier ends.
+        } finally {
+            runCatching { stream?.shutdown() }
         }
     }
 
@@ -369,6 +476,9 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
     var eventsClientId by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var pending by remember(session.sessionId) { mutableStateOf<List<NativeInteraction>>(emptyList()) }
     var running by remember(session.sessionId) { mutableStateOf(session.running) }
+    var hasMore by remember(session.sessionId) { mutableStateOf(false) }
+    var oldestSeq by remember(session.sessionId) { mutableStateOf<Long?>(null) }
+    var loadingOlder by remember(session.sessionId) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -391,6 +501,8 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
                                 lastSeq = maxOf(frame.optLong("cursor"), parsed.maxOfOrNull { it.seq } ?: 0L)
                                 messages = parsed
                                 running = runningAfter(records, session.running)
+                                hasMore = frame.optBoolean("hasMore")
+                                oldestSeq = minRecordSeq(records)
                             }
                             "event" -> {
                                 val raw = frame.optJSONObject("event") ?: frame
@@ -508,6 +620,41 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (hasMore) {
+                item(key = "load-older") {
+                    TextButton(
+                        enabled = !loadingOlder && oldestSeq != null,
+                        onClick = {
+                            val before = oldestSeq ?: return@TextButton
+                            if (loadingOlder) return@TextButton
+                            loadingOlder = true
+                            scope.launch {
+                                try {
+                                    val page = withContext(Dispatchers.IO) {
+                                        JSONObject(activity.loadOlder(session.sessionId, before))
+                                    }
+                                    val records = page.optJSONArray("records")
+                                    val older = parseRecords(records)
+                                    messages = (older + messages).distinctBy { it.seq }.sortedBy { it.seq }
+                                    val newOldest = minRecordSeq(records)
+                                    if (newOldest == null || newOldest >= before) {
+                                        hasMore = false
+                                    } else {
+                                        oldestSeq = newOldest
+                                        hasMore = page.optBoolean("hasMore")
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    error = "加载更早失败：${t.message ?: t.javaClass.simpleName}"
+                                } finally {
+                                    loadingOlder = false
+                                }
+                            }
+                        },
+                    ) { Text(if (loadingOlder) "加载中…" else "加载更早") }
+                }
+            }
             if (messages.isEmpty()) {
                 item {
                     Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
