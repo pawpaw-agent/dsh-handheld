@@ -120,6 +120,23 @@ fn session_events_args(
     json!({ "request": request })
 }
 
+fn file_upload_args(session_id: &str, data_base64: &str, name: Option<&str>) -> Result<Value, DshError> {
+    if session_id.trim().is_empty() {
+        return Err(fail("file upload requires a session id"));
+    }
+    if data_base64.is_empty() {
+        return Err(fail("file upload data must not be empty"));
+    }
+    let mut request = serde_json::Map::new();
+    request.insert("data".into(), json!(data_base64));
+    if let Some(name) = name {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            request.insert("name".into(), json!(trimmed));
+        }
+    }
+    Ok(json!({ "agentId": session_id, "request": Value::Object(request) }))
+}
 fn session_attachment_args(session_id: &str, attachment_json: &str) -> Result<Value, DshError> {
     let attachment: Value = serde_json::from_str(attachment_json)
         .map_err(|e| fail(format!("invalid attachment JSON: {e}")))?;
@@ -592,6 +609,17 @@ impl DshClient {
         )
     }
 
+
+    /// Stage one file for a Session; returns `{receiptId, file}` JSON.
+    pub fn file_upload(
+        &self,
+        session_id: String,
+        data_base64: String,
+        name: Option<String>,
+    ) -> Result<String, DshError> {
+        let args = file_upload_args(&session_id, &data_base64, name.as_deref())?;
+        self.rpc("fileUploads/upload".into(), args.to_string())
+    }
     /// Read one backwards page of durable Session events.
     pub fn session_events(
         &self,
@@ -1059,6 +1087,17 @@ mod tests {
         let args = session_search_args("needle").unwrap();
         assert_eq!(args["request"]["query"], "needle");
         assert!(session_search_args("   ").is_err());
+    }
+    #[test]
+    fn file_upload_args_match_wire_shape() {
+        let args = file_upload_args("s1", "aGVsbG8=", Some("notes.txt")).unwrap();
+        assert_eq!(args["agentId"], "s1");
+        assert_eq!(args["request"]["data"], "aGVsbG8=");
+        assert_eq!(args["request"]["name"], "notes.txt");
+        let unnamed = file_upload_args("s1", "aGVsbG8=", Some("  ")).unwrap();
+        assert!(unnamed["request"].get("name").is_none());
+        assert!(file_upload_args("  ", "aGVsbG8=", None).is_err());
+        assert!(file_upload_args("s1", "", None).is_err());
     }
     #[test]
     fn prompt_content_accepts_text_and_image_parts() {
