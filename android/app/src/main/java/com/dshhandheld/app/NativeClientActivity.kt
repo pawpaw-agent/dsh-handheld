@@ -107,6 +107,19 @@ class NativeClientActivity : ComponentActivity() {
         return result.sortedByDescending { it.updatedAt }
     }
 
+    fun searchSessions(query: String): List<NativeSearchItem> {
+        val root = JSONObject(ensureClient().sessionSearch(query))
+        val items = root.optJSONArray("items") ?: JSONArray()
+        val result = ArrayList<NativeSearchItem>(items.length())
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            val sessionId = item.optString("sessionId")
+            if (sessionId.isEmpty()) continue
+            result += NativeSearchItem(sessionId, item.optString("snippet"))
+        }
+        return result
+    }
+
     fun openFollow(sessionId: String): DshStream = ensureClient().sessionFollow(sessionId, false)
 
     fun sendPrompt(sessionId: String, text: String): String =
@@ -200,6 +213,8 @@ private fun parseSessionSummary(item: JSONObject): NativeSessionItem? {
 data class NativeWorkspace(val workspaceId: String, val title: String, val path: String)
 
 data class NativePickedImage(val mime: String, val base64: String, val name: String)
+
+data class NativeSearchItem(val sessionId: String, val snippet: String)
 
 private val IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
@@ -371,6 +386,9 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
     var creating by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var workspaceChoices by remember { mutableStateOf<List<NativeWorkspace>?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<NativeSearchItem>?>(null) }
+    var searching by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(refreshKey, selected == null) {
@@ -449,6 +467,37 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
             }
         }
     }
+    fun runSearch() {
+        val query = searchQuery.trim()
+        if (query.isEmpty() || searching) return
+        searching = true
+        actionError = null
+        val local = (listState as? NativeListState.Ready)?.sessions
+            ?.filter { it.title.contains(query, ignoreCase = true) || it.cwd.contains(query, ignoreCase = true) }
+            ?.map { NativeSearchItem(it.sessionId, it.cwd.ifBlank { it.title }) }
+            .orEmpty()
+        scope.launch {
+            try {
+                val server = withContext(Dispatchers.IO) { activity.searchSessions(query) }
+                searchResults = (local + server).distinctBy { it.sessionId }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (local.isNotEmpty()) {
+                    searchResults = local
+                } else {
+                    val message = t.message ?: t.javaClass.simpleName
+                    actionError = if (message.contains("session search is disabled") || message.contains("\"never\"")) {
+                        "当前 dsh 部署未启用会话内容搜索"
+                    } else {
+                        "搜索失败：$message"
+                    }
+                }
+            } finally {
+                searching = false
+            }
+        }
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().padding(18.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -498,6 +547,26 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
             }
             val session = selected
             val choices = workspaceChoices
+            if (session == null && choices == null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("搜索会话内容…") },
+                        singleLine = true,
+                    )
+                    Spacer(Modifier.fillMaxWidth(0.02f))
+                    TextButton(
+                        enabled = !searching && searchQuery.isNotBlank(),
+                        onClick = { runSearch() },
+                    ) { Text(if (searching) "搜索中…" else "搜索") }
+                    if (searchResults != null) {
+                        TextButton(enabled = !searching, onClick = { searchResults = null }) { Text("清除") }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             if (session != null) {
                 SessionChatScreen(activity, session)
             } else if (choices != null) {
@@ -509,16 +578,34 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
                     onCancel = { workspaceChoices = null },
                 )
             } else {
-                when (val current = listState) {
-                    NativeListState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                val results = searchResults
+                if (results != null) {
+                    val ready = listState as? NativeListState.Ready
+                    val titles = ready?.sessions?.associate { it.sessionId to it.title }.orEmpty()
+                    SearchResultsList(results, titles) { result ->
+                        val existing = ready?.sessions?.firstOrNull { it.sessionId == result.sessionId }
+                        searchResults = null
+                        selected = existing ?: NativeSessionItem(
+                            sessionId = result.sessionId,
+                            title = result.sessionId,
+                            cwd = "",
+                            running = false,
+                            blank = false,
+                            updatedAt = 0L,
+                        )
                     }
-                    is NativeListState.Failed -> Column(Modifier.fillMaxSize()) {
-                        Text("加载失败：${current.message}", color = MaterialTheme.colorScheme.error)
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = { refreshKey++ }) { Text("重试") }
+                } else {
+                    when (val current = listState) {
+                        NativeListState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                        is NativeListState.Failed -> Column(Modifier.fillMaxSize()) {
+                            Text("加载失败：${current.message}", color = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = { refreshKey++ }) { Text("重试") }
+                        }
+                        is NativeListState.Ready -> SessionsList(current.sessions) { selected = it }
                     }
-                    is NativeListState.Ready -> SessionsList(current.sessions) { selected = it }
                 }
             }
         }
@@ -548,6 +635,47 @@ private fun SessionsList(sessions: List<NativeSessionItem>, onOpen: (NativeSessi
                     if (item.cwd.isNotBlank()) append(" · ").append(item.cwd)
                 }
                 Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResultsList(
+    results: List<NativeSearchItem>,
+    titles: Map<String, String>,
+    onOpen: (NativeSearchItem) -> Unit,
+) {
+    if (results.isEmpty()) {
+        Text("没有匹配的会话", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(results) { item ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+                    .clickable { onOpen(item) }
+                    .padding(12.dp),
+            ) {
+                Text(
+                    titles[item.sessionId] ?: item.sessionId,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (item.snippet.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        item.snippet,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

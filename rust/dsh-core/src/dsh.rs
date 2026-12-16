@@ -120,6 +120,12 @@ fn session_events_args(
     json!({ "request": request })
 }
 
+fn session_search_args(query: &str) -> Result<Value, DshError> {
+    if query.trim().is_empty() {
+        return Err(fail("search query must not be blank"));
+    }
+    Ok(json!({ "request": { "query": query } }))
+}
 fn session_create_args(
     cwd: Option<String>,
     workspace_id: Option<String>,
@@ -586,6 +592,12 @@ impl DshClient {
         self.rpc("session/create".into(), args.to_string())
     }
 
+
+    /// Search visible session message content; returns `{items, hasMore}` JSON.
+    pub fn session_search(&self, query: String) -> Result<String, DshError> {
+        let args = session_search_args(&query)?;
+        self.rpc("session/search".into(), args.to_string())
+    }
     /// Send a text prompt to a Session; mode is `queue` or `steer`.
     pub fn session_prompt(
         &self,
@@ -945,6 +957,19 @@ mod tests {
         let value: Value = serde_json::from_str(&list).expect("invalid session list JSON");
         let items = value["items"].as_array().expect("session/list missing items");
         eprintln!("live session/list ok: {} sessions", items.len());
+        match client.session_search("dsh".into()) {
+            Ok(search) => {
+                let search_value: Value =
+                    serde_json::from_str(&search).expect("invalid session search JSON");
+                eprintln!(
+                    "live session/search ok: items={}",
+                    search_value["items"].as_array().map(Vec::len).unwrap_or(0)
+                );
+            }
+            Err(error) => {
+                eprintln!("live session/search unavailable: {error}");
+            }
+        }
         if let Some(session_id) = items
             .iter()
             .find_map(|item| item.get("sessionId").and_then(Value::as_str))
@@ -1004,6 +1029,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn session_search_args_match_wire_shape() {
+        let args = session_search_args("needle").unwrap();
+        assert_eq!(args["request"]["query"], "needle");
+        assert!(session_search_args("   ").is_err());
+    }
     #[test]
     fn prompt_content_accepts_text_and_image_parts() {
         let args = session_prompt_content_args(
