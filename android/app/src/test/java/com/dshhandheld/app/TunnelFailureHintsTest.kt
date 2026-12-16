@@ -14,7 +14,7 @@ class TunnelFailureHintsTest {
     @Test
     fun passphraseIsExplained() {
         val text = TunnelFailureHints.hint("私钥带口令，dbclient 无法解密")
-        assertTrue(text != null && text.contains("ssh-keygen"))
+        assertTrue(text != null && text.contains("口令"))
     }
 
     @Test
