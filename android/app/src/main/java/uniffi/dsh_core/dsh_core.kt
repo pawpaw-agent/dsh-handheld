@@ -757,6 +757,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_prompt_content(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_session_search(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_next(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_shutdown(
@@ -823,6 +825,8 @@ internal object UniffiLib {
     external fun uniffi_dsh_core_fn_method_dshclient_session_prompt(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_prompt_content(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`contentJson`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_session_search(`ptr`: Long,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_clone_dshstream(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -1003,6 +1007,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_prompt_content() and 0xFFFF) != 46924) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_search() and 0xFFFF) != 35936) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshstream_next() and 0xFFFF) != 61748) {
@@ -1468,6 +1475,11 @@ public interface DshClientInterface {
      */
     fun `sessionPromptContent`(`sessionId`: kotlin.String, `contentJson`: kotlin.String, `mode`: kotlin.String): kotlin.String
     
+    /**
+     * Search visible session message content; returns `{items, hasMore}` JSON.
+     */
+    fun `sessionSearch`(`query`: kotlin.String): kotlin.String
+    
     companion object
 }
 
@@ -1782,6 +1794,24 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
         FfiConverterString.lower(`sessionId`),
         FfiConverterString.lower(`contentJson`),
         FfiConverterString.lower(`mode`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Search visible session message content; returns `{items, hasMore}` JSON.
+     */
+    @Throws(DshException::class)override fun `sessionSearch`(`query`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_search(
+        it,
+        
+        FfiConverterString.lower(`query`),_status)
 }
     }
     )
