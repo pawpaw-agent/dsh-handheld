@@ -974,7 +974,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_events_stream() and 0xFFFF) != 23617) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_dsh_core_checksum_method_dshclient_open_stream() and 0xFFFF) != 26986) {
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_open_stream() and 0xFFFF) != 21200) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_rpc() and 0xFFFF) != 55899) {
@@ -1417,7 +1417,7 @@ public interface DshClientInterface {
     fun `eventsStream`(): DshStream
     
     /**
-     * Open a Remote stream over /api/remote.mux (one WebSocket per stream for now).
+     * Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
      */
     fun `openStream`(`endpoint`: kotlin.String, `argsJson`: kotlin.String): DshStream
     
@@ -1605,7 +1605,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
     
     /**
-     * Open a Remote stream over /api/remote.mux (one WebSocket per stream for now).
+     * Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
      */
     @Throws(DshException::class)override fun `openStream`(`endpoint`: kotlin.String, `argsJson`: kotlin.String): DshStream {
             return FfiConverterTypeDshStream.lift(

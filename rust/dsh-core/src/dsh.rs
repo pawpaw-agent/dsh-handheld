@@ -4,6 +4,7 @@
 //! - GET /connect?token=...&interactions=answer|none -> 302 + API session cookie
 //! - POST /api/<namespace>/<method> with a client-request envelope
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -29,11 +30,17 @@ fn fail(message: impl Into<String>) -> DshError {
     DshError::Failed(message.into())
 }
 
+struct MuxHandle {
+    ws_tx: tokio::sync::mpsc::UnboundedSender<Message>,
+    streams: Arc<Mutex<HashMap<String, mpsc::Sender<DshStreamEvent>>>>,
+}
+
 struct Inner {
     base: String,
     cookie: String,
     client: Client,
     runtime: Arc<Runtime>,
+    mux: Option<MuxHandle>,
 }
 
 #[derive(uniffi::Object)]
@@ -180,12 +187,133 @@ fn event_result_args(
     };
     Ok(json!({ "clientId": client_id, "eventId": event_id, "outcome": outcome_value }))
 }
+fn parse_stream_server_message(raw: &str) -> Option<(String, DshStreamEvent)> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let stream_id = value.get("streamId").and_then(Value::as_str)?.to_string();
+    let event = parse_stream_frame(raw, &stream_id)?;
+    Some((stream_id, event))
+}
+
+async fn connect_mux(base: &str, cookie: &str) -> Result<MuxHandle, DshError> {
+    let ws_base = if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return Err(fail(format!("unsupported base URL: {base}")));
+    };
+    let ws_url = format!("{ws_base}/api/remote.mux");
+    let mut request = ws_url
+        .as_str()
+        .into_client_request()
+        .map_err(|e| fail(format!("invalid mux URL: {e}")))?;
+    request.headers_mut().insert(
+        "Cookie",
+        HeaderValue::from_str(cookie).map_err(|e| fail(format!("invalid cookie: {e}")))?,
+    );
+    let (ws, _response) = tokio_tungstenite::connect_async(request)
+        .await
+        .map_err(|e| fail(format!("WebSocket mux connect failed: {e}")))?;
+    let (mut writer, mut reader) = ws.split();
+    let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+    tokio::spawn(async move {
+        while let Some(message) = ws_rx.recv().await {
+            if writer.send(message).await.is_err() {
+                break;
+            }
+        }
+        let _ = writer.close().await;
+    });
+    let streams: Arc<Mutex<HashMap<String, mpsc::Sender<DshStreamEvent>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let streams_for_reader = streams.clone();
+    tokio::spawn(async move {
+        loop {
+            match reader.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    if let Some((stream_id, event)) = parse_stream_server_message(&text) {
+                        let terminal = matches!(event, DshStreamEvent::End | DshStreamEvent::Error { .. });
+                        let sender = streams_for_reader
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&stream_id)
+                            .cloned();
+                        if let Some(sender) = sender {
+                            let _ = sender.send(event);
+                            if terminal {
+                                streams_for_reader
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .remove(&stream_id);
+                            }
+                        }
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => {
+                    let senders: Vec<_> = streams_for_reader
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .drain()
+                        .map(|(_, sender)| sender)
+                        .collect();
+                    for sender in senders {
+                        let _ = sender.send(DshStreamEvent::Error {
+                            code: "gateway/transport".into(),
+                            message: "stream mux socket closed".into(),
+                        });
+                    }
+                    break;
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => {
+                    let senders: Vec<_> = streams_for_reader
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .drain()
+                        .map(|(_, sender)| sender)
+                        .collect();
+                    for sender in senders {
+                        let _ = sender.send(DshStreamEvent::Error {
+                            code: "gateway/transport".into(),
+                            message: format!("WebSocket mux read failed: {e}"),
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+    });
+    Ok(MuxHandle { ws_tx, streams })
+}
+
 #[derive(uniffi::Object)]
 pub struct DshStream {
     receiver: Mutex<Receiver<DshStreamEvent>>,
     closed: AtomicBool,
-    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    stream_id: String,
+    streams: Arc<Mutex<HashMap<String, mpsc::Sender<DshStreamEvent>>>>,
+    ws_tx: tokio::sync::mpsc::UnboundedSender<Message>,
     _runtime: Arc<Runtime>,
+}
+
+impl DshStream {
+    fn cancel_stream(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.stream_id);
+        let cancel = json!({ "type": "cancel", "streamId": self.stream_id });
+        let _ = self.ws_tx.send(Message::Text(cancel.to_string().into()));
+    }
+}
+
+impl Drop for DshStream {
+    fn drop(&mut self) {
+        self.cancel_stream();
+    }
 }
 
 #[uniffi::export]
@@ -208,11 +336,7 @@ impl DshStream {
     }
 
     pub fn shutdown(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        let mut task = self.task.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(handle) = task.take() {
-            handle.abort();
-        }
+        self.cancel_stream();
     }
 }
 #[uniffi::export]
@@ -270,7 +394,13 @@ impl DshClient {
         }
         let cookie = cookie.ok_or_else(|| fail("token exchange returned no session cookie"))?;
         Ok(std::sync::Arc::new(Self {
-            inner: Mutex::new(Inner { base, cookie, client, runtime: Arc::new(runtime) }),
+            inner: Mutex::new(Inner {
+                base,
+                cookie,
+                client,
+                runtime: Arc::new(runtime),
+                mux: None,
+            }),
         }))
     }
 
@@ -407,7 +537,7 @@ impl DshClient {
         )
     }
 
-    /// Open a Remote stream over /api/remote.mux (one WebSocket per stream for now).
+    /// Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
     pub fn open_stream(&self, endpoint: String, args_json: String) -> Result<Arc<DshStream>, DshError> {
         let endpoint = endpoint.trim().trim_start_matches('/').to_string();
         if endpoint.is_empty()
@@ -420,84 +550,46 @@ impl DshClient {
         if !args.is_object() {
             return Err(fail("stream args must be a JSON object"));
         }
-        let (base, cookie, runtime) = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.base.clone(), guard.cookie.clone(), guard.runtime.clone())
+        let (runtime, ws_tx, streams) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.mux.is_none() {
+                let mux = guard
+                    .runtime
+                    .block_on(connect_mux(&guard.base, &guard.cookie))?;
+                guard.mux = Some(mux);
+            }
+            let mux = guard.mux.as_ref().expect("mux just initialized");
+            (
+                guard.runtime.clone(),
+                mux.ws_tx.clone(),
+                mux.streams.clone(),
+            )
         };
-        let ws_base = if let Some(rest) = base.strip_prefix("https://") {
-            format!("wss://{rest}")
-        } else if let Some(rest) = base.strip_prefix("http://") {
-            format!("ws://{rest}")
-        } else {
-            return Err(fail(format!("unsupported base URL: {base}")));
-        };
-        let ws_url = format!("{ws_base}/api/remote.mux");
-        let mut request = ws_url
-            .as_str()
-            .into_client_request()
-            .map_err(|e| fail(format!("invalid mux URL: {e}")))?;
-        request.headers_mut().insert(
-            "Cookie",
-            HeaderValue::from_str(&cookie).map_err(|e| fail(format!("invalid cookie: {e}")))?,
-        );
         let stream_id = uuid::Uuid::new_v4().to_string();
-        let stream_id_for_task = stream_id.clone();
         let (tx, rx) = mpsc::channel::<DshStreamEvent>();
-        let task = runtime.spawn(async move {
-            let (mut ws, _response) = match tokio_tungstenite::connect_async(request).await {
-                Ok(value) => value,
-                Err(e) => {
-                    let _ = tx.send(DshStreamEvent::Error {
-                        code: "gateway/transport".into(),
-                        message: format!("WebSocket connect failed: {e}"),
-                    });
-                    return;
-                }
-            };
-            let open = json!({
-                "type": "open",
-                "streamId": stream_id_for_task,
-                "endpoint": endpoint,
-                "payload": { "args": args },
-            });
-            if let Err(e) = ws.send(Message::Text(open.to_string().into())).await {
-                let _ = tx.send(DshStreamEvent::Error {
-                    code: "gateway/transport".into(),
-                    message: format!("stream open send failed: {e}"),
-                });
-                return;
-            }
-            loop {
-                match ws.next().await {
-                    Some(Ok(Message::Text(text))) => {
-                        if let Some(event) = parse_stream_frame(&text, &stream_id_for_task) {
-                            let terminal = matches!(
-                                event,
-                                DshStreamEvent::End | DshStreamEvent::Error { .. }
-                            );
-                            let _ = tx.send(event);
-                            if terminal {
-                                break;
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(_)) => {}
-                    Some(Err(e)) => {
-                        let _ = tx.send(DshStreamEvent::Error {
-                            code: "gateway/transport".into(),
-                            message: format!("WebSocket read failed: {e}"),
-                        });
-                        break;
-                    }
-                }
-            }
-            let _ = ws.close(None).await;
+        streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(stream_id.clone(), tx);
+        let open = json!({
+            "type": "open",
+            "streamId": stream_id.clone(),
+            "endpoint": endpoint,
+            "payload": { "args": args },
         });
+        if ws_tx.send(Message::Text(open.to_string().into())).is_err() {
+            streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&stream_id);
+            return Err(fail("stream mux socket is closed"));
+        }
         Ok(Arc::new(DshStream {
             receiver: Mutex::new(rx),
             closed: AtomicBool::new(false),
-            task: Mutex::new(Some(task)),
+            stream_id,
+            streams,
+            ws_tx,
             _runtime: runtime,
         }))
     }
@@ -656,6 +748,7 @@ mod tests {
                 cookie: "dsh-auth-test=abc".into(),
                 client: http,
                 runtime: runtime.clone(),
+                mux: None,
             }),
         };
         let stream = dsh
@@ -675,6 +768,70 @@ mod tests {
         stream.shutdown();
     }
 
+    #[test]
+    fn multiple_streams_share_one_mux_and_cancel_one() {
+        use tokio::net::TcpListener as AsyncListener;
+        use tokio_tungstenite::accept_async;
+
+        let server_runtime = Runtime::new().unwrap();
+        let listener = server_runtime.block_on(async { AsyncListener::bind("127.0.0.1:0").await.unwrap() });
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            server_runtime.block_on(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(tcp).await.unwrap();
+                let first = ws.next().await.unwrap().unwrap();
+                let open1: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+                let sid1 = open1["streamId"].as_str().unwrap().to_string();
+                assert_eq!(open1["endpoint"], "$events");
+                let second = ws.next().await.unwrap().unwrap();
+                let open2: Value = serde_json::from_str(second.to_text().unwrap()).unwrap();
+                let sid2 = open2["streamId"].as_str().unwrap().to_string();
+                assert_ne!(sid1, sid2);
+                assert_eq!(open2["endpoint"], "session/follow");
+                let item2 = json!({"type":"item","streamId":sid2,"value":{"n":2}});
+                ws.send(Message::Text(item2.to_string().into())).await.unwrap();
+                let item1 = json!({"type":"item","streamId":sid1,"value":{"n":1}});
+                ws.send(Message::Text(item1.to_string().into())).await.unwrap();
+                let cancel_msg = ws.next().await.unwrap().unwrap();
+                let cancel: Value = serde_json::from_str(cancel_msg.to_text().unwrap()).unwrap();
+                assert_eq!(cancel["type"], "cancel");
+                assert_eq!(cancel["streamId"], sid1);
+                let end = json!({"type":"end","streamId":sid2});
+                ws.send(Message::Text(end.to_string().into())).await.unwrap();
+                let _ = ws.close(None).await;
+            });
+        });
+        let runtime = Arc::new(Runtime::new().unwrap());
+        let http = runtime.block_on(async { Client::new() });
+        let dsh = DshClient {
+            inner: Mutex::new(Inner {
+                base: format!("http://{addr}"),
+                cookie: "dsh-auth-test=abc".into(),
+                client: http,
+                runtime: runtime.clone(),
+                mux: None,
+            }),
+        };
+        let events = dsh.events_stream().unwrap();
+        let follow = dsh.session_follow("s1".into(), false).unwrap();
+        match follow.next(5_000) {
+            Some(DshStreamEvent::Item { value_json }) => {
+                assert_eq!(serde_json::from_str::<Value>(&value_json).unwrap()["n"], 2);
+            }
+            other => panic!("expected follow item, got {other:?}"),
+        }
+        match events.next(5_000) {
+            Some(DshStreamEvent::Item { value_json }) => {
+                assert_eq!(serde_json::from_str::<Value>(&value_json).unwrap()["n"], 1);
+            }
+            other => panic!("expected events item, got {other:?}"),
+        }
+        events.shutdown();
+        assert!(matches!(follow.next(5_000), Some(DshStreamEvent::End)));
+        server.join().unwrap();
+        follow.shutdown();
+    }
     #[test]
     fn session_payloads_match_current_wire_shape() {
         let follow = session_follow_args("s1", true);
@@ -721,6 +878,22 @@ mod tests {
                 "live session/events ok: records={}",
                 events_value["records"].as_array().map(Vec::len).unwrap_or(0)
             );
+            let live_events = client.events_stream().expect("$events open failed");
+            let ready = loop {
+                match live_events.next(5_000) {
+                    Some(DshStreamEvent::Item { value_json }) => {
+                        let frame: Value = serde_json::from_str(&value_json).expect("invalid events frame");
+                        if frame["type"] == "ready" {
+                            break true;
+                        }
+                    }
+                    Some(DshStreamEvent::End) | None => break false,
+                    Some(DshStreamEvent::Error { code, message }) => {
+                        panic!("$events error: {code}: {message}");
+                    }
+                }
+            };
+            eprintln!("live $events ready={ready}");
             let stream = client
                 .session_follow(session_id.to_string(), false)
                 .expect("session/follow open failed");
@@ -745,6 +918,10 @@ mod tests {
             }
             eprintln!("live session/follow ok: items={items_seen}");
             stream.shutdown();
+            let _ = client.session_list().expect("session/list after follow cancel failed");
+            live_events.shutdown();
+            let _ = client.session_list().expect("session/list after all streams cancelled failed");
+            eprintln!("live shared mux + cancel kept API peer cookie valid");
         }
     }
 
