@@ -140,27 +140,22 @@ dependencies {
     //
     // 1) AAR 元数据的 minCompileSdk —— 不得超过当前 compileSdk 36
     //    core 1.13.1 → 34；1.15.0 → 35；1.17.0/1.18.0 → 36；1.19.0 → 37（并要求 AGP ≥ 9.1.0）
-    //    webkit 1.15.0/1.17.0 → 33
     //    实测方法：解包 AAR 看 META-INF/com/android/build/gradle/aar-metadata.properties
     //
     // 2) 传递依赖的 kotlin-stdlib metadata 版本 —— 不得高于 Kotlin 编译器可读上限。
-    //    这条曾把项目锁死：Kotlin 1.9.22 只能读到 metadata 2.0.0，而 webkit 1.16.0 起
+    //    这条曾把项目锁死：Kotlin 1.9.22 只能读到 metadata 2.0.0，而 core-ktx 1.16 起
     //    引入 kotlin-stdlib 2.1.20（metadata 2.1.0），一升就编译失败：
     //      "Module was compiled with an incompatible version of Kotlin"
-    //    改用 AGP 9 内置 Kotlin（KGP 2.2.10）后这条不再构成限制 —— core-ktx 1.18.0 与
-    //    webkit 1.17.0 都只依赖 kotlin-stdlib 2.1.20。
+    //    改用 AGP 9 内置 Kotlin（KGP 2.2.10）后这条不再构成限制 —— core-ktx 1.18.0
+    //    只依赖 kotlin-stdlib 2.1.20。
     //
-    // 因此当前上限是 core-ktx 1.18.0 + webkit 1.17.0。再往上走 core-ktx 1.19.0 需要
+    // 因此当前上限是 core-ktx 1.18.0。再往上走 core-ktx 1.19.0 需要
     // compileSdk 37（连带 build-tools 37 与 `platforms;android-37.0`）—— 单列一步。
     implementation("androidx.core:core-ktx:1.18.0")
     // 单测（JVM，不进 APK）。org.json 是**必须**的：它在 Android 上是框架提供的类，
     // 单测里的 android.jar 只是抛异常的桩，不引真实实现则 JSON 往返测试全红。
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
-    // androidx.webkit —— 2026-10-15 页面适配层移除后，Kotlin 侧已无任何 androidx.webkit
-    // 引用（原先唯一的用处是 WebViewCompat.addDocumentStartJavaScript）。依赖暂时保留，
-    // 因为移除它会改变依赖图；确认无用后可另开一次提交删掉这一行。
-    implementation("androidx.webkit:webkit:1.17.0")
     // 2026-09-25：原生终端（TUI 模式）已移除 —— dsh 的 web 界面自带终端面板
     // （右栏 → 新建终端），WebView 里的 xterm + WebSocket 足够用。
     // 随之去掉的还有 Termux terminal-view（GPL-3.0）与 vendored 的 com.termux.* 源码。

@@ -341,8 +341,12 @@ class SshTunnel(
         )
         if (auth is Auth.KeyPair) {
             args += listOf("-i", auth.privateKeyFile.absolutePath)
+            // 口令在 dbclient 侧**结构上无法使用**（openssh_read 的 passphrase 是 UNUSED，
+            // 见 SshKeyImport 的类注释）。UI 已不再收集它；这里保留一条日志，
+            // 好让历史配置里遗留的 keyPass 在诊断时能被看出来，而不是静默失效。
             auth.passphrase?.takeIf { it.isNotEmpty() }?.let {
-                DiagLog.w(TAG, "key passphrase unsupported by dbclient CLI; try without")
+                DiagLog.w(TAG, "配置里带着私钥口令，但 dbclient 无法使用它："
+                    + "密钥必须先转成无口令的 dropbear 格式（见 SshKeyImport）")
             }
         }
         args += "$sshUser@$sshHost"

@@ -581,7 +581,8 @@ ScrollView（可滚动）
   连接设置卡   折叠：user@host · 密码（非默认端口才多一段）
                展开：全部输入框 + 就地报错
 贴底动作区（不随内容滚动）
-  状态条       全局提示（就地错误在字段下面）
+  状态条       全局提示，一枚**居中的胶囊**（就地错误在字段下面）：
+               一次性回执 5 秒自隐；失败原因常驻；空着也**占位**（主按钮不跳）
   看 dsh 网页 / 打开终端      ← 模式从「独立一步」降级成分段控件
   主按钮       连上并打开 dsh 网页 / 打开 dsh 网页 / 打开终端 / 取消连接
   断开连接     文字链（隧道活着才出现）
@@ -624,6 +625,50 @@ ScrollView（可滚动）
   而校验失败不会落盘，所以重启即回到正确值。
 - **首轮 CI 只报一条编译错误**：`buildDiagText` 里还留着 `connectStep`。改名时按
   `ConnectStep`（枚举）搜过，漏了 `connectStep`（字段）—— 大小写不同的标识符要分别搜。
+
+### 底部状态条（`notice()` 与 `status()` 分寿命）
+
+连接屏贴底动作区最上面那条状态条是这一屏唯一的**全局提示位**：字段级错误走输入框下面那两行，
+它只管「刚才那一下怎么样了」。此前有三个毛病，都能只读代码复现：
+
+| # | 毛病 | 改法 |
+|---|---|---|
+| 1 | `connectWeb()` 第一行 `status("连接中… $url")` 泄露隧道基址 `127.0.0.1`，且下一行就切到网页屏，只在按 BACK 回连接屏时露出来，与顶部「已连上电脑」自相矛盾 | 删掉这句（改成 `status("")`）；「正在连 / 正在打开」由顶部状态块 + ①②③ 讲 |
+| 2 | 一次性提示永不消失：`status()` 只有「被下一句替换」这一种清空方式 | 按**寿命**分两个入口：`notice()`（一次性回执，5 秒自隐）与 `status()`（常驻：失败原因、要用户照着做的提示）。已开启/已关闭提醒、已断开、已取消连接、正在连接中都改走 `notice()` |
+| 3 | 状态条宽度是 `MATCH_PARENT`、空/非空用 `GONE`：3 个字被撑成整宽横条，且提示出现/消失时主按钮上下跳一行 | 宽度跟着字走 + 水平居中；空着用 `INVISIBLE` 占位（不是 `GONE`），主按钮位置恒定 |
+
+同一层顺手清掉的术语文案：`自动获取令牌…` → `正在重新确认网页访问权限…`；
+`尚无 SSH 隧道，请先连接` → `还没连上电脑，请先连接`；
+`私钥路径为空，请到连接屏重新填写` → `私钥路径为空，请点「导入」重新选择私钥`。
+
+**形状与寿命尚未真机验证**（本机不编译，只按布局与 Handler 语义推导）：装包后要看提示出现/消失时
+主按钮不动、长文案自动折行不截断、一次性回执到点真的空了。
+
+---
+
+## 私钥从「两个都假」到真的能用
+
+用户用私钥登录**无论怎么填都连不上**，屏幕永远是一句「连不上你的电脑（检查地址/账号/私钥）」。
+根因有两层：
+
+1. **口令收集了却无处可去**：连接屏有「私钥口令（可选）」输入框，值一路加密落盘到 `SshConfig.keyPass`，
+   然后 `SshTunnel.buildArgs()` 只把它写成一条 `DiagLog.w`，从不传给 dbclient。
+2. **dbclient 根本读不了 OpenSSH 密钥**：`-i` 只认 dropbear 自有格式（`buf_get_priv_key()` 把文件当
+   裸的 length-prefixed 结构读），拿 `ssh-keygen` 的密钥会在连接之前退出：`Exited: String too long`。
+
+处置：
+
+| # | 改动 | 位置 |
+|---|---|---|
+| 1 | 打包 `dropbearconvert`（`BUILD_ONLY` 加一项，CI 放进 `jniLibs` 并纳入断言） | `scripts/build-dropbear.sh`、`.github/workflows/ci.yml` |
+| 2 | 导入时就地转换 OpenSSH → dropbear；按字节判格式（`-----BEGIN ` vs 4 字节长度 + `ssh-*`） | 新增 `SshKeyImport.kt`、`MainActivity.onActivityResult` |
+| 3 | 消费端兜底转换/判定：隧道（`DshApp.resolveAuth`）也过一次 —— 旧版本存下来的 `keyPath` 指向的还是 OpenSSH 原文件 | `DshApp.kt` |
+| 4 | **删掉口令输入框**，把限制写成提示（带口令 → 给出 `ssh-keygen -p -N ""` 的可执行命令） | `MainActivity.createConnectView` |
+| 5 | 失败原因透到 UI：`SshTunnel.lastError` → `DshApp.lastTunnelError` → 连接屏按签名翻成人话（见 `MainActivity.tunnelFailureHint`） | `SshTunnel.kt`、`DshApp.kt`、`MainActivity.kt` |
+| 6 | 新增「重置已信任的电脑身份」：删 `filesDir/.ssh/known_hosts` —— 主机密钥变更后手机上唯一的出口 | `MainActivity.resetKnownHosts` |
+
+**仍未做**：带口令的私钥仍然不支持（需要实现 OpenSSH 私钥解密，或换成 JSch/sshj 这类库）；
+未上真机验证「导入 OpenSSH 密钥 → 隧道建立成功」这条路径。
 
 ## 八、任务完成通知（0.1.11 / 2026-09-14）：App 自己发，不再靠服务端推送
 

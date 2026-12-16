@@ -194,6 +194,8 @@ class MainActivity : Activity() {
     private var imeVisible = false
 
     private var pendingAuth: HttpAuthHandler? = null
+    /** 底部状态条上「一次性提示」的定时器（见 [notice]）。写下一句时会把它作废。 */
+    private var statusHide: Runnable? = null
     /**
      * A3：网页态下的断线横幅（隧道不可用时在页面顶部出现，可点回连接屏）。
      *
@@ -664,6 +666,14 @@ class MainActivity : Activity() {
         const val REQ_WEB_FILE = 2002
         /** 页面的麦克风请求：先申请系统 RECORD_AUDIO，拿到结果再放行那个 WebView 请求。 */
         const val REQ_MIC = 2004
+
+        /**
+         * 底部状态条上一次性提示的存活时间（见 [notice]）。
+         *
+         * 5 秒是「扫一眼看得完、又不至于一直挂着」的余量：12sp 的短句真机上 ≈1 秒读完。
+         * 失败原因**不受**它影响 —— 那些走 [status]，常驻到被下一句替换为止。
+         */
+        const val STATUS_NOTICE_MS = 5000L
 
         /** 这个 URL 是不是我们自己的隧道页面（整条 URL，不是 origin）。 */
         fun isTunnelUrl(url: String): Boolean = TunnelOrigin.isTunnel(url)
@@ -1161,7 +1171,7 @@ class MainActivity : Activity() {
                 onUi {
                     if (connectAttempt != attempt) return@onUi
                     connectFailed = true
-                    status("私钥路径为空，请到连接屏重新填写")
+                    status("私钥路径为空，请点「导入」重新选择私钥")
                     endConnect()
                 }
                 return@Thread
@@ -1491,8 +1501,6 @@ class MainActivity : Activity() {
             pickSshKey()
         }
         val errKey = errorLine()
-        val keyPassInput = input("没有就留空", savedSsh?.keyPass ?: "", pwd = true)
-        val keyPassRow = pwdRow(keyPassInput)
         val keyBlock = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
             addView(label("私钥路径", keyPathInput), rowParams(top = dp(12),
@@ -1503,9 +1511,14 @@ class MainActivity : Activity() {
                 addView(browseKeyBtn, LinearLayout.LayoutParams(dp(64), dp(46)))
             }, rowParams(top = dp(7), width = ViewGroup.LayoutParams.MATCH_PARENT))
             addView(errKey, rowParams(top = dp(6), width = ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(label("私钥口令（可选）", keyPassInput), rowParams(top = dp(12),
-                width = ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(keyPassRow, rowParams(top = dp(7), width = ViewGroup.LayoutParams.MATCH_PARENT))
+            // 「私钥口令」输入框已移除：dbclient **结构上**解不开带口令的密钥
+            // （keyimport.c 里 openssh_read 的 passphrase 是 UNUSED，见 SshKeyImport）。
+            // 收了口令却用不上，等于把用户往「密码错了」的方向引。改成把限制写在明处。
+            addView(
+                hint("OpenSSH 格式的私钥会在导入时自动转换；带口令的私钥不支持 —— "
+                    + "请先在电脑上执行 ssh-keygen -p -f <私钥> -N \"\" 去掉口令。"),
+                rowParams(top = dp(6), width = ViewGroup.LayoutParams.MATCH_PARENT)
+            )
         }
         theForm.addView(keyBlock, rowParams(width = ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -1535,10 +1548,7 @@ class MainActivity : Activity() {
             sshUserInput.text.toString().trim(),
             SshConfig.DEFAULT_REMOTE_PORT,
             if (authKeyBtn.isChecked) {
-                SshTunnel.Auth.KeyPair(
-                    File(keyPathInput.text.toString().trim()),
-                    keyPassInput.text.toString().ifEmpty { null }
-                )
+                SshTunnel.Auth.KeyPair(File(keyPathInput.text.toString().trim()))
             } else {
                 SshTunnel.Auth.Password(sshPassInput.text.toString())
             }
@@ -1553,7 +1563,6 @@ class MainActivity : Activity() {
             if (h.usesKey) {
                 authKeyBtn.isChecked = true
                 keyPathInput.setText(h.keyPath)
-                keyPassInput.setText(h.keyPass)
             } else {
                 authPassBtn.isChecked = true
                 sshPassInput.setText(h.password)
@@ -1571,7 +1580,6 @@ class MainActivity : Activity() {
             sshUserInput.setText("")
             sshPassInput.setText("")
             keyPathInput.setText("")
-            keyPassInput.setText("")
             authPassBtn.isChecked = true
             sshNewHostMode = true
             hostPickSuppressed = false
@@ -1663,7 +1671,7 @@ class MainActivity : Activity() {
             val hosts = SshHosts.remove(prefs, id)
             reloadHosts(hosts.firstOrNull()?.id)
             hosts.firstOrNull()?.let { applyHostToForm(it) }
-            status("已删除该主机")
+            notice("已删除该主机")
         }
 
         // 独立卡片、放在「连接设置」**上面**：选择/添加主机不该先点进折叠表单
@@ -1835,7 +1843,7 @@ class MainActivity : Activity() {
         fun enableTurnNotif() {
             prefs.edit().putBoolean(DshApp.PREF_NOTIF_TURN, true).apply()
             Notifier.ensureChannels(this@MainActivity)
-            status("已开启提醒")
+            notice("已开启提醒")
             refreshNotifHint()
             // 开了就要有权威信号兜底（页面被冻时它才管用）。见 HarnessEventsClient。
             (application as? DshApp)?.syncEventsClient()
@@ -1859,7 +1867,7 @@ class MainActivity : Activity() {
             } else {
                 prefs.edit().putBoolean(DshApp.PREF_NOTIF_TURN, false).apply()
                 Notifier.cancelTurn(this@MainActivity)
-                status("已关闭提醒")
+                notice("已关闭提醒")
                 refreshNotifHint()
                 (application as? DshApp)?.syncEventsClient()
                 DiagLog.i(TAG, "通知开关：关")
@@ -1895,17 +1903,26 @@ class MainActivity : Activity() {
         }
 
         // 状态条（全局提示；字段级错误走输入框下面那几行）
+        //
+        // 三条约束都是**别让这一块自己动**（见 docs/known-issues.md §七「底部状态条」）：
+        //  1. 宽度跟着字走（原来 MATCH_PARENT）——「已断开」这 3 个字被撑成一条整宽横条，
+        //     看着像第二条工具栏，而不像一句话。现在是一枚居中的胶囊（背景本来就是胶囊形）。
+        //  2. 空着也占位（INVISIBLE，不是 GONE）—— 有提示时主按钮被顶下去一行，
+        //     提示一消失又弹回来：用户正要按的时候按钮挪了位置。留出这一格，位置恒定。
+        //  3. 不设 maxLines —— 失败原因可能是一整句（「这台电脑的 SSH 身份和上次不一样…」），
+        //     在 AT_MOST 约束下自动折行，不截断。
         val status = TextView(this@MainActivity).apply {
             textSize = 12f
             setTextColor(COL_MUTED)
             gravity = Gravity.CENTER
-            minHeight = dp(30)
             setBackgroundResource(R.drawable.bg_status_pill)
-            setPadding(dp(14), dp(5), dp(14), dp(5))
-            visibility = View.GONE
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            visibility = View.INVISIBLE
         }
         statusView = status
-        actionZone.addView(status, rowParams(width = ViewGroup.LayoutParams.MATCH_PARENT))
+        actionZone.addView(status, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
         /** 校验失败：红框 + 红字贴在字段下面 + 把它滚进视野 + 聚焦（软键盘跟着弹）。 */
         fun fail(field: EditText, err: TextView, msg: String) {
@@ -1917,7 +1934,7 @@ class MainActivity : Activity() {
 
         /**
          * 主按钮的动作 —— 四种情况全在这一处判定：
-         * 取消连接 / 回网页（隧道与页面都在）/ 打开终端 / 连上并打开。
+         * 取消连接 / 回网页（隧道与页面都在）/ 连上并打开。
          */
         fun onPrimaryAction() {
             val app = application as DshApp
@@ -1960,14 +1977,16 @@ class MainActivity : Activity() {
                 }
                 val keyFile = File(path)
                 if (!keyFile.exists()) { fail(keyPathInput, errKey, "私钥文件不存在：$path"); return }
-                SshTunnel.Auth.KeyPair(keyFile, keyPassInput.text.toString().ifEmpty { null })
+                // 不带口令：dbclient 用不了它（见 SshKeyImport），真正的转换在
+                // DshApp.resolveAuth 里做。
+                SshTunnel.Auth.KeyPair(keyFile)
             } else {
                 val pw = sshPassInput.text.toString()
                 if (pw.isEmpty()) { fail(sshPassInput, errPass, "请填写电脑登录密码"); return }
                 SshTunnel.Auth.Password(pw)
             }
             updateSummary()
-            if (!beginConnect()) { status("正在连接中，请稍候…"); return }
+            if (!beginConnect()) { notice("正在连接中，请稍候…"); return }
             connectAttempt++
             connectFailed = false
             guideLine(1, "① 检查电脑 正在连接…", state = true)
@@ -2083,7 +2102,7 @@ class MainActivity : Activity() {
         if (granted) {
             prefs.edit().putBoolean(DshApp.PREF_NOTIF_TURN, true).apply()
             Notifier.ensureChannels(this)
-            status("已开启任务完成提醒")
+            notice("已开启任务完成提醒")
         } else {
             prefs.edit().putBoolean(DshApp.PREF_NOTIF_TURN, false).apply()
             sw.setOnCheckedChangeListener(null)
@@ -2125,22 +2144,91 @@ class MainActivity : Activity() {
         }
         if (requestCode != REQ_PICK_KEY || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
-        try {
-            val dest = File(filesDir, "ssh_private_key")
-            contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(dest).use { output -> input.copyTo(output) }
-            } ?: run { status("读取私钥失败"); return }
-            sshKeyPathInput?.setText(dest.absolutePath)
-            status("私钥已导入到应用私有目录")
-        } catch (e: Exception) {
-            status("导入私钥失败：${e.message ?: "未知错误"}")
-        }
+        // 拷贝 + 转换都在这里做，且**整段在后台线程**：转换要 fork 一个子进程
+        // （dropbearconvert，最长 10s）。按本项目的既有教训（审计 A1/A2），
+        // 主线程上的阻塞调用必然 ANR。
+        status("正在导入私钥…")
+        Thread {
+            val dest = File(filesDir, SshKeyImport.IMPORTED_FILE_NAME)
+            val outcome: SshKeyImport.Outcome? = try {
+                val copied = try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dest).use { output -> input.copyTo(output) }
+                    }
+                    dest.exists() && dest.length() > 0L
+                } catch (e: Exception) {
+                    DiagLog.w(TAG, "读取私钥失败：${e.javaClass.simpleName}: ${e.message}")
+                    false
+                }
+                if (!copied) {
+                    null
+                } else {
+                    // dbclient 的 -i 只认 dropbear 格式；OpenSSH 密钥必须在这里转。
+                    // 就地转换的另一个好处：错在哪（带口令 / 不是私钥）**在导入这一步**
+                    // 就能说清楚，而不是拖到连接时变成一句「检查私钥」。
+                    SshKeyImport.ensureUsable(
+                        dest, filesDir, SshKeyImport.converterPath(applicationInfo.nativeLibraryDir)
+                    )
+                }
+            } catch (e: Exception) {
+                DiagLog.w(TAG, "导入私钥失败：${e.javaClass.simpleName}: ${e.message}")
+                null
+            }
+            onUi {
+                when (outcome) {
+                    null -> status("读取私钥失败", err = true)
+                    is SshKeyImport.Outcome.Ready -> {
+                        // 存**转换后**的路径（已经是 dropbear 格式，dbclient 直接可用）
+                        sshKeyPathInput?.setText(outcome.file.absolutePath)
+                        status(if (outcome.converted) "私钥已导入并转换为可用格式" else "私钥已导入")
+                    }
+                    is SshKeyImport.Outcome.NeedsPassphraseRemoval ->
+                        status("这把私钥带口令，手机端解不开：请先在电脑上执行 "
+                            + "ssh-keygen -p -f <私钥> -N \"\" 去掉口令，再重新导入", err = true)
+                    is SshKeyImport.Outcome.Failed ->
+                        status("私钥不可用：${outcome.reason}", err = true)
+                }
+            }
+        }.apply { name = "ssh-key-import"; isDaemon = true }.start()
     }
 
     private fun status(msg: String, err: Boolean = false) {
-        statusView?.text = msg
-        statusView?.setTextColor(if (err) COL_ERROR else COL_MUTED)
-        statusView?.visibility = if (msg.isBlank()) View.GONE else View.VISIBLE
+        showStatus(msg, err, persist = true)
+    }
+
+    /**
+     * 底部状态条：一条**用完就该走**的回执（「已断开」「已取消连接」「已开启提醒」…）。
+     *
+     * 与 [status] 的分工是**寿命**，不是颜色：这些回答的都是「我刚才那一下成了吗」，
+     * 看过就没用了；留着不只是噪音 —— 它会跟顶上的状态块说同一件事（底部「已断开」+
+     * 顶部「未连接」），甚至变成过时信息。所以 [STATUS_NOTICE_MS] 之后自己消失。
+     */
+    private fun notice(msg: String) {
+        showStatus(msg, err = false, persist = false)
+    }
+
+    private fun showStatus(msg: String, err: Boolean, persist: Boolean) {
+        // 先作废上一条的定时器：否则「已断开」的 5 秒到点会把随后那条
+        // 「没有通知权限…」一起抹掉（后写的常驻提示被前一条的收尾带走）。
+        statusHide?.let { ui.removeCallbacks(it) }
+        statusHide = null
+        val v = statusView ?: return
+        v.text = msg
+        v.setTextColor(if (err) COL_ERROR else COL_MUTED)
+        v.visibility = if (msg.isBlank()) View.INVISIBLE else View.VISIBLE
+        if (msg.isBlank()) return
+        // 状态条上的字此前不进日志：真机排查「屏幕上那句是什么时候写的」只能靠截图时间戳。
+        DiagLog.i(TAG, "状态条：${if (persist) "常驻" else "${STATUS_NOTICE_MS / 1000}s 后自隐"}：$msg")
+        if (persist) return
+        val hide = Runnable {
+            statusHide = null
+            statusView?.apply {
+                text = ""
+                visibility = View.INVISIBLE
+            }
+        }
+        statusHide = hide
+        ui.postDelayed(hide, STATUS_NOTICE_MS)
     }
 
     // ── WebView 内的文件选择 ─────────────────────────────────
@@ -2383,7 +2471,14 @@ class MainActivity : Activity() {
      * 此时 [sshTokenAck] 为 false，会重新走 token 交换。
      */
     private fun connectWeb(url: String, retry: Boolean = false, switchScreen: Boolean = true) {
-        status("连接中… $url")
+        // 这里原来写着 `status("连接中… $url")`，两个毛病：
+        //  1. `$url` 是隧道基址 `http://127.0.0.1:3080` —— 127.0.0.1 是**手机自己**，
+        //     术语泄漏；顶部状态块为同一件事改过一次（见 heroSubtitle），底部漏了；
+        //  2. 下一行就切到网页屏，这句在切屏那一瞬根本看不见，只会在用户按 BACK 回到
+        //     连接屏时露出来 —— 而那时它已经过时（隧道活着、页面正在加载），于是底部
+        //     一句「连接中…」和顶部一句「已连上电脑」同屏，自相矛盾。
+        // 「正在连 / 正在打开」由顶部状态块 + ①②③ 进度行讲，这里只负责把上一句清掉。
+        status("")
         if (switchScreen) showScreen(Screen.WEB)
         lastUrl = url
         unauthorizedCleanTried = false
@@ -2566,9 +2661,18 @@ class MainActivity : Activity() {
             r.contains("host key mismatch") ->
                 "这台电脑的 SSH 身份和上次不一样（重装过系统？）。展开「连接设置」，" +
                     "点「重置已信任的电脑身份」之后再连"
-            // dbclient 拒绝 OpenSSH 格式的私钥：本项目不做转换，得先在电脑上换格式
+            // DshApp.resolveAuth 的判定（dbclient 解不开带口令的密钥）
+            r.contains("带口令") ->
+                "私钥带口令，手机端解不开：请先在电脑上执行 ssh-keygen -p -N \"\" 去掉口令再导入"
+            r.contains("缺少 libdropbearconvert") ->
+                "APK 里缺少私钥转换工具（构建不完整？）"
+            r.contains("不像是一把 ssh 私钥") ->
+                "选中的文件不是 SSH 私钥"
+            r.contains("密钥文件不存在") ->
+                "私钥文件不在了，请重新导入"
+            // dbclient 读不了非 dropbear 格式时的原始输出（正常路径下已被转换挡掉）
             r.contains("string too long") || r.contains("failed loading keyfile") ->
-                "私钥读不了：dbclient 只认 dropbear 格式（先在电脑上 dropbearconvert 一下）"
+                "私钥读不了（dbclient 只认 dropbear 格式）"
             r.contains("permission denied") || r.contains("no auth methods") ->
                 "服务器拒绝了登录：账号或密码/私钥不对"
             r.contains("connection refused") ->
@@ -2920,19 +3024,23 @@ class MainActivity : Activity() {
     private fun reFetchTokenAndReload() {
         val tunnel = (application as DshApp).sshTunnel
         if (tunnel == null) {
-            status("尚无 SSH 隧道，请先连接", true)
+            // 连接屏不出现术语（README「连接屏刻意去术语」）：原来这里写「SSH 隧道」，
+            // 用户看到的只是一句「还没连上电脑」就够 —— 怎么修是下面那个按钮的事。
+            status("还没连上电脑，请先连接", true)
             hideErrorPage(); showConnectScreen()
             return
         }
         hideErrorPage()
-        status("自动获取令牌…")
+        // 「令牌」是服务端概念，连接屏只剩「访问权限」这一层：用户要做的事没变，
+        // 但他不需要知道 dsh 内部把它叫 token（全文见 README「连接屏刻意去术语」）。
+        status("正在重新确认网页访问权限…")
         Thread {
             val token = autoFetchToken(tunnel)
             onUi {
                 // autoFetchToken 只在拿到 ≥40 字符的 token 时返回非 null，所以这里
                 // 只需判空（原先还重判了一次 length < 40，那半段不可达）。
                 if (token == null) {
-                    status("自动获取令牌失败，请检查服务端 dsh-web.service", true)
+                    status("网页访问权限确认失败 —— 检查电脑上的 dsh 是否在运行", true)
                     showTokenPromptPage()
                 } else {
                     sshTokenAck = false
@@ -3104,10 +3212,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 通知动作「打开连接屏」的落点。
-     *
-     * MainActivity 是 `singleTop`：从通知进来时不会再建一个实例，而是走这里。
-     * 冷启动那一路在 [onCreate] 里也调了同一个处理函数。
+     * MainActivity 是 `singleTop`：从通知进入一个已存在的实例时走这里。
+     * 通知只负责把 App 带回前台（见 [Notifier.turnDone] 的 contentIntent），不切屏。
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -3307,7 +3413,8 @@ class MainActivity : Activity() {
     /** 连接守卫：CAS 置位；失败时提示用户等待。 */
     private fun beginConnect(): Boolean {
         if (!connecting.compareAndSet(false, true)) {
-            status("正在连接中，请稍候…")
+            // 一次性提示，不是失败：用户只是手快了，顶上那行「连接中…」才是真相。
+            notice("正在连接中，请稍候…")
             return false
         }
         return true
@@ -3416,7 +3523,7 @@ class MainActivity : Activity() {
         closeCurrentTunnel()
         sshTokenAck = false
         showPhase(ConnectPhase.IDLE)
-        status("已取消连接")
+        notice("已取消连接")
     }
 
     /** 断开连接：停隧道、清回连 URL、回连接屏。 */
@@ -3437,7 +3544,7 @@ class MainActivity : Activity() {
         unauthorizedCleanTried = false
         webView?.stopLoading()
         showConnectScreen()
-        status("已断开")
+        notice("已断开")
     }
 
     /**

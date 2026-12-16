@@ -33,13 +33,12 @@ Android 不允许覆盖安装，必须先卸载旧版（已保存的连接配置
 [`docs/archive/terminal-rewrite-plan.md`](archive/terminal-rewrite-plan.md) 附录 B 与
 [`docs/consolidation-audit.md`](consolidation-audit.md) §4.1。
 
-**APK 里实际打包的第三方组件只剩三类**：
+**APK 里实际打包的第三方组件只剩两类**：
 
 | 组件 | 许可 | 来源 |
 |---|---|---|
 | `androidx.core:core-ktx` | Apache-2.0 | Gradle 依赖 |
-| `androidx.webkit:webkit` | Apache-2.0 | Gradle 依赖（已无代码引用，暂留在依赖里，见 `android/app/build.gradle.kts` 注释） |
-| Dropbear `dbclient` / `dropbearkey` | MIT 风格（多组件混合，见其 LICENSE） | `scripts/build-dropbear.sh` 交叉编译 |
+| Dropbear `dbclient` / `dropbearkey` / `dropbearconvert` | MIT 风格（多组件混合，见其 LICENSE） | `scripts/build-dropbear.sh` 交叉编译 |
 
 dsh 网页本身**不在 APK 里** —— 它跑在电脑上，由 WebView 加载。
 手机端适配层的注入前后移除过多轮：2026-09-25 首次移除，2026-10-08 以纯注入恢复，
@@ -70,12 +69,10 @@ CI 有一条断言：**APK 内必须能列出该条目**，否则构建失败。
 
 依赖升级上限受**两个独立约束**，必须同时满足：① AAR 元数据的 `minCompileSdk` ≤ 当前
 `compileSdk`（36）；② 传递依赖的 `kotlin-stdlib` metadata 版本 ≤ Kotlin 编译器可读上限。
-第②条曾把项目锁死 —— Kotlin 1.9.22 最多读到 metadata 2.0.0，而 `webkit` 从 1.16.0 起引入
+第②条曾把项目锁死 —— Kotlin 1.9.22 最多读到 metadata 2.0.0，而 `core-ktx` 从 1.16 起引入
 `kotlin-stdlib:2.1.20`（metadata 2.1.0），一升就编译失败（`Module was compiled with an
 incompatible version of Kotlin`）。改用内置 Kotlin（KGP 2.2.10）后**该约束已解除**。
-因此当前可用上限是 **core-ktx 1.18.0 + webkit 1.17.0**（webkit 已无任何代码引用 —— 唯一用处
-`WebViewCompat.addDocumentStartJavaScript` 随注入层删除，暂留在依赖里，见
-`android/app/build.gradle.kts` 的注释）；再往上走 core-ktx 1.19.0 需要
+因此当前可用上限是 **core-ktx 1.18.0**；再往上走 core-ktx 1.19.0 需要
 `compileSdk` 37（并要求 AGP ≥ 9.1.0），是单独一步。
 
 > **`targetSdk` 为什么不跟着 `compileSdk` 一起升**：`compileSdk` 只决定能调用哪些 API，
