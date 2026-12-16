@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'android/**'
+      - 'rust/**'
       - '.github/workflows/ci.yml'
       - 'scripts/**'
   pull_request:
@@ -86,6 +87,62 @@ jobs:
           # 缓存/构建写空目录时默认只 warning（审计 L10）——下游 build job 会因此拿到空 artifact。
           if-no-files-found: error
 
+  build-rust:
+    name: Build Rust core (arm64) + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Locate NDK
+        id: ndk
+        run: |
+          ndk="$($ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager \
+                 --list_installed | sed -E 's/( +[|] +)/|/g;s/ +$//' | \
+                 grep '^  ndk' | cut -d '|' -f 4 | sort | head -n1)"
+          if [ -z "$ndk" ]; then
+            echo "::error::镜像里没有 NDK"
+            exit 1
+          fi
+          echo "ndk=$ndk" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path rust/Cargo.toml --workspace --locked
+
+      - name: Build Rust core for Android arm64
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/${{ steps.ndk.outputs.ndk }}"
+          cargo ndk -t arm64-v8a -o build-rust-output build \
+            --manifest-path rust/Cargo.toml --release -p dsh-core --locked
+          find build-rust-output -type f -ls
+          test -s build-rust-output/arm64-v8a/libdsh_core.so
+
+      - name: Upload Rust core
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-core-arm64
+          path: build-rust-output
+          if-no-files-found: error
+
   test:
     name: Unit tests (pure logic)
     runs-on: ubuntu-latest
@@ -141,7 +198,7 @@ jobs:
     name: Build debug APK
     runs-on: ubuntu-latest
     # 只依赖 dropbear 产物：APK 要把它打进 jniLibs。终端 harness 已随原生终端一起移除。
-    needs: [build-dropbear]
+    needs: [build-dropbear, build-rust]
 
     steps:
       - uses: actions/checkout@v7
@@ -179,12 +236,19 @@ jobs:
           name: dropbear-arm64
           path: dbclient
 
+      - name: Fetch Rust core
+        uses: actions/download-artifact@v8
+        with:
+          name: rust-core-arm64
+          path: rustlib
+
       - name: Stage dbclient into app jniLibs
         run: |
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           install -m 0755 dbclient/dbclient android/app/src/main/jniLibs/arm64-v8a/libdbclient.so
           install -m 0755 dbclient/dropbearkey android/app/src/main/jniLibs/arm64-v8a/libdropbearkey.so
           install -m 0755 dbclient/dropbearconvert android/app/src/main/jniLibs/arm64-v8a/libdropbearconvert.so
+          install -m 0755 rustlib/arm64-v8a/libdsh_core.so android/app/src/main/jniLibs/arm64-v8a/libdsh_core.so
           # 许可证进 **assets**（AGP 会打包 assets）。此前拷到 jniLibs/ —— AGP 只打包
           # 那里的 .so，.txt 根本进不了 APK（见 docs/releasing.md「随附许可证文本」）。
           mkdir -p android/app/src/main/assets/licenses
@@ -269,7 +333,7 @@ jobs:
 
           # 1) native 库必须在包里：dbclient/dropbearkey/dropbearconvert 是**子进程 exec** 的，缺 .so 不是崩溃，
           #    而是「隧道永远起不来」（binPath=null）。useLegacyPackaging=true 才会解包出真实路径。
-          for lib in libdbclient.so libdropbearkey.so libdropbearconvert.so; do
+          for lib in libdbclient.so libdropbearkey.so libdropbearconvert.so libdsh_core.so; do
             unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib" \
               || { echo "::error::APK 里没有 lib/arm64-v8a/$lib"; exit 1; }
           done

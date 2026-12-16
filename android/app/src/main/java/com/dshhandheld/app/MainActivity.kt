@@ -48,6 +48,7 @@ import com.dshhandheld.protocol.SshTunnel
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import com.dshhandheld.core.RustCore
 import com.dshhandheld.diag.DiagLog
 
 /**
@@ -2719,6 +2720,7 @@ class MainActivity : Activity() {
             append(DiagLog.lastExitSummary ?: "（无记录：首次运行，或系统低于 Android 11）")
             append("\n\n── 当前状态 ──\n")
             append("版本       ").append(pkgVer()).append('\n')
+            append("Rust 核心  ").append(RustCore.version()).append('\n')
             append("屏幕       ").append(screen).append(" / ").append(connectPhase)
                 .append(" failed=").append(connectFailed).append('\n')
             append("隧道       ").append(t?.localBaseUrl ?: "（无）")

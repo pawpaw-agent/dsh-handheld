@@ -221,13 +221,16 @@ android/
   app/                         # App 本体：连接屏 + WebView 壳 + 隧道编排（唯一模块）
     src/main/java/com/dshhandheld/
       app/                     # MainActivity / DshApp / HostSwitcher / SshConfig+SshHosts / TokenFetcher / WebZoom …
+      core/                    # RustCore：UniFFI 生成绑定的薄包装
+      uniffi/                  # 生成的 Kotlin 绑定（由 scripts/gen-rust-bindings.sh 生成，勿手改）
       protocol/                # SshTunnel（dbclient 进程编排）/ HarnessEventsClient
       diag/                    # DiagLog（机内取证日志）
     src/main/assets/licenses/  # dropbear 许可证文本（随 APK 打包；CI 用与二进制同源的那份覆盖）
     src/main/jniLibs/arm64-v8a/ # dbclient / dropbearkey / dropbearconvert（CI 阶段构建后放入，不入库）
     src/test/                  # JVM 单测：配置序列化、多主机、{token 候选解析 / 失败原因提示}
                                #   隧道 origin 判定、胶囊位置、主机健康记录
-scripts/                       # dropbear 交叉编译、隧道校验、API 推送
+rust/dsh-core/                 # Rust 核心（UniFFI 导出：SSH 隧道 / dsh 协议 / 状态机，迁移中）
+scripts/                       # dropbear 交叉编译、Rust 绑定生成、隧道校验、API 推送
 tools/                         # 真机取证与守卫脚本（背景见 docs/known-issues.md 第二十一节起）
   mobile-audit.mjs             # 真机审计：连 WebView 的 CDP，量触控目标/竖向预算/溢出
   verify-audit-expr.mjs        # 离线校验上面那个页面内表达式（设备不在也能验）

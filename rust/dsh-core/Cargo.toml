@@ -1,0 +1,16 @@
+[package]
+name = "dsh-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "dsh_core"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+uniffi = { version = "0.33.0", features = ["cli"] }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
