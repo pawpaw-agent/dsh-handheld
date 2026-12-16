@@ -200,6 +200,21 @@ class NativeClientActivity : ComponentActivity() {
 
     fun cancelSession(sessionId: String): String = ensureClient().sessionCancel(sessionId)
 
+    fun sessionRunning(sessionId: String): Boolean =
+        JSONObject(ensureClient().sessionState(sessionId)).optBoolean("running")
+
+    fun renameSession(sessionId: String, title: String): String {
+        val root = JSONObject(ensureClient().sessionRename(sessionId, title))
+        return root.optString("title").ifBlank { title }
+    }
+
+    fun forkSession(sessionId: String): String {
+        val root = JSONObject(ensureClient().sessionFork(sessionId, null, null, null))
+        val childId = root.optString("sessionId")
+        if (childId.isEmpty()) throw IllegalStateException("session/fork did not return sessionId")
+        return childId
+    }
+
     fun loadOlder(sessionId: String, beforeSeq: Long): String =
         ensureClient().sessionEvents(sessionId, beforeSeq, null, 30)
 
@@ -613,7 +628,37 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
                 Spacer(Modifier.height(8.dp))
             }
             if (session != null) {
-                SessionChatScreen(activity, session)
+                val currentSession = session
+                SessionChatScreen(
+                    activity = activity,
+                    session = currentSession,
+                    onTitleChanged = { newTitle ->
+                        selected = selected?.copy(title = newTitle)
+                        val current = listState
+                        if (current is NativeListState.Ready) {
+                            listState = NativeListState.Ready(
+                                current.sessions.map {
+                                    if (it.sessionId == currentSession.sessionId) it.copy(title = newTitle) else it
+                                },
+                            )
+                        }
+                    },
+                    onForked = { childId ->
+                        val child = NativeSessionItem(
+                            sessionId = childId,
+                            title = childId,
+                            cwd = currentSession.cwd,
+                            running = false,
+                            blank = true,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                        val current = listState
+                        if (current is NativeListState.Ready) {
+                            listState = NativeListState.Ready(listOf(child) + current.sessions)
+                        }
+                        selected = child
+                    },
+                )
             } else if (choices != null) {
                 WorkspacePicker(
                     workspaces = choices,
@@ -727,7 +772,12 @@ private fun SearchResultsList(
 }
 
 @Composable
-private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSessionItem) {
+private fun SessionChatScreen(
+    activity: NativeClientActivity,
+    session: NativeSessionItem,
+    onTitleChanged: (String) -> Unit,
+    onForked: (String) -> Unit,
+) {
     var messages by remember(session.sessionId) { mutableStateOf<List<NativeMessage>>(emptyList()) }
     var error by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var status by remember(session.sessionId) { mutableStateOf("正在连接会话流…") }
@@ -744,6 +794,10 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
     val context = LocalContext.current
     var pendingImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
     var pendingFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
+    var renameOpen by remember(session.sessionId) { mutableStateOf(false) }
+    var renameInput by remember(session.sessionId) { mutableStateOf(session.title) }
+    var renaming by remember(session.sessionId) { mutableStateOf(false) }
+    var forking by remember(session.sessionId) { mutableStateOf(false) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             scope.launch {
@@ -807,6 +861,10 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
     LaunchedEffect(session.sessionId) {
         var stream: DshStream? = null
         try {
+            val initialState = withContext(Dispatchers.IO) {
+                runCatching { activity.sessionRunning(session.sessionId) }.getOrNull()
+            }
+            if (initialState != null) running = initialState
             stream = withContext(Dispatchers.IO) { activity.openFollow(session.sessionId) }
             status = "已连接会话流"
             error = null
@@ -933,6 +991,68 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
     }
 
     Column(Modifier.fillMaxSize()) {
+        if (renameOpen) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("会话标题") },
+                    singleLine = true,
+                )
+                Spacer(Modifier.fillMaxWidth(0.02f))
+                Button(
+                    enabled = !renaming && renameInput.isNotBlank(),
+                    onClick = {
+                        val title = renameInput.trim()
+                        if (title.isEmpty() || renaming) return@Button
+                        renaming = true
+                        scope.launch {
+                            try {
+                                val accepted = withContext(Dispatchers.IO) {
+                                    activity.renameSession(session.sessionId, title)
+                                }
+                                renameOpen = false
+                                renameInput = accepted
+                                onTitleChanged(accepted)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                error = "重命名失败：${t.message ?: t.javaClass.simpleName}"
+                            } finally {
+                                renaming = false
+                            }
+                        }
+                    },
+                ) { Text(if (renaming) "保存中…" else "保存") }
+                TextButton(enabled = !renaming, onClick = { renameOpen = false }) { Text("取消") }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { renameInput = session.title; renameOpen = true }) { Text("重命名") }
+                TextButton(
+                    enabled = !forking,
+                    onClick = {
+                        if (forking) return@TextButton
+                        forking = true
+                        scope.launch {
+                            try {
+                                val childId = withContext(Dispatchers.IO) {
+                                    activity.forkSession(session.sessionId)
+                                }
+                                onForked(childId)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                error = "复制会话失败：${t.message ?: t.javaClass.simpleName}"
+                            } finally {
+                                forking = false
+                            }
+                        }
+                    },
+                ) { Text(if (forking) "复制中…" else "复制会话") }
+            }
+        }
         if (error != null) {
             Text("加载失败：$error", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
