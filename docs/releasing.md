@@ -33,12 +33,14 @@ Android 不允许覆盖安装，必须先卸载旧版（已保存的连接配置
 [`docs/archive/terminal-rewrite-plan.md`](archive/terminal-rewrite-plan.md) 附录 B 与
 [`docs/consolidation-audit.md`](consolidation-audit.md) §4.1。
 
-**APK 里实际打包的第三方组件只剩两类**：
+**APK 里实际打包的第三方组件（当前）**：
 
 | 组件 | 许可 | 来源 |
 |---|---|---|
 | `androidx.core:core-ktx` | Apache-2.0 | Gradle 依赖 |
-| Dropbear `dbclient` / `dropbearkey` / `dropbearconvert` | MIT 风格（多组件混合，见其 LICENSE） | `scripts/build-dropbear.sh` 交叉编译 |
+| Compose / activity-compose / coroutines | Apache-2.0 | Gradle 依赖 |
+| JNA (`net.java.dev.jna:jna`) | Apache-2.0 / LGPL-2.1 双许可 | Gradle 依赖 |
+| Rust 核心及其 crates | 本项目 GPL-3.0；第三方 crates 各自声明 | `rust/Cargo.lock`、`libdsh_core.so` |
 
 dsh 网页本身**不在 APK 里** —— 它跑在电脑上，由 WebView 加载。
 手机端适配层的注入前后移除过多轮：2026-09-25 首次移除，2026-10-08 以纯注入恢复，
@@ -46,14 +48,12 @@ dsh 网页本身**不在 APK 里** —— 它跑在电脑上，由 WebView 加�
 （最后一轮见 `docs/handheld-injection-sidebar.md`）。更早 vendored 的第三方
 dsh-web-mobile 及其许可证已于 2026-09-13 删除。
 
-### 随附许可证文本（2026-10-07 已解决）
+### Dropbear 移除
 
-Dropbear 的 `LICENSE.txt` 现在作为**资源文件**打进 APK：
-`android/app/src/main/assets/licenses/dropbear-LICENSE.txt`（仓库内有一份基线副本，
-CI 构建时用 dropbear 产物里的那份覆盖，保证与二进制同源）。
-
-CI 有一条断言：**APK 内必须能列出该条目**，否则构建失败。这条断言防的是「打包方式一改就
-静默丢失」—— 此前它被拷进 `jniLibs/`，而 AGP 只打包那里的 `.so`，`.txt` 根本进不去。
+Dropbear 的 `dbclient` / `dropbearkey` / `dropbearconvert` 二进制、`scripts/build-dropbear.sh`、
+`localoptions.h` 以及随 APK 打包的 `assets/licenses/dropbear-LICENSE.txt` 已随 Rust SSH 内核
+（russh）替换而全部移除；CI 不再构建 dropbear，也不再断言该许可证文件。Rust 核心本身的源码
+许可与第三方 crates 的许可声明见上表。
 
 > 各版本附带组件与许可结论一致，版本之间没有差异。
 

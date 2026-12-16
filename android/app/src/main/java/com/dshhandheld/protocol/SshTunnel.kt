@@ -3,7 +3,6 @@ package com.dshhandheld.protocol
 import java.io.Closeable
 import java.io.File
 import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
@@ -12,50 +11,35 @@ import uniffi.dsh_core.SshAuth
 import uniffi.dsh_core.SshSession
 
 /**
- * SSH 本地端口转发 —— dbclient 进程方案。
+ * SSH 本地端口转发 —— Rust 核心方案。
  *
- * 与（已移除的）原生终端共用同一我们 CI 编译的 dropbear dbclient：
- * 密码/证书/TOFU（-y）/known_hosts（HOME）走完全一致的环境变量与参数，
- * 不再引入第二套 SSH 实现（JSch 依赖移除后，认证行为 100% 统一）。
+ * 底层是 [SshSession]（rust/dsh-core/src/ssh.rs，russh）：密码/私钥认证、host key 校验、
+ * known_hosts TOFU、本地端口转发、一次性 exec 全部由 Rust 核心完成；Kotlin 只负责生命周期、
+ * 健康探针与重连策略。
  *
- * 转发实现：`dbclient -p <sshPort> -y -q -N -o ExitOnForwardFailure=yes
- *   -o BatchMode=yes -L 127.0.0.1:<localPort>:<remoteHost>:<remotePort> user@host`
- *  - `-N`：不执行远程命令（纯隧道）
- *  - `-o ExitOnForwardFailure=yes`：本地转发 bind 失败（端口被占）时**进程退出**，
- *    而不是继续活着假装在工作。这是"隧道死了但看起来连着"的来源之一。
- *  - `-o BatchMode=yes`：永不读 stdin 等提示（无 tty 时任何提问都会永久挂住）。
- *    未知的 `-o` 选项只会打 warning 不会退出，所以这两条对旧 dropbear 也安全。
- *  - `-L`：本地转发。注意 dropbear 的 -L 端口 0 **不自分配**（JSch 有此能力，
- *    dbclient 没有），因此本地端口由本类预选（bind(0) 拿系统分配的空闲端口）。
- *  - ⚠️ **没有** `-T` 连接超时：dropbear 的 `-T` 是"不分配 pty"（见 cli-runopts.c），
- *    不是超时。连接超时由 [waitForLocal] 的失败路径实现（杀进程重试）。
- *  - 断线：dbclient 进程退出 → 看门狗检测 → 重建（新端口 → onLocalBaseChanged）。
+ * 转发端口由 [SshSession.startForward] 在候选端口（[preferredPorts]）中绑定第一个可用端口；
+ * 断线由看门狗检测并重建会话（新端口 → onLocalBaseChanged）。
  *
  * ## 健康判定：真流量，不是"端口能连"
  *
  * [isHealthy] 与看门狗都用 [probeDataPlane]：**往转发口发一个真实 HTTP 请求**，
  * 收到任意 HTTP 状态行才算通。只探测"127.0.0.1:<port> 能 connect"是不够的 ——
- * 监听 socket 可能属于一个已被替换下来、SSH 通道已死的残留进程，那种情况下 connect
+ * 监听 socket 可能属于一条已被替换下来、SSH 通道已死的残留会话，那种情况下 connect
  * 立刻成功、真正的请求却永远没有回应，于是隧道"看起来连着"但页面永远转圈（实测过）。
  * 同一个探针同时就是这个隧道的 keepalive（周期性制造双向流量）。
  *
  * 隧道远端固定是 dsh web 的 HTTP 端点（[com.dshhandheld.app.SshConfig.DEFAULT_REMOTE_PORT]），
  * 所以用 HTTP 判定健康是成立的，也是用户真正关心的那个条件。
  *
- * ## 进程所有权：单一 owner + 全量回收
+ * ## 会话所有权
  *
- * [spawned] 记录派生过的每一个 dbclient，重建前先把旧 owner 回收掉：残留进程会一直
- * 占着本地端口（导致新进程 bind 失败、并让端口从 3080 漂到 13080，进而改变 WebView
- * 的 origin），也会让健康检查被"冒名者"骗过。
+ * [spawned] 记录派生过的每一个 [SshSession]（含已被替换下来的）。重建前先把旧会话回收掉：
+ * 残留会话会一直占着本地端口并让健康检查被"冒名者"骗过。
  *
- * 令牌获取（[execOnce]）：同样用 dbclient 一次性进程执行
- * `dbclient -y -q -K 3 user@host "<cmd>"` 收集 stdout（命令模式无 pty）。
+ * 令牌获取（[execOnce]）：复用同一份 SSH 配置，调用 [SshSession.exec] 执行远程命令并
+ * 收集 stdout（一次性通道，不创建本地转发）。
  *
- * 对外契约与旧 JSch 版一致（start/localBaseUrl/onStateChange/
- * onLocalBaseChanged/close/execOnce），调用方无需改动。
- *
- * dbclient 路径：DshApp.onCreate 通过 [binPath] 注入（Application 有
- * applicationInfo.nativeLibraryDir；SshTunnel 自身无 Context）。
+ * 对外契约（start/localBaseUrl/onStateChange/onLocalBaseChanged/close/execOnce）保持不变。
  */
 class SshTunnel(
     private val sshHost: String,
@@ -65,7 +49,7 @@ class SshTunnel(
     private val remotePort: Int,
     private val auth: Auth,
     /**
-     * 本地转发端口候选（按序取第一个空闲的）。**必须稳定**，理由见 [pickFreePort]。
+     * 本地转发端口候选（由 Rust [SshSession.startForward] 按序绑定第一个空闲的）。**必须稳定**，理由见下方端口说明。
      *
      * 默认 [PORT_CANDIDATES]（3080 优先）。目前只有 DshApp 一处调用
      * （[com.dshhandheld.app.DshApp.ensureTunnel]），WebView 与后台通知共用同一条
@@ -86,9 +70,9 @@ class SshTunnel(
     @Volatile private var session: SshSession? = null
 
     /**
-     * 派生过的**全部** dbclient（含已被替换下来的）。不回收就会泄漏：每个残留进程
-     * 都占着一条 SSH 会话，并且可能继续监听着本地端口，让新进程 bind 失败
-     * （实测 "Address already in use"），同时让健康检查被"冒名者"骗过。
+     * 派生过的**全部** Rust SSH 会话（含已被替换下来的）。不回收就会泄漏：每个残留会话
+     * 都占着一条 SSH 连接，并且可能继续监听着本地端口，让新会话绑定失败，
+     * 同时让健康检查被"冒名者"骗过。
      */
     private val spawned: MutableList<SshSession> = Collections.synchronizedList(mutableListOf())
 
@@ -116,7 +100,7 @@ class SshTunnel(
     @Volatile var onStateChange: ((String) -> Unit)? = null  // connecting / connected / reconnecting
 
     /**
-     * 最近一次失败的原因（dbclient 的真实 stderr，或本类的判定）；成功时不清空、由调用方读走。
+     * 最近一次失败的原因（Rust SSH 的真实错误，或本类的判定）；成功时不清空、由调用方读走。
      *
      * 为什么需要它：[onStateChange] 在本项目里只被 DshApp 用来记日志，UI 拿不到 —— 于是
      * 「主机身份变了」「私钥读不了」这类**能改变用户下一步**的失败，全都塌缩成一句
@@ -285,42 +269,6 @@ class SshTunnel(
         else -> 45_000L
     }
 
-    /**
-     * 选本地转发端口：按 [PORT_CANDIDATES] 顺序取第一个空闲的（**不用随机端口**）。
-     *
-     * 为什么端口必须稳定：WebView 的 origin 是 `http://127.0.0.1:<port>`，端口一变
-     * origin 就变，localStorage / IndexedDB / cache 全部另起一份。实测随机端口时
-     * 重连后上一 origin 的 localStorage 读不到（探针 key 返回 null），每条会话的
-     * 草稿/视图状态丢失，旧 origin 的 ~4.5KB 还永久留在 leveldb 里。服务端 cookie
-     * 名又含 authority（`dsh-auth-` + sha256(authority)），端口固定后浏览器直接
-     * 覆盖而不是累积（HTTP 431 那次的根因）。
-     *
-     * 首选 3080 与 dsh web 的默认端口一致，撞车时退到 13080。
-     *
-     * ⚠️ 实测过的漂移：残留 dbclient 占着 3080 时会退到 13080，origin 随之改变 ——
-     * 所以 [connectOnce] 必须在选端口前先回收旧 owner，否则端口稳定性无从谈起。
-     */
-    private fun pickFreePort(): Int {
-        for (p in preferredPorts) {
-            if (isPortFree(p)) {
-                if (p != preferredPorts.first()) {
-                    DiagLog.w(TAG, "本地端口 ${preferredPorts.first()} 被占用，改用 $p")
-                }
-                return p
-            }
-        }
-        // 明显异常状态（候选端口都被占）→ 显式报错，不偷偷换随机端口（换了 origin 就变）
-        DiagLog.e(TAG, "本地端口候选 ${preferredPorts.joinToString()} 全部被占用")
-        return -1
-    }
-
-    /** 试绑即释放。dbclient -L 不接受端口 0，必须先定下具体端口（存在极小抢注竞态）。 */
-    private fun isPortFree(port: Int): Boolean = try {
-        ServerSocket(port).use { true }
-    } catch (_: Exception) {
-        false
-    }
-
     private fun knownHostsPath(): String =
         File(homeDir ?: "/data/data/com.dshhandheld.app", ".ssh/known_hosts").absolutePath
 
@@ -468,12 +416,12 @@ class SshTunnel(
         private const val PROBE_TIMEOUT_MS = 8_000
 
         /** WebView 用的本地转发端口候选（按序取第一个空闲的）：3080 与 dsh web
-         *  默认端口一致，被占时退到 13080。端口必须稳定，理由见 [pickFreePort]。 */
+         *  默认端口一致，被占时退到 13080。端口必须稳定：WebView 的 origin 依赖它。 */
         val PORT_CANDIDATES = listOf(3080, 13080)
 
         /**
          * Rust SSH 核心使用的 HOME（由 DshApp.onCreate 注入 `filesDir`），
-         * 拼接出的 `$HOME/.ssh/known_hosts` 与以前 dropbear 的信任记录保持同一处。
+         * 拼接出的 `$HOME/.ssh/known_hosts` 与旧版 dropbear 的信任记录保持同一路径，兼容已有信任。
          */
         @Volatile
         var homeDir: String? = null

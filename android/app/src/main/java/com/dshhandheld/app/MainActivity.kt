@@ -1151,7 +1151,7 @@ class MainActivity : Activity() {
                         return@onUi
                     }
                     connectFailed = true
-                    // app.lastTunnelError：隧道自己的判定（dbclient 的真实 stderr）。
+                    // app.lastTunnelError：隧道自己的判定（Rust SSH 的真实错误）。
                     // 拿不到签名就退回原来的通用文案，绝不把英文机器文本直接上屏。
                     // 失败后会由 DshApp 的退避引擎自动重试（见 DshApp 的「拨号失败后的
                     // 自动退避重试」一节），所以这里说的是「正在重试」而不是「请手动重试」。
@@ -2404,8 +2404,8 @@ class MainActivity : Activity() {
     /**
      * 把连接屏的输入与认证信息组装成 [SshConfig]（持久化与建隧道共用一份）。
      *
-     * 字段定义在 SshConfig —— 此前这里、`DshApp` 的指纹函数、`TuiActivity` 的
-     * dbclient 启动各写一遍，加字段漏一处就是「保存了但没生效」。
+     * 字段定义在 SshConfig —— 此前这里、`DshApp` 的指纹函数等各处各写一遍，
+     * 加字段漏一处就是「保存了但没生效」。
      */
     private fun buildSshConfig(
         sshHost: String, sshPort: Int, sshUser: String, remotePort: Int, auth: SshTunnel.Auth
@@ -2431,7 +2431,7 @@ class MainActivity : Activity() {
     /**
      * 把隧道的原始失败原因翻成一句用户能照着做的话。
      *
-     * 两条约束同时成立，所以不能把 stderr 直接上屏：① 连接屏刻意不出现术语，而 dbclient 的
+     * 两条约束同时成立，所以不能把原始错误直接上屏：① 连接屏刻意不出现术语，而 Rust SSH 的
      * 原因是英文机器文本；② 但有些失败**必须**改变用户的下一步（主机身份变了、私钥格式不对）
      * —— 那种情况下「检查地址/账号/密码」是误导，用户会在错误的地方一直试。
      * 所以只认几个能改变动作的签名，其余返回 null，由调用方沿用原来的通用文案。
@@ -2442,8 +2442,8 @@ class MainActivity : Activity() {
      * 清掉 TOFU 记录：`$HOME/.ssh/known_hosts`（HOME = `filesDir`，见 `SshTunnel.homeDir`）。
      *
      * 这是手机端**唯一的出路**。服务器重装、容器重建、或 DHCP 把同一个 IP 分给了另一台机器
-     * 之后，`known_hosts` 里的旧指纹会让 dbclient 直接拒绝连接 —— `-y`（本项目的 TOFU）只放行
-     * **未知**主机，不匹配的仍然拒绝（dropbear `cli-kex.c`）。而这个文件在应用私有目录里，
+     * 之后，`known_hosts` 里的旧指纹会让 Rust SSH（russh）直接拒绝连接 —— 本项目的 TOFU 只放行
+     * **未知**主机，不匹配的仍然拒绝。而这个文件在应用私有目录里，
      * 用户没有别的地方可以删，此前只能清应用数据（配置一并丢失）。
      */
     private fun resetKnownHosts() {
@@ -2836,7 +2836,7 @@ class MainActivity : Activity() {
      * 回到前台时用**真流量探针**重新确认隧道，必要时重建。
      *
      * 为什么必须有这一步：熄屏一段时间后整个进程会被 Android 冻结（实测
-     * `freezer:/frozen`），冻结期间看门狗不运行、dbclient 子进程同样冻在
+     * `freezer:/frozen`），冻结期间看门狗不运行、Rust SSH 的网络连接同样冻在
      * `connect()` 里（解冻时一起报 "Connect failed: Software caused connection abort"）。
      * 等用户回来时隧道往往已经死了，而 [DshApp.sshTunnel] 与 `localBaseUrl` 都还在 ——
      * 直接复用就会把 WebView 留在一条永远加载不完的隧道上。

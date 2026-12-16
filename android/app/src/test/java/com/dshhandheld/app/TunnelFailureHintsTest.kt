@@ -13,7 +13,7 @@ class TunnelFailureHintsTest {
 
     @Test
     fun passphraseIsExplained() {
-        val text = TunnelFailureHints.hint("私钥带口令，dbclient 无法解密")
+        val text = TunnelFailureHints.hint("私钥带口令，口令不正确")
         assertTrue(text != null && text.contains("口令"))
     }
 

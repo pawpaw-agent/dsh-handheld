@@ -5,7 +5,7 @@
  * ## 为什么需要它
  *
  * 隧道失效的表现是**静默**的：App 说 "connected"，页面却永远加载不完。这类问题在
- * 2026-09-12 的真机上抓到过一整条链（假 connected / dbclient 进程泄漏 / 端口漂移），
+ * 2026-09-12 的真机上抓到过一整条链（假 connected / 端口泄漏 / 端口漂移），
  * 修完之后需要能**重复地**验证它们没有回来 —— 而不是每次靠人肉 adb 敲一遍。
  *
  * ## 它断言什么（四条不变量）
@@ -14,8 +14,7 @@
  *      （dsh web 对无令牌请求回 401，这也算通。）
  *   2. 本地端口**没有漂移**：应当是 3080；13080 只允许出现在 3080 被别的程序占用时。
  *      端口一变 WebView 的 origin 就变，localStorage / 会话草稿按 origin 分家。
- *   3. dbclient 进程**只有一个**：重连不回收旧进程会积累幽灵进程，它们占着端口、
- *      占着 SSH 会话，还会让"端口能连"这种假健康检查通过。
+ *   3. 没有遗留的旧版 dbclient 子进程：Rust 隧道在应用进程内运行，不派生 SSH 子进程。
  *   4. 日志里**没有** bind 失败（"Address already in use" / "Failed local port forward"），
  *      且最后一次状态是 connected。
  *
@@ -114,7 +113,7 @@ check(`本地转发端口是 ${PRIMARY}（未漂移到 ${FALLBACK}）`,
   listening.has(PRIMARY) && !listening.has(FALLBACK),
   `LISTEN: ${[...listening].sort((a, b) => a - b).join(', ') || '(无)'}`);
 
-// ── 3. dbclient 只有一个 ───────────────────────────────────────────────────
+// ── 3. 没有遗留的旧版 dbclient 子进程（Rust 隧道在应用进程内运行） ─────────
 let dbclients = [];
 try {
   dbclients = sh('ps -A -o PID,PPID,NAME')
@@ -122,8 +121,8 @@ try {
     .filter((l) => l.includes('libdbclient.so'))
     .map((l) => l.trim().split(/\s+/)[0]);
 } catch { /* 当作没有 */ }
-check('dbclient 进程只有 1 个（没有泄漏的幽灵）', dbclients.length === 1,
-  dbclients.length ? `pid ${dbclients.join(', ')}` : '一个都没有');
+check('没有遗留的旧版 dbclient 子进程', dbclients.length === 0,
+  dbclients.length ? `发现旧子进程 pid ${dbclients.join(', ')}` : '无');
 
 // ── 4. 日志：没有 bind 失败，最后状态是 connected ──────────────────────────
 let log = '';
@@ -152,7 +151,7 @@ if (failed === 0) {
 console.log(`${failed}/${results.length} 项不通过 ✗${skipped ? `（另有 ${skipped} 项无法判定）` : ''}`);
 console.log('');
 console.log('排查提示：');
-console.log('  · 真流量拿不到响应 → 看 logcat 里 "dbclient tune #" 与 "failed:" 行');
-console.log('  · 端口漂移 / 多个 dbclient → 重连没有回收旧进程');
+console.log('  · 真流量拿不到响应 → 看 logcat 里 "rust ssh tune #" 与 "failed:" 行');
+console.log('  · 端口漂移 → 看重连是否回收了旧的 Rust SSH 会话');
 console.log('  · 状态停在 connecting → 连接或认证卡住（SshTunnel 的 waitForLocal 超时是 15s×3）');
 process.exit(1);

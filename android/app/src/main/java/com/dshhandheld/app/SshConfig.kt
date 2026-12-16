@@ -9,16 +9,11 @@ import java.io.File
 /**
  * `ssh_json` 这一份配置的**唯一定义**。
  *
- * 抽出来的原因：这 9 个字段名此前在三个文件里各写一遍 ——
- * `MainActivity`（读写与预填）、`DshApp`（建隧道 + 复用指纹）、`TuiActivity`
- * （起 dbclient）。加一个字段要改三处，漏一处就是「保存了但没生效」这类静默故障；
- * 解析写法也有三种（`runCatching` / `try-catch` / 完全不校验），对「配置是否完整」
- * 的判断还不一致。
+ * 抽出来的原因：字段名此前在多个文件里各写一遍（读写与预填、建隧道 + 复用指纹等），
+ * 加一个字段要改多处，漏一处就是「保存了但没生效」这类静默故障；解析写法也不一致。
  *
- * 注意**有意不合并**的一点：私钥的处理两条路径不同。建隧道（[toAuth]）要求
- * `keyPath` 非空，而终端模式在缺私钥时会回退到 `dropbearkey` 现生成一对
- * （原 `TuiActivity.resolveKeyPath`，随原生终端一并移除）。所以这里只提供字段与 [toAuth]，
- * 终端模式的回退逻辑仍留在原处。
+ * 私钥处理：建隧道（[toAuth]）要求 `keyPath` 非空，由 Rust SSH 核心直接读取 OpenSSH /
+ * PEM 格式（支持带口令私钥）；旧版导入的路径迁移在 DshApp.resolveAuth 中完成。
  *
  * 可见性是 public（默认）：`DshApp.ensureTunnel` 是 public 且以它作参数，
  * 而 Kotlin 不允许 public 函数暴露 internal 类型。

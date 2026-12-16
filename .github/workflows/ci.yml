@@ -15,78 +15,7 @@ on:
 jobs:
   # 页面适配层已于 2026-10-15 整体移除（见 README 与 docs/known-issues.md 第二十节）。
   # 因此原先的「适配契约 / 注入列表一致性」门禁与 fixture harness 均已删除。
-  # 现在 CI 只做三件事：构建 dbclient、跑单测、出 release/debug APK。
-  build-dropbear:
-    name: Build dropbear dbclient (arm64)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Android SDK (NDK)
-        uses: android-actions/setup-android@v4
-        with:
-          # 默认 packages 是 "tools platform-tools"，而 SDK 仓库**已经不再提供 `tools`
-          # 这个包**：sdkmanager 报 `Warning: Failed to find package 'tools'` 并以 1 退出，
-          # 于是 setup-android 这一步必失败。2026-09-15 复现；main 上（无任何代码改动）
-          # 同样失败，而同一份 action SHA 与同一版镜像在 09-14 还是成功的 ——
-          # 变的是 SDK 仓库，不是代码。
-          # 本项目不需要 `tools`：NDK 由镜像预装，platform / build-tools 在下面自己装。
-          packages: platform-tools
-
-      # NDK 必须先定位（审计 M14）：它是构建的**真实输入之一**（脚本里的 CC/AR/RANLIB/STRIP
-      # 全部来自 $ANDROID_NDK_HOME，而 NDK 来自 runner 镜像、会随镜像滚动），
-      # 所以它的版本要进缓存键 —— 原先不含它，命中缓存时整步跳过，产物与「当前工具链」脱钩，
-      # 日志里连「这版二进制由哪个 NDK 编出来」都看不到。
-      - name: Locate NDK
-        id: ndk
-        run: |
-          ndk="$($ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager \
-                 --list_installed | sed -E 's/( +[|] +)/|/g;s/ +$//' | \
-                 grep '^  ndk' | cut -d '|' -f 4 | sort | head -n1)"
-          if [ -z "$ndk" ]; then
-            echo "::error::镜像里没有 NDK —— 这一步是构建的前提，不能静默继续"
-            exit 1
-          fi
-          echo "NDK: $ndk"
-          echo "ndk=$ndk" >> "$GITHUB_OUTPUT"
-
-      # 缓存键 = 脚本 + localoptions.h + **NDK 版本** + runner OS。dropbear 版本号写在脚本里，
-      # 脚本一改键就变，所以不会用旧产物冒充新版本。命中时省掉 clone + 交叉编译。
-      - name: Cache dropbear build
-        id: dropbear-cache
-        uses: actions/cache@v6
-        with:
-          path: build-dropbear-output
-          key: dropbear-${{ runner.os }}-ndk${{ steps.ndk.outputs.ndk }}-${{ hashFiles('scripts/build-dropbear.sh', 'scripts/localoptions.h') }}
-
-      - name: Build dbclient
-        if: steps.dropbear-cache.outputs.cache-hit != 'true'
-        run: |
-          ANDROID_NDK_HOME="$ANDROID_HOME/${{ steps.ndk.outputs.ndk }}" ./scripts/build-dropbear.sh
-
-      - name: Report cache status
-        run: |
-          ls -la build-dropbear-output/
-          # 缓存命中时**也**要检查内容（审计 M14）：空目录 / 截断的缓存原先会被当成可用产物，
-          # 一路传到 build job 才以别的方式炸掉。
-          for f in dbclient dropbearkey dropbearconvert; do
-            test -s "build-dropbear-output/$f" \
-              || { echo "::error::build-dropbear-output/$f 缺失或为空（缓存不可用）"; exit 1; }
-          done
-          if [ "${{ steps.dropbear-cache.outputs.cache-hit }}" = "true" ]; then
-            echo "✓ 复用缓存的 dbclient（脚本与 NDK 版本都未变：${{ steps.ndk.outputs.ndk }}）"
-          else
-            echo "✓ 重新编译 dbclient（NDK ${{ steps.ndk.outputs.ndk }}）"
-          fi
-
-      - name: Upload dbclient
-        uses: actions/upload-artifact@v7
-        with:
-          name: dropbear-arm64
-          path: build-dropbear-output
-          # 缓存/构建写空目录时默认只 warning（审计 L10）——下游 build job 会因此拿到空 artifact。
-          if-no-files-found: error
-
+  # 现在 CI 做三件事：构建 Rust 核心、跑单测、出 debug/release APK。
   build-rust:
     name: Build Rust core (arm64) + tests
     runs-on: ubuntu-latest
@@ -146,8 +75,8 @@ jobs:
   test:
     name: Unit tests (pure logic)
     runs-on: ubuntu-latest
-    # 与 build 并行：单测只跑纯逻辑（SshConfig / SshHosts / TunnelOrigin），
-    # 不需要 dropbear 产物，也不需要真机。
+    # 与 build 并行：单测只跑纯逻辑（SshConfig / SshHosts / TunnelOrigin / Markdown 等），
+    # 不需要 Rust 产物，也不需要真机。
     steps:
       - uses: actions/checkout@v7
 
@@ -197,8 +126,8 @@ jobs:
   build:
     name: Build debug APK
     runs-on: ubuntu-latest
-    # 只依赖 dropbear 产物：APK 要把它打进 jniLibs。终端 harness 已随原生终端一起移除。
-    needs: [build-dropbear, build-rust]
+    # 只依赖 Rust 核心产物：APK 要把 libdsh_core.so 打进 jniLibs。WebView 壳保留为降级模式。
+    needs: [build-rust]
 
     steps:
       - uses: actions/checkout@v7
@@ -212,7 +141,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          # 理由同 build-dropbear job：默认要装的 `tools` 包在 SDK 仓库里已经不存在，
+          # 默认要装的 `tools` 包在 SDK 仓库里已经不存在，
           # 让它去装只会得到 Failed to find package 'tools' 然后失败。
           packages: platform-tools
 
@@ -230,30 +159,17 @@ jobs:
           cache-provider: basic   # 理由同 conformance job：避开 v6 的商业缓存组件
         # 版本来源同 conformance job：wrapper 是唯一出处。
 
-      - name: Fetch dropbear dbclient
-        uses: actions/download-artifact@v8
-        with:
-          name: dropbear-arm64
-          path: dbclient
-
       - name: Fetch Rust core
         uses: actions/download-artifact@v8
         with:
           name: rust-core-arm64
           path: rustlib
 
-      - name: Stage dbclient into app jniLibs
+      - name: Stage Rust core into app jniLibs
         run: |
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
-          install -m 0755 dbclient/dbclient android/app/src/main/jniLibs/arm64-v8a/libdbclient.so
-          install -m 0755 dbclient/dropbearkey android/app/src/main/jniLibs/arm64-v8a/libdropbearkey.so
-          install -m 0755 dbclient/dropbearconvert android/app/src/main/jniLibs/arm64-v8a/libdropbearconvert.so
           install -m 0755 rustlib/arm64-v8a/libdsh_core.so android/app/src/main/jniLibs/arm64-v8a/libdsh_core.so
-          # 许可证进 **assets**（AGP 会打包 assets）。此前拷到 jniLibs/ —— AGP 只打包
-          # 那里的 .so，.txt 根本进不了 APK（见 docs/releasing.md「随附许可证文本」）。
-          mkdir -p android/app/src/main/assets/licenses
-          install -m 0644 dbclient/LICENSE.txt android/app/src/main/assets/licenses/dropbear-LICENSE.txt
-          ls -la android/app/src/main/jniLibs/arm64-v8a/ android/app/src/main/assets/licenses/
+          ls -la android/app/src/main/jniLibs/arm64-v8a/
 
       # 签名材料只在此步落地，构建后立即删除；绝不写入仓库。
       #
@@ -305,18 +221,6 @@ jobs:
       # 而它和「这个包能不能用」几乎正交。
       # 随附许可证文本（Apache-2.0/MIT 类许可都要求随二进制分发）。这条断言防的是
       # 「打包方式一改就静默丢失」—— 上一版就是这么丢的（拷进 jniLibs，AGP 不打包 .txt）。
-      - name: Verify bundled license text is inside the APK
-        run: |
-          set -euo pipefail
-          apk=$(find android/app/build/outputs/apk -name '*.apk' | head -1)
-          echo "APK: $apk"
-          if ! unzip -l "$apk" | grep -q 'assets/licenses/dropbear-LICENSE.txt'; then
-            echo "::error::APK 内缺少 dropbear 许可证文本（assets/licenses/dropbear-LICENSE.txt）"
-            unzip -l "$apk" | grep -i license || echo "（APK 内没有任何 license 条目）"
-            exit 1
-          fi
-          echo "✓ 许可证文本已随 APK 分发"
-
       - name: Verify release APK identity
         run: |
           APK=android/app/build/outputs/apk/release/app-release.apk
@@ -331,9 +235,9 @@ jobs:
           echo "✓ application-debuggable 不存在（不可调试）"
           "$AAPT" dump badging "$APK" | grep -E "^package|^application-label|sdkVersion|targetSdkVersion"
 
-          # 1) native 库必须在包里：dbclient/dropbearkey/dropbearconvert 是**子进程 exec** 的，缺 .so 不是崩溃，
-          #    而是「隧道永远起不来」（binPath=null）。useLegacyPackaging=true 才会解包出真实路径。
-          for lib in libdbclient.so libdropbearkey.so libdropbearconvert.so libdsh_core.so; do
+          # 1) native 库必须在包里：Rust SSH 隧道与 dsh 客户端由 libdsh_core.so 提供。
+          #    useLegacyPackaging=true 保证它解包到应用私有目录供 JNA 加载。
+          for lib in libdsh_core.so; do
             unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib" \
               || { echo "::error::APK 里没有 lib/arm64-v8a/$lib"; exit 1; }
           done

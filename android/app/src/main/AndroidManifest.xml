@@ -33,10 +33,9 @@
              属性会直接构建失败，要求改到 build 脚本里表达（语义不变，AGP 会自己把该属性写进
              合并后的 manifest）。对应 app/build.gradle.kts 的 android.packaging.jniLibs 块。
 
-             它必须保持为 true：dbclient / dropbearkey 是以子进程方式执行的，
-             DshApp.onCreate 要从 applicationInfo.nativeLibraryDir 取 libdbclient.so 的绝对
-             路径（且要求 it.exists()）。useLegacyPackaging=false 时原生库不再解包到文件系统，
-             那个路径不存在 → binPath 为 null → 隧道直接起不来。 -->
+             它必须保持为 true：Rust 核心 libdsh_core.so 由 JNA 按 nativeLibraryDir 中的
+             文件路径加载。useLegacyPackaging=false 时原生库不再解包到文件系统，JNA 加载
+             会失败，Rust SSH 隧道与 dsh 客户端都不可用。 -->
 
         <activity
             android:name=".MainActivity"
