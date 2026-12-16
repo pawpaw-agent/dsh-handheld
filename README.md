@@ -33,7 +33,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 ## 功能
 
 - **看 dsh 网页** — 全屏 WebView 加载 dsh 官方前端，功能与桌面端一致（Markdown、代码高亮、会话树、设置页、模型管理、自带的终端面板……）。WebView 跨 Activity 重建保持存活，回到 App 不重载。
-- **内置 SSH 隧道** — 打包 dropbear `dbclient`（arm64）做进程式本地端口转发，固定 `3080`（被占用时回退 `13080`）。认证支持**密码**与**私钥**；私钥现阶段须为 dropbear 原生格式，**带口令的私钥不支持**（手机端 SSH 组件解不开）。
+- **内置 SSH 隧道** — 打包 dropbear `dbclient`（arm64）做进程式本地端口转发，固定 `3080`（被占用时回退 `13080`）。认证支持**密码**与**私钥**，私钥可用系统文件选择器导入。**导入的 OpenSSH 私钥会自动转成 dbclient 能读的 dropbear 格式**（转换器 `dropbearconvert` 随 APK 一起打包）；**带口令的私钥不支持** —— dropbear 结构上解不开（见下文「私钥为什么必须先转换」）。
 - **隧道自动重连** — 拨号失败自动退避重试（5s → 15s → 30s → 60s → 120s → 300s 封顶），连接屏显示「第 N 次重试，X 秒后」；网络恢复立即拨号、不干等退避；网页态断线时顶部出现横幅，点一下回连接屏。
 - **多主机** — 连接屏有主机列表（新建 / 就地保存 / 删除），切换主机 = 换一台电脑：自动拆旧隧道并连到新主机；密码按主机**分别加密存储**，切回来不用重填；老版单条配置首次启动自动迁移。
 - **快速切换主机** — 网页顶部一枚「⇄ 当前主机」胶囊，点开底部弹层、点另一台即切；弹层里每台主机带**上次连接结果**（刚连过 ✓ / N 分钟前 ✓ / 上次失败），切换有 ①断开 ②重拨 ③重载 的进度层，失败时给「换一台」。胶囊可拖动、位置记忆（贴边吸附）。
@@ -62,9 +62,43 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 ---
 
+## 私钥为什么必须先转换
+
+dbclient 的 `-i` **只认 dropbear 自有格式**。拿 `ssh-keygen` 生成的 OpenSSH 密钥直接喂给它，
+dbclient 会在**连接之前**就退出：
+
+```
+-----BEGIN OPENSSH PRIVATE KEY-----   ← 被当成 4 字节长度读，值是天文数字
+./dbclient: Exited: String too long
+```
+
+上游 README 的说明是：*"you will have to convert OpenSSH style keys to Dropbear format,
+or use dropbearkey to create them."*
+
+所以本项目把转换器一并打包（`scripts/build-dropbear.sh` 的 `BUILD_ONLY` 里
+`dropbearconvert`，CI 放进 `jniLibs/`），并且**在导入时就转**：
+
+| 你给什么 | App 做什么 |
+|---|---|
+| OpenSSH 私钥（`-----BEGIN` 开头，不含口令） | 导入时自动转成 dropbear 格式，存转换后的路径 |
+| 已是 dropbear 格式的私钥 | 原样使用 |
+| **带口令的私钥** | **不支持**，导入时会说明；`dropbearconvert` 同样解不开（`openssh_read()` 的 passphrase 参数是 `UNUSED`） |
+| 不是私钥的文件 | 导入时直接说清楚，不再拖到连接阶段变成一句「检查私钥」 |
+
+带口令的私钥想用，只能先在电脑上去掉口令再导入：
+
+```sh
+ssh-keygen -p -f ~/.ssh/id_ed25519 -N ""     # 去掉口令
+```
+
+旧配置里遗留的私钥路径（指向 OpenSSH 原文件）也会在拨号前自动转换一次。
+
+---
+
 ## 凭据与安全
 
 - SSH 密码与 dsh token 经 **AndroidKeyStore** AES-GCM 加密后落盘（`SecurePrefs.kt`，`enc.v1.` 前缀）；主机列表（含每台主机的密码）走同一通道。密钥不可导出，把应用私有目录整个复制到另一台设备也解不开。Keystore 失效（设备策略变更等）时按「未配置」处理并让你重新输入，不是崩溃。不用已废弃的 `androidx.security:security-crypto`，直接按官方指引用平台 Keystore。
+- **私钥文件本身不做应用层加密**：它由 App 拷进应用私有目录（`filesDir/ssh_private_key`；OpenSSH 格式的会就地转成 `filesDir/id_dropbear_converted`），保护来自 `filesDir` 的应用私有权限与 `android:allowBackup="false"`。加密它没有意义 —— dbclient 需要明文文件才能读。
 - **发布包不可调试**：CI 有一道硬校验——APK 里出现 `application-debuggable` 就直接构建失败（`debuggable=true` 会让 `run-as` 无需 root 读到应用私有目录，并使 WebView 远程调试对整个局域网开放）。
 - 签名材料只经 CI 注入、**不入库**（公开仓库里的签名密钥 = 任何人都能签出可覆盖安装的升级包）。
 - `usesCleartextTraffic="true"`：隧道里的流量已由 SSH 加密，明文只存在于设备本地回环。
@@ -76,10 +110,9 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 ## 版本与依赖
 
 工具链与依赖上限的一览表（Gradle / AGP / Kotlin / JDK / compileSdk / minSdk、库的升级上限）
-在 [`docs/releasing.md`](docs/releasing.md)；结论是 **compileSdk 36 + `core-ktx` 1.18.0 + `webkit` 1.17.0**
+在 [`docs/releasing.md`](docs/releasing.md)；结论是 **compileSdk 36 + `core-ktx` 1.18.0**
 为当前上限，升级受两条独立约束（AAR 元数据的 `minCompileSdk` ≤ 36、传递依赖的 `kotlin-stdlib`
-metadata 版本 ≤ 编译器可读上限）。`webkit` 已无任何代码引用（唯一用处随注入层删除），
-暂留在依赖里，见 `android/app/build.gradle.kts` 的注释。
+metadata 版本 ≤ 编译器可读上限）。
 
 待办（各自单列一步，不宜混在依赖升级里）：
 
@@ -191,7 +224,7 @@ android/
       protocol/                # SshTunnel（dbclient 进程编排）/ HarnessEventsClient
       diag/                    # DiagLog（机内取证日志）
     src/main/assets/licenses/  # dropbear 许可证文本（随 APK 打包；CI 用与二进制同源的那份覆盖）
-    src/main/jniLibs/arm64-v8a/ # dbclient / dropbearkey（CI 阶段构建后放入，不入库）
+    src/main/jniLibs/arm64-v8a/ # dbclient / dropbearkey / dropbearconvert（CI 阶段构建后放入，不入库）
     src/test/                  # JVM 单测：配置序列化与旧格式兼容、多主机三条规则、
                                #   隧道 origin 判定、胶囊位置、主机健康记录
 scripts/                       # dropbear 交叉编译、隧道校验、API 推送
@@ -227,8 +260,7 @@ APK 里实际打包的第三方组件：
 | 组件 | 许可证 | 位置 |
 |---|---|---|
 | `androidx.core:core-ktx` | Apache-2.0 | Gradle 依赖 |
-| `androidx.webkit:webkit` | Apache-2.0 | Gradle 依赖（已无代码引用，暂留在依赖里） |
-| Dropbear `dbclient` / `dropbearkey` | MIT 风格（多组件混合，见其 LICENSE） | `jniLibs/arm64-v8a/`（CI 构建放入） |
+| Dropbear `dbclient` / `dropbearkey` / `dropbearconvert` | MIT 风格（多组件混合，见其 LICENSE） | `jniLibs/arm64-v8a/`（CI 构建放入） |
 
 Dropbear 的许可证文本作为资源打进 APK（`assets/licenses/dropbear-LICENSE.txt`），CI 有断言
 守着 —— 这条合规缺口已于 2026-10-07 补上：此前它被拷进 `jniLibs/`，而 AGP 只打包那里的 `.so`，

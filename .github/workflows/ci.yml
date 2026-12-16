@@ -68,7 +68,7 @@ jobs:
           ls -la build-dropbear-output/
           # 缓存命中时**也**要检查内容（审计 M14）：空目录 / 截断的缓存原先会被当成可用产物，
           # 一路传到 build job 才以别的方式炸掉。
-          for f in dbclient dropbearkey; do
+          for f in dbclient dropbearkey dropbearconvert; do
             test -s "build-dropbear-output/$f" \
               || { echo "::error::build-dropbear-output/$f 缺失或为空（缓存不可用）"; exit 1; }
           done
@@ -184,6 +184,7 @@ jobs:
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           install -m 0755 dbclient/dbclient android/app/src/main/jniLibs/arm64-v8a/libdbclient.so
           install -m 0755 dbclient/dropbearkey android/app/src/main/jniLibs/arm64-v8a/libdropbearkey.so
+          install -m 0755 dbclient/dropbearconvert android/app/src/main/jniLibs/arm64-v8a/libdropbearconvert.so
           # 许可证进 **assets**（AGP 会打包 assets）。此前拷到 jniLibs/ —— AGP 只打包
           # 那里的 .so，.txt 根本进不了 APK（见 docs/releasing.md「随附许可证文本」）。
           mkdir -p android/app/src/main/assets/licenses
@@ -266,10 +267,9 @@ jobs:
           echo "✓ application-debuggable 不存在（不可调试）"
           "$AAPT" dump badging "$APK" | grep -E "^package|^application-label|sdkVersion|targetSdkVersion"
 
-          # 1) native 库必须在包里：dbclient/dropbearkey 是**子进程 exec** 的，缺 .so 不是崩溃，
+          # 1) native 库必须在包里：dbclient/dropbearkey/dropbearconvert 是**子进程 exec** 的，缺 .so 不是崩溃，
           #    而是「隧道永远起不来」（binPath=null）。useLegacyPackaging=true 才会解包出真实路径。
-          #    （dropbearconvert 要等私钥导入那支合进来才进包，那时把 libdropbearconvert.so 加进这个列表。）
-          for lib in libdbclient.so libdropbearkey.so; do
+          for lib in libdbclient.so libdropbearkey.so libdropbearconvert.so; do
             unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib" \
               || { echo "::error::APK 里没有 lib/arm64-v8a/$lib"; exit 1; }
           done
