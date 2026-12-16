@@ -113,6 +113,15 @@ class NativeClientActivity : ComponentActivity() {
     fun sendPrompt(sessionId: String, text: String): String =
         ensureClient().sessionPrompt(sessionId, text, "queue")
 
+    fun createSession(): String {
+        val root = JSONObject(ensureClient().sessionCreate(null, null, null))
+        val sessionId = root.optString("sessionId")
+        if (sessionId.isEmpty()) throw IllegalStateException("session/create did not return sessionId")
+        return sessionId
+    }
+
+    fun cancelSession(sessionId: String): String = ensureClient().sessionCancel(sessionId)
+
     fun openEvents(): DshStream = ensureClient().eventsStream()
 
     fun answerEvent(clientId: String, eventId: String, outcome: String, valueJson: String?): String =
@@ -186,6 +195,20 @@ private fun parseEventRecord(record: JSONObject): NativeMessage? {
     }
 }
 
+private fun runningAfter(records: JSONArray?, initial: Boolean): Boolean {
+    var running = initial
+    if (records == null) return running
+    for (i in 0 until records.length()) {
+        val record = records.optJSONObject(i) ?: continue
+        val event = record.optJSONObject("event") ?: continue
+        when (event.optString("type")) {
+            "turn/start" -> running = true
+            "turn/end" -> running = false
+        }
+    }
+    return running
+}
+
 private fun parseRecords(records: JSONArray?): List<NativeMessage> {
     if (records == null) return emptyList()
     val result = ArrayList<NativeMessage>(records.length())
@@ -218,6 +241,9 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
     var refreshKey by remember { mutableIntStateOf(0) }
     var listState by remember { mutableStateOf<NativeListState>(NativeListState.Loading) }
     var selected by remember { mutableStateOf<NativeSessionItem?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(refreshKey, selected == null) {
         if (selected != null) return@LaunchedEffect
@@ -247,13 +273,44 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
                     )
                 }
                 if (selected != null) {
-                    TextButton(onClick = { selected = null }) { Text("返回列表") }
+                    TextButton(onClick = { selected = null; actionError = null }) { Text("返回列表") }
                 } else {
+                    TextButton(
+                        enabled = !creating,
+                        onClick = {
+                            creating = true
+                            actionError = null
+                            scope.launch {
+                                try {
+                                    val id = withContext(Dispatchers.IO) { activity.createSession() }
+                                    val item = NativeSessionItem(
+                                        sessionId = id, title = id, cwd = "", running = false,
+                                        blank = true, updatedAt = System.currentTimeMillis(),
+                                    )
+                                    val current = listState
+                                    if (current is NativeListState.Ready) {
+                                        listState = NativeListState.Ready(listOf(item) + current.sessions)
+                                    }
+                                    selected = item
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    actionError = "新建会话失败：${t.message ?: t.javaClass.simpleName}"
+                                } finally {
+                                    creating = false
+                                }
+                            }
+                        },
+                    ) { Text(if (creating) "新建中…" else "新建") }
                     TextButton(onClick = { refreshKey++ }) { Text("刷新") }
                 }
                 TextButton(onClick = { activity.finish() }) { Text("关闭") }
             }
             Spacer(Modifier.height(12.dp))
+            if (actionError != null) {
+                Text(actionError ?: "", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+            }
             val session = selected
             if (session != null) {
                 SessionChatScreen(activity, session)
@@ -311,6 +368,7 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
     var sending by remember(session.sessionId) { mutableStateOf(false) }
     var eventsClientId by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var pending by remember(session.sessionId) { mutableStateOf<List<NativeInteraction>>(emptyList()) }
+    var running by remember(session.sessionId) { mutableStateOf(session.running) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -332,12 +390,18 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
                                 val parsed = parseRecords(records)
                                 lastSeq = maxOf(frame.optLong("cursor"), parsed.maxOfOrNull { it.seq } ?: 0L)
                                 messages = parsed
+                                running = runningAfter(records, session.running)
                             }
                             "event" -> {
-                                val msg = parseEventRecord(frame)
-                                if (msg != null && msg.seq > lastSeq) {
-                                    lastSeq = msg.seq
-                                    messages = messages + msg
+                                val raw = frame.optJSONObject("event") ?: frame
+                                when (raw.optString("type")) {
+                                    "turn/start" -> running = true
+                                    "turn/end" -> running = false
+                                }
+                                val seq = raw.optLong("seq")
+                                if (seq > lastSeq) {
+                                    lastSeq = seq
+                                    parseEventRecord(frame)?.let { messages = messages + it }
                                 }
                             }
                         }
@@ -464,6 +528,23 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
                     Spacer(Modifier.height(4.dp))
                     Text(message.text, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
                 }
+            }
+        }
+        if (running) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("正在生成…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { activity.cancelSession(session.sessionId) }
+                            running = false
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            error = "停止失败：${t.message ?: t.javaClass.simpleName}"
+                        }
+                    }
+                }) { Text("停止生成") }
             }
         }
         if (pending.isNotEmpty()) {
