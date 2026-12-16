@@ -735,6 +735,8 @@ internal object IntegrityCheckingUniffiLib {
     internal fun ensureInitialized() = Unit
     external fun uniffi_dsh_core_checksum_func_core_version(
     ): Int
+    external fun uniffi_dsh_core_checksum_func_fetch_launch_token(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_answer_event(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_events_stream(
@@ -858,6 +860,8 @@ internal object UniffiLib {
     ): Int
     external fun uniffi_dsh_core_fn_func_core_version(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_func_fetch_launch_token(`session`: Long,`remotePort`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun ffi_dsh_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_dsh_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
@@ -978,6 +982,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_func_core_version() and 0xFFFF) != 52200) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_func_fetch_launch_token() and 0xFFFF) != 36649) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_answer_event() and 0xFFFF) != 15868) {
@@ -1201,6 +1208,29 @@ private class JavaLangRefCleanable(
     val cleanable: java.lang.ref.Cleaner.Cleanable
 ) : UniffiCleaner.Cleanable {
     override fun clean() = cleanable.clean()
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUInt: FfiConverter<UInt, Int> {
+    override fun lift(value: Int): UInt {
+        return value.toUInt()
+    }
+
+    override fun read(buf: ByteBuffer): UInt {
+        return lift(buf.getInt())
+    }
+
+    override fun lower(value: UInt): Int {
+        return value.toInt()
+    }
+
+    override fun allocationSize(value: UInt) = 4UL
+
+    override fun write(value: UInt, buf: ByteBuffer) {
+        buf.putInt(value.toInt())
+    }
 }
 
 /**
@@ -2528,6 +2558,60 @@ public object FfiConverterTypeSshSession: FfiConverter<SshSession, Long> {
 
 
 
+data class TokenFetchOutcome (
+    var `candidateCount`: kotlin.UInt
+    , 
+    var `verified`: kotlin.Boolean
+    , 
+    /**
+     * One HTTP status (or `null`) per validated candidate, in order.
+     */
+    var `statuses`: List<kotlin.String>
+    , 
+    /**
+     * The accepted token, or the first candidate when none verified.
+     */
+    var `token`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTokenFetchOutcome: FfiConverterRustBuffer<TokenFetchOutcome> {
+    override fun read(buf: ByteBuffer): TokenFetchOutcome {
+        return TokenFetchOutcome(
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TokenFetchOutcome) = (
+            FfiConverterUInt.allocationSize(value.`candidateCount`) +
+            FfiConverterBoolean.allocationSize(value.`verified`) +
+            FfiConverterSequenceString.allocationSize(value.`statuses`) +
+            FfiConverterOptionalString.allocationSize(value.`token`)
+    )
+
+    override fun write(value: TokenFetchOutcome, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`candidateCount`, buf)
+            FfiConverterBoolean.write(value.`verified`, buf)
+            FfiConverterSequenceString.write(value.`statuses`, buf)
+            FfiConverterOptionalString.write(value.`token`, buf)
+    }
+}
+
+
+
 
 
 sealed class DshException(message: String): kotlin.Exception(message) {
@@ -2953,6 +3037,34 @@ public object FfiConverterSequenceInt: FfiConverterRustBuffer<List<kotlin.Int>> 
         }
     }
 }
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
+    override fun read(buf: ByteBuffer): List<kotlin.String> {
+        val len = buf.getInt()
+        return List<kotlin.String>(len) {
+            FfiConverterString.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.String>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterString.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.String>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterString.write(it, buf)
+        }
+    }
+}
         /**
          * Version string of the Rust core; used by the Android diagnostics page
          * to verify that the native library loaded successfully.
@@ -2962,6 +3074,23 @@ public object FfiConverterSequenceInt: FfiConverterRustBuffer<List<kotlin.Int>> 
     UniffiLib.uniffi_dsh_core_fn_func_core_version(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * Collect and verify candidate launch tokens against the dsh web server on the
+         * remote host's loopback interface.
+         */
+    @Throws(SshException::class) fun `fetchLaunchToken`(`session`: SshSession, `remotePort`: kotlin.Int): TokenFetchOutcome {
+            return FfiConverterTypeTokenFetchOutcome.lift(
+    uniffiRustCallWithError(SshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_func_fetch_launch_token(
+    
+        
+        FfiConverterTypeSshSession.lower(`session`),
+        FfiConverterInt.lower(`remotePort`),_status)
 }
     )
     }

@@ -67,6 +67,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 [rust/dsh-core](rust/dsh-core) 通过 UniFFI 导出给 Kotlin，包含：
 - `SshSession`：russh 连接 / 私钥与密码认证 / known_hosts 校验与 TOFU / `exec` / `start_forward`。
+- `token`：在现有 SshSession 上收集 journald/运行日志候选并逐个 curl 验证启动 token（`fetch_launch_token`，Kotlin 只保存结果与写诊断日志）。
 - `DshClient`：`/connect` token 换取 API Cookie、unary RPC（`session/list` / `events` / `create` / `prompt` / `cancel` 等）、单个共享 `/api/remote.mux` WebSocket 上按 `streamId` 多路复用多个流（`session/follow`、`$events`、`workspace/follow`）、`$events/result` 回执。
 - `DshStream`：阻塞式 `next(timeout)` / `shutdown()`。
 

@@ -9,6 +9,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import com.dshhandheld.diag.DiagLog
 import uniffi.dsh_core.SshAuth
 import uniffi.dsh_core.SshSession
+import uniffi.dsh_core.TokenFetchOutcome
+import uniffi.dsh_core.fetchLaunchToken as rustFetchLaunchToken
 
 /**
  * SSH 本地端口转发 —— Rust 核心方案。
@@ -351,6 +353,20 @@ class SshTunnel(
      * 在远端执行一条命令并收集 stdout（复用当前 Rust SSH 会话）。
      * 超时返回已收集的输出；失败返回 null。
      */
+    /**
+     * Collect and verify launch-token candidates over the current SSH session using the
+     * Rust token module. Returns null when no SSH session is alive.
+     */
+    fun probeLaunchToken(remotePort: Int): TokenFetchOutcome? {
+        val s = session ?: return null
+        return try {
+            rustFetchLaunchToken(s, remotePort)
+        } catch (e: Exception) {
+            DiagLog.w(TAG, "probeLaunchToken failed: ${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
+    }
+
     fun execOnce(cmd: String, timeoutMs: Long = 8_000): String? {
         val s = session ?: return null
         return try {
