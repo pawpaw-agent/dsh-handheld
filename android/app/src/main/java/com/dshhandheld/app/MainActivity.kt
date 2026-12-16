@@ -1463,6 +1463,8 @@ class MainActivity : Activity() {
             pickSshKey()
         }
         val errKey = errorLine()
+        val keyPassInput = input("没有就留空", savedSsh?.keyPass ?: "", pwd = true)
+        val keyPassRow = pwdRow(keyPassInput)
         val keyBlock = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
             addView(label("私钥路径", keyPathInput), rowParams(top = dp(12),
@@ -1473,12 +1475,11 @@ class MainActivity : Activity() {
                 addView(browseKeyBtn, LinearLayout.LayoutParams(dp(64), dp(46)))
             }, rowParams(top = dp(7), width = ViewGroup.LayoutParams.MATCH_PARENT))
             addView(errKey, rowParams(top = dp(6), width = ViewGroup.LayoutParams.MATCH_PARENT))
-            // 「私钥口令」输入框已移除：dbclient **结构上**解不开带口令的密钥
-            // （keyimport.c 里 openssh_read 的 passphrase 是 UNUSED，见 SshKeyImport）。
-            // 收了口令却用不上，等于把用户往「密码错了」的方向引。改成把限制写在明处。
+            addView(label("私钥口令（可选）", keyPassInput), rowParams(top = dp(12),
+                width = ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(keyPassRow, rowParams(top = dp(7), width = ViewGroup.LayoutParams.MATCH_PARENT))
             addView(
-                hint("OpenSSH 格式的私钥会在导入时自动转换；带口令的私钥不支持 —— "
-                    + "请先在电脑上执行 ssh-keygen -p -f <私钥> -N \"\" 去掉口令。"),
+                hint("OpenSSH 格式的私钥（含带口令的）可直接导入；带口令的请填写上面的口令。"),
                 rowParams(top = dp(6), width = ViewGroup.LayoutParams.MATCH_PARENT)
             )
         }
@@ -1510,7 +1511,10 @@ class MainActivity : Activity() {
             sshUserInput.text.toString().trim(),
             SshConfig.DEFAULT_REMOTE_PORT,
             if (authKeyBtn.isChecked) {
-                SshTunnel.Auth.KeyPair(File(keyPathInput.text.toString().trim()))
+                SshTunnel.Auth.KeyPair(
+                    File(keyPathInput.text.toString().trim()),
+                    keyPassInput.text.toString().ifEmpty { null }
+                )
             } else {
                 SshTunnel.Auth.Password(sshPassInput.text.toString())
             }
@@ -1525,6 +1529,7 @@ class MainActivity : Activity() {
             if (h.usesKey) {
                 authKeyBtn.isChecked = true
                 keyPathInput.setText(h.keyPath)
+                keyPassInput.setText(h.keyPass)
             } else {
                 authPassBtn.isChecked = true
                 sshPassInput.setText(h.password)
@@ -1542,6 +1547,7 @@ class MainActivity : Activity() {
             sshUserInput.setText("")
             sshPassInput.setText("")
             keyPathInput.setText("")
+            keyPassInput.setText("")
             authPassBtn.isChecked = true
             sshNewHostMode = true
             hostPickSuppressed = false
@@ -1939,9 +1945,7 @@ class MainActivity : Activity() {
                 }
                 val keyFile = File(path)
                 if (!keyFile.exists()) { fail(keyPathInput, errKey, "私钥文件不存在：$path"); return }
-                // 不带口令：dbclient 用不了它（见 SshKeyImport），真正的转换在
-                // DshApp.resolveAuth 里做。
-                SshTunnel.Auth.KeyPair(keyFile)
+                SshTunnel.Auth.KeyPair(keyFile, keyPassInput.text.toString().ifEmpty { null })
             } else {
                 val pw = sshPassInput.text.toString()
                 if (pw.isEmpty()) { fail(sshPassInput, errPass, "请填写电脑登录密码"); return }
@@ -2106,49 +2110,25 @@ class MainActivity : Activity() {
         }
         if (requestCode != REQ_PICK_KEY || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
-        // 拷贝 + 转换都在这里做，且**整段在后台线程**：转换要 fork 一个子进程
-        // （dropbearconvert，最长 10s）。按本项目的既有教训（审计 A1/A2），
-        // 主线程上的阻塞调用必然 ANR。
+        // 原样拷贝到应用私有目录（OpenSSH 私钥由 Rust 核心直接解析，含口令的也能用）。
         status("正在导入私钥…")
         Thread {
-            val dest = File(filesDir, SshKeyImport.IMPORTED_FILE_NAME)
-            val outcome: SshKeyImport.Outcome? = try {
-                val copied = try {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(dest).use { output -> input.copyTo(output) }
-                    }
-                    dest.exists() && dest.length() > 0L
-                } catch (e: Exception) {
-                    DiagLog.w(TAG, "读取私钥失败：${e.javaClass.simpleName}: ${e.message}")
-                    false
+            val dest = File(filesDir, "ssh_private_key")
+            val ok = try {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dest).use { output -> input.copyTo(output) }
                 }
-                if (!copied) {
-                    null
-                } else {
-                    // dbclient 的 -i 只认 dropbear 格式；OpenSSH 密钥必须在这里转。
-                    // 就地转换的另一个好处：错在哪（带口令 / 不是私钥）**在导入这一步**
-                    // 就能说清楚，而不是拖到连接时变成一句「检查私钥」。
-                    SshKeyImport.ensureUsable(
-                        dest, filesDir, SshKeyImport.converterPath(applicationInfo.nativeLibraryDir)
-                    )
-                }
+                dest.exists() && dest.length() > 0L
             } catch (e: Exception) {
-                DiagLog.w(TAG, "导入私钥失败：${e.javaClass.simpleName}: ${e.message}")
-                null
+                DiagLog.w(TAG, "读取私钥失败：${e.javaClass.simpleName}: ${e.message}")
+                false
             }
             onUi {
-                when (outcome) {
-                    null -> status("读取私钥失败", err = true)
-                    is SshKeyImport.Outcome.Ready -> {
-                        // 存**转换后**的路径（已经是 dropbear 格式，dbclient 直接可用）
-                        sshKeyPathInput?.setText(outcome.file.absolutePath)
-                        status(if (outcome.converted) "私钥已导入并转换为可用格式" else "私钥已导入")
-                    }
-                    is SshKeyImport.Outcome.NeedsPassphraseRemoval ->
-                        status("这把私钥带口令，手机端解不开：请先在电脑上执行 "
-                            + "ssh-keygen -p -f <私钥> -N \"\" 去掉口令，再重新导入", err = true)
-                    is SshKeyImport.Outcome.Failed ->
-                        status("私钥不可用：${outcome.reason}", err = true)
+                if (ok) {
+                    sshKeyPathInput?.setText(dest.absolutePath)
+                    status("私钥已导入")
+                } else {
+                    status("读取私钥失败", err = true)
                 }
             }
         }.apply { name = "ssh-key-import"; isDaemon = true }.start()

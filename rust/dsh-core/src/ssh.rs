@@ -99,7 +99,7 @@ fn map_key_error(error: &russh::keys::Error, path: &str) -> SshError {
     let text = error.to_string();
     let lower = text.to_lowercase();
     if lower.contains("encrypted") || lower.contains("decrypt") || lower.contains("password") {
-        return fail("私钥带口令，手机端解不开：请先在电脑上去掉口令再导入");
+        return fail("私钥带口令或口令不正确：请在连接设置里填写正确的私钥口令");
     }
     if lower.contains("no such file") || lower.contains("not found") {
         return fail(format!("密钥文件不存在：{path}"));

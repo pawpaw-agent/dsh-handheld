@@ -15,7 +15,7 @@ object TunnelFailureHints {
                     "点「重置已信任的电脑身份」之后再连"
             // DshApp.resolveAuth 的判定（dbclient 解不开带口令的密钥）
             r.contains("带口令") ->
-                "私钥带口令，手机端解不开：请先在电脑上执行 ssh-keygen -p -N \"\" 去掉口令再导入"
+                "私钥带口令或口令不正确：请展开「连接设置」填写正确的私钥口令"
             r.contains("缺少 libdropbearconvert") ->
                 "APK 里缺少私钥转换工具（构建不完整？）"
             r.contains("不像是一把 ssh 私钥") ->

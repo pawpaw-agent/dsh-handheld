@@ -367,10 +367,7 @@ class DshApp : Application() {
         DiagLog.i(TAG, "rust core: ${com.dshhandheld.core.RustCore.version()}")
         DiagLog.i(TAG, "DshApp.onCreate: ${pkgVersion()}")
         reportLastExit()
-        SshTunnel.binPath = File(applicationInfo.nativeLibraryDir, "libdbclient.so")
-            .takeIf { it.exists() }?.absolutePath
-        // HOME 用 filesDir，与原终端模式（）一致：两边写同一份 known_hosts，
-        // TOFU 信任才不会分裂成两份。见 SshTunnel.homeDir。
+        // HOME 用 filesDir：Rust SSH 核心读写 $HOME/.ssh/known_hosts（与旧 dropbear 同一份）。
         SshTunnel.homeDir = filesDir.absolutePath
         watchNetworkForTunnel()
         // 开关打开着就把通知渠道准备好（顺手做一次渠道迁移：删掉旧的 dsh-turn）。
@@ -908,17 +905,7 @@ class DshApp : Application() {
         )
     }
 
-    /**
-     * 把配置里的认证方式变成 dbclient **真的能用**的形态。
-     *
-     * 私钥分支必须在这里过一次 [SshKeyImport]：dbclient 的 `-i` 只认 dropbear 格式，
-     * 而用户导入的（以及旧版本存下来的）`ssh-keygen` 密钥是 OpenSSH/PEM 格式 ——
-     * 直接交给它会在**连接之前**退出（实测 `Exited: String too long`），UI 只会显示
-     * 一句含糊的「检查私钥」。
-     *
-     * 调用链保证在后台线程：[ensureTunnel] 的 [dialLock] 内，转换的子进程（毫秒级）
-     * 不会碰到 UI 线程 —— 这是本项目审计 A1/A2 的教训。
-     */
+    /** 解析认证信息；旧的 dropbear 格式私钥路径迁移回原始 OpenSSH 导入文件。 */
     private fun resolveAuth(cfg: SshConfig): SshTunnel.Auth? {
         val auth = cfg.toAuth()
         if (auth == null) {
@@ -926,31 +913,18 @@ class DshApp : Application() {
             lastTunnelError = "私钥路径为空"
             return null
         }
-        if (auth !is SshTunnel.Auth.KeyPair) {
-            lastTunnelError = null
-            return auth
-        }
-        val outcome = SshKeyImport.ensureUsable(
-            src = auth.privateKeyFile,
-            workDir = filesDir,
-            converter = SshKeyImport.converterPath(applicationInfo.nativeLibraryDir),
-        )
-        return when (outcome) {
-            is SshKeyImport.Outcome.Ready -> {
-                lastTunnelError = null
-                SshTunnel.Auth.KeyPair(outcome.file)
-            }
-            is SshKeyImport.Outcome.NeedsPassphraseRemoval -> {
-                lastTunnelError = "私钥带口令，dbclient 无法解密"
-                null
-            }
-            is SshKeyImport.Outcome.Failed -> {
-                lastTunnelError = outcome.reason
-                null
+        lastTunnelError = null
+        if (auth is SshTunnel.Auth.KeyPair) {
+            // 旧版本导入时会把 OpenSSH 私钥转成 dropbear 格式（id_dropbear_converted）；
+            // Rust 核心直接读 OpenSSH 原文件，原始导入文件还在时改用它。
+            val key = auth.privateKeyFile
+            if (key.name == "id_dropbear_converted") {
+                val original = File(filesDir, "ssh_private_key")
+                if (original.exists()) return SshTunnel.Auth.KeyPair(original, auth.passphrase)
             }
         }
+        return auth
     }
-
     companion object {
         private const val TAG = "DshApp"
         /** 新拨号前最多等多久让上一次「断开」把旧 owner 收完（正常 <100ms）。 */

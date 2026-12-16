@@ -6,9 +6,10 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import com.dshhandheld.diag.DiagLog
+import uniffi.dsh_core.SshAuth
+import uniffi.dsh_core.SshSession
 
 /**
  * SSH 本地端口转发 —— dbclient 进程方案。
@@ -81,15 +82,15 @@ class SshTunnel(
     private val started = AtomicBoolean(false)
     private val connecting = AtomicBoolean(false)
 
-    /** 当前 owner：唯一被认作"我们的隧道"的 dbclient。 */
-    @Volatile private var proc: Process? = null
+    /** 当前 owner：唯一被认作"我们的隧道"的 Rust SSH 会话。 */
+    @Volatile private var session: SshSession? = null
 
     /**
      * 派生过的**全部** dbclient（含已被替换下来的）。不回收就会泄漏：每个残留进程
      * 都占着一条 SSH 会话，并且可能继续监听着本地端口，让新进程 bind 失败
      * （实测 "Address already in use"），同时让健康检查被"冒名者"骗过。
      */
-    private val spawned: MutableList<Process> = Collections.synchronizedList(mutableListOf())
+    private val spawned: MutableList<SshSession> = Collections.synchronizedList(mutableListOf())
 
     @Volatile private var localPort: Int = 0
 
@@ -192,7 +193,7 @@ class SshTunnel(
      * 被稳定地显示成「已连上电脑」，点进去就是死页面。
      */
     val isUp: Boolean
-        get() = started.get() && localPort > 0 && proc?.isAlive == true
+        get() = started.get() && localPort > 0 && session?.isAlive() == true
 
     /**
      * 隧道是否可用：owner 存活 **且真的能过流量**（[probeDataPlane]）。
@@ -205,8 +206,7 @@ class SshTunnel(
      * 调用方必须在后台线程调用。
      */
     fun isHealthy(): Boolean {
-        val p = proc ?: return false
-        if (!p.isAlive) return false
+        if (session?.isAlive() != true) return false
         val port = localPort
         return port > 0 && probeDataPlane(port)
     }
@@ -321,258 +321,94 @@ class SshTunnel(
         false
     }
 
-    private fun buildArgs(bin: String, port: Int): List<String> {
-        val args = mutableListOf(
-            bin,
-            "-p", sshPort.toString(),
-            "-y",                 // 首连接受未知主机公钥（TOFU，与终端模式一致）
-            "-q",                 // 静默 remote banner/日志
-            // ⚠️ 不用 -K <n>：dropbear keepalive 依赖服务端应答，而本部署的
-            // OpenSSH 10.0p2 不回答其 keepalive（实测 90s=30×3 后
-            // "Keepalive timeout"），隧道必死、页面永远加载不完。
-            // 默认 0 = 永不超时（与电脑端普通 ssh -L 行为一致），
-            // 链路是否还活着由 [probeDataPlane] 的周期性真实流量判定。
-            "-N",                 // 纯隧道，不执行远程命令
-            // bind 失败（端口被占）→ 直接退出，而不是继续活着假装在工作
-            "-o", "ExitOnForwardFailure=yes",
-            // 绝不读 stdin 等提示（无 tty 时会永久挂住）
-            "-o", "BatchMode=yes",
-            "-L", "127.0.0.1:$port:$remoteHost:$remotePort",
-        )
-        if (auth is Auth.KeyPair) {
-            args += listOf("-i", auth.privateKeyFile.absolutePath)
-            // 口令在 dbclient 侧**结构上无法使用**（openssh_read 的 passphrase 是 UNUSED，
-            // 见 SshKeyImport 的类注释）。UI 已不再收集它；这里保留一条日志，
-            // 好让历史配置里遗留的 keyPass 在诊断时能被看出来，而不是静默失效。
-            auth.passphrase?.takeIf { it.isNotEmpty() }?.let {
-                DiagLog.w(TAG, "配置里带着私钥口令，但 dbclient 无法使用它："
-                    + "密钥必须先转成无口令的 dropbear 格式（见 SshKeyImport）")
-            }
+    private fun knownHostsPath(): String =
+        File(homeDir ?: "/data/data/com.dshhandheld.app", ".ssh/known_hosts").absolutePath
+
+    private fun toRustAuth(): SshAuth = when (val a = auth) {
+        is Auth.Password -> SshAuth.Password(a.password)
+        is Auth.KeyPair -> SshAuth.PrivateKey(a.privateKeyFile.absolutePath, a.passphrase)
+    }
+
+    private fun shutdownSession(s: SshSession) {
+        spawned.remove(s)
+        if (session === s) {
+            session = null
+            localPort = 0
         }
-        args += "$sshUser@$sshHost"
-        return args
+        runCatching { s.shutdown() }
+        runCatching { s.close() }
+    }
+
+    /** 回收当前 owner（刻意不碰 [localBaseUrl]：重建后端口相同时 origin 不变）。 */
+    private fun killCurrent() {
+        session?.let { shutdownSession(it) }
+        session = null
+        localPort = 0
+    }
+
+    /** 回收全部派生过的会话。 */
+    private fun killAll() {
+        val all = synchronized(spawned) { spawned.toList() }
+        for (s in all) shutdownSession(s)
+        session = null
+        localPort = 0
     }
 
     /** @return 是否拿到了可用的隧道（供看门狗统计连续失败次数）。 */
     private fun connectOnce(): Boolean {
         onStateChange?.invoke("connecting")
-        val bin = binPath
-        if (bin == null) {
-            DiagLog.e(TAG, "dbclient path not set — DshApp.onCreate should inject it")
-            fail("内部错误（dbclient 路径未设置）")
-            return false
-        }
-        // 先回收旧 owner：固定端口要立刻能重绑，而且不能让残留进程冒名监听
         killCurrent()
         for (attempt in 1..MAX_ATTEMPTS) {
             if (!started.get()) return false
-            val port = pickFreePort()
-            if (port < 0) {
-                onStateChange?.invoke(
-                    "failed: 本地端口 ${preferredPorts.joinToString(" / ")} 都被占用，请关掉占用它的应用后重试")
-                return false
-            }
-            val args = buildArgs(bin, port)
-            DiagLog.i(TAG, "dbclient tune #$attempt: ${args.joinToString(" ").take(160)}")
-            val sink = LogSink()
-            val p = try {
-                val pb = ProcessBuilder(args).redirectErrorStream(true)
-                pb.environment().clear()
-                baseEnv().forEach { (k, v) -> pb.environment().put(k, v) }
-                pb.start()
-            } catch (e: Exception) {
-                DiagLog.w(TAG, "dbclient launch failed: ${e.message}")
-                if (attempt == MAX_ATTEMPTS) fail(e.message ?: "dbclient 启动失败")
-                continue
-            }
-            spawned.add(p)
-            pumpLogs(p, sink)
-            // 端口就绪 = TCP 连上 + 认证通过（dropbear 在会话建立后才 bind -L）。
-            // 这一步同时充当连接超时：卡死的 connect 实测要 3 分钟以上，
-            // 而正常连上只要 0.5–3s（链路吃紧时见过 9–14s）。
-            val ready = waitForLocal(port, p, LOCAL_READY_TIMEOUT_MS)
-            if (!ready || !p.isAlive) {
-                val state = if (p.isAlive) "alive" else "exited rc=${runCatching { p.exitValue() }.getOrNull()}"
-                val err = sink.text()
-                DiagLog.w(TAG, "dbclient tune #$attempt 未就绪（$state）: ${err.take(200)}")
-                reap(p)
-                if (attempt == MAX_ATTEMPTS) {
-                    // err 是 dbclient 的**真实输出**（认证失败 / host key mismatch / 私钥读不了…），
-                    // 原样交给调用方：它是唯一能区分这些故障的东西。
-                    fail(err.ifEmpty { "连接超时（$state）" })
-                }
-                continue
-            }
-            // 等待期间隧道可能已被 close()（用户在连接屏重连 / 换了配置）——
-            // 那就别再认领这个进程，否则它会在新隧道旁边抢端口
-            if (!started.get()) {
-                DiagLog.i(TAG, "隧道已关闭，放弃本次连接结果")
-                reap(p)
-                return false
-            }
-            // 端口能连还不够：确认隧道真的能把流量送出去再收回来
-            if (!probeDataPlane(port)) {
-                DiagLog.w(TAG, "dbclient tune #$attempt 端口就绪但探针无响应，丢弃重试")
-                reap(p)
-                if (attempt == MAX_ATTEMPTS) {
-                    fail(
+            var candidate: SshSession? = null
+            try {
+                val s = SshSession.connect(
+                    sshHost, sshPort, sshUser, toRustAuth(), knownHostsPath(), true
+                )
+                candidate = s
+                spawned.add(s)
+                val port = s.startForward(remoteHost, remotePort, preferredPorts)
+                DiagLog.i(TAG, "rust ssh tune #$attempt: local port $port")
+                if (!probeDataPlane(port)) {
+                    throw IllegalStateException(
                         "本地端口已就绪，但对 dsh 的请求无响应"
                             + "（隧道可能已断，或电脑上的 dsh 没在运行）")
                 }
-                continue
-            }
-            // 探针最长 4.5s，期间用户可能已经「断开连接」（= close()）——发布前**再复查一次**
-            // （审计 M10：原先那次复查在探针之前，覆盖不到这个窗口；命中后会把一条已经作废的
-            // 隧道认领回来，「断开」被后台结果逆转）。
-            if (!started.get()) {
-                DiagLog.i(TAG, "探针期间隧道已被关闭，放弃本次连接结果")
-                reap(p)
-                return false
-            }
-            proc = p
-            localPort = port
-            val base = "http://127.0.0.1:$port"
-            val changed = localBaseUrl != base
-            val first = localBaseUrl == null
-            localBaseUrl = base
-            onStateChange?.invoke("connected")
-            if (changed && !first) onLocalBaseChanged?.invoke(base)
-            return true
-        }
-        return false
-    }
-
-    /** 轮询本地端口可连 + 进程存活，等待隧道就绪。返回进程是否仍存活。 */
-    private fun waitForLocal(port: Int, p: Process, timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (!p.isAlive) return false
-            if (try {
-                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 200) }
-                true
-            } catch (_: Exception) { false }) return true
-            try { Thread.sleep(100) } catch (_: InterruptedException) { return false }
-        }
-        return false
-    }
-
-    /**
-     * 消费 dbclient 输出（-q 后信息很少，认证/转发错误行仍会打印），避免管道阻塞，
-     * 同时把最近几行留在 [sink] 里供失败诊断。
-     *
-     * 为什么不让调用方直接读 `p.inputStream`：那是阻塞读到 EOF 的，进程还活着
-     * （连接卡住）时会把调用线程永久挂住。
-     */
-    private fun pumpLogs(p: Process, sink: LogSink) {
-        Thread {
-            try {
-                p.inputStream.bufferedReader().forEachLine {
-                    sink.append(it)
-                    DiagLog.i(TAG, "dbclient: $it")
+                if (!started.get()) {
+                    DiagLog.i(TAG, "隧道已关闭，放弃本次连接结果")
+                    shutdownSession(s)
+                    return false
                 }
-            } catch (_: Exception) {}
-        }.apply { isDaemon = true; name = "dbclient-log"; start() }
-    }
-
-    /** 最近一次 dbclient 尝试的输出（有上限，读它不会阻塞）。 */
-    private class LogSink {
-        private val sb = StringBuilder()
-        @Synchronized fun append(line: String) {
-            if (sb.length < SINK_LIMIT) sb.append(line).append('\n')
-        }
-        @Synchronized fun text(): String = sb.toString().trim()
-        private companion object { const val SINK_LIMIT = 4_000 }
-    }
-
-    /** 杀掉一个 dbclient 并等它真正退出（destroy 是异步的，端口要等进程没了才释放）。 */
-    private fun reap(p: Process) {
-        spawned.remove(p)
-        if (proc === p) {
-            proc = null
-            localPort = 0
-        }
-        try {
-            p.destroy()
-            if (!p.waitFor(REAP_WAIT_MS, TimeUnit.MILLISECONDS)) {
-                DiagLog.w(TAG, "dbclient 未在 ${REAP_WAIT_MS}ms 内退出，强制杀")
-                p.destroyForcibly()
-                p.waitFor(REAP_WAIT_MS, TimeUnit.MILLISECONDS)
+                session = s
+                localPort = port
+                val base = "http://127.0.0.1:$port"
+                val changed = localBaseUrl != base
+                val first = localBaseUrl == null
+                localBaseUrl = base
+                onStateChange?.invoke("connected")
+                if (changed && !first) onLocalBaseChanged?.invoke(base)
+                return true
+            } catch (e: Throwable) {
+                DiagLog.w(TAG, "rust ssh tune #$attempt 失败：${e.javaClass.simpleName}: ${e.message}")
+                candidate?.let { shutdownSession(it) }
+                if (attempt == MAX_ATTEMPTS) {
+                    fail(e.message ?: "SSH 连接失败")
+                }
             }
-        } catch (_: Exception) {}
-    }
-
-    /** 回收当前 owner（刻意不碰 [localBaseUrl]：重建后端口相同时 origin 不变）。 */
-    private fun killCurrent() {
-        proc?.let { reap(it) }
-        proc = null
-        localPort = 0
-    }
-
-    /** 回收**全部**派生过的 dbclient —— 只收最后一个会留下占着端口和 SSH 会话的幽灵。 */
-    private fun killAll() {
-        val all = synchronized(spawned) { spawned.toList() }
-        for (p in all) reap(p)
-        proc = null
-        localPort = 0
-    }
-
-    /** 与终端模式一致的认证 env（HOME 写 known_hosts；密码经 DROPBEAR_PASSWORD）。 */
-    private fun baseEnv(): Map<String, String> {
-        val m = mutableMapOf(
-            // 必须与原终端模式同一个 HOME（TuiActivity 用 filesDir），否则 TOFU 信任
-            // 会分成两份 known_hosts：隧道接受过的公钥，终端模式下还要再接受一次。
-            "HOME" to (homeDir ?: "/data/data/com.dshhandheld.app"),
-            "TERM" to "xterm-256color"
-        )
-        if (auth is Auth.Password) m["DROPBEAR_PASSWORD"] = auth.password
-        return m
+        }
+        return false
     }
 
     /**
-     * 在远端执行一条命令并收集 stdout（一次性 dbclient 进程，跑完即断）。
-     * 命令模式：无 pty（不分配 tty），远端命令结束后 dbclient 自动退出。
-     * 超时后杀进程返回已收集内容；失败返回 null。
+     * 在远端执行一条命令并收集 stdout（复用当前 Rust SSH 会话）。
+     * 超时返回已收集的输出；失败返回 null。
      */
     fun execOnce(cmd: String, timeoutMs: Long = 8_000): String? {
-        val bin = binPath ?: return null
-        val args = mutableListOf(
-            bin,
-            "-p", sshPort.toString(),
-            // -K 必须 ≥1：dbclient 拒绝 -K 0（"Bad keepalive '0'"），
-            // 实测认证后命令都不执行——token 自动获取因此全失败（401）。
-            "-y", "-q", "-K", "3",
-        )
-        if (auth is Auth.KeyPair) args += listOf("-i", auth.privateKeyFile.absolutePath)
-        args += listOf("$sshUser@$sshHost", cmd)
-        // `p` 声明在 try **外面**（审计 L1）：异常路径（线程被中断等）原先直接 return null，
-        // 把这个子进程留到远端命令结束或 keepalive 超时（~90s）；而它又从不进 `spawned`，
-        // `killAll()` 也够不着它。
-        var p: Process? = null
+        val s = session ?: return null
         return try {
-            val pb = ProcessBuilder(args).redirectErrorStream(true)
-            pb.environment().clear()
-            baseEnv().forEach { (k, v) -> pb.environment().put(k, v) }
-            val proc = pb.start()
-            p = proc
-            val out = StringBuffer()
-            val reader = Thread {
-                try { proc.inputStream.bufferedReader().forEachLine { out.append(it).append('\n') } }
-                catch (_: Exception) {}
-            }.apply { isDaemon = true; start() }
-            val deadline = System.currentTimeMillis() + timeoutMs
-            while (proc.isAlive && System.currentTimeMillis() < deadline) Thread.sleep(100)
-            if (proc.isAlive) {
-                // 超时也要**确实**收掉：留着的话它占着一条 SSH 会话不下来
-                proc.destroy()
-                if (!proc.waitFor(1_000, TimeUnit.MILLISECONDS)) proc.destroyForcibly()
-            }
-            reader.join(500)
-            out.toString().trim().takeIf { it.isNotEmpty() }
+            s.exec(cmd, timeoutMs.toInt().coerceAtLeast(1)).takeIf { it.isNotEmpty() }
         } catch (e: Exception) {
-            DiagLog.w(TAG, "execOnce failed: ${e.message}")
-            runCatching {
-                p?.let { if (it.isAlive) { it.destroy(); if (!it.waitFor(1_000, TimeUnit.MILLISECONDS)) it.destroyForcibly() } }
-            }
+            DiagLog.w(TAG, "execOnce failed: ${e.javaClass.simpleName}: ${e.message}")
             null
         }
     }
@@ -601,9 +437,7 @@ class SshTunnel(
          * 15s → 30s（2026-10-31）：真机日志显示同一条链路上认证要 9–14s，
          * 链路抖动时 15s 会直接把**已经连上**的拨号判死（`tune #N 未就绪（alive）`）。
          */
-        private const val LOCAL_READY_TIMEOUT_MS = 30_000L
         private const val MAX_ATTEMPTS = 3
-        private const val REAP_WAIT_MS = 1_500L
 
         /** `close()` 等看门狗收尾的上限（审计 M10）。 */
         private const val WATCHDOG_JOIN_MS = 1_000L
@@ -637,15 +471,9 @@ class SshTunnel(
          *  默认端口一致，被占时退到 13080。端口必须稳定，理由见 [pickFreePort]。 */
         val PORT_CANDIDATES = listOf(3080, 13080)
 
-        /** dbclient 可执行文件路径：由 DshApp.onCreate 注入（nativeLibraryDir/libdbclient.so）。 */
-        @Volatile
-        var binPath: String? = null
-
         /**
-         * dbclient 的 `HOME`：同样由 DshApp.onCreate 注入（`filesDir`）。
-         *
-         * 必须与原终端模式（`filesDir`）指向同一处，否则 `known_hosts`
-         * 会分两份，同一主机的 TOFU 信任要在两个模式里各接受一次。
+         * Rust SSH 核心使用的 HOME（由 DshApp.onCreate 注入 `filesDir`），
+         * 拼接出的 `$HOME/.ssh/known_hosts` 与以前 dropbear 的信任记录保持同一处。
          */
         @Volatile
         var homeDir: String? = null
