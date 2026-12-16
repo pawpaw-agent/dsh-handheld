@@ -152,6 +152,39 @@ fn session_attachment_args(session_id: &str, attachment_json: &str) -> Result<Va
     }
     Ok(json!({ "request": { "sessionId": session_id, "attachment": attachment } }))
 }
+fn session_state_args(session_id: &str) -> Value {
+    json!({ "request": { "sessionId": session_id } })
+}
+
+fn session_rename_args(session_id: &str, title: &str) -> Result<Value, DshError> {
+    if title.trim().is_empty() {
+        return Err(fail("session title must not be blank"));
+    }
+    Ok(json!({ "request": { "sessionId": session_id, "title": title } }))
+}
+
+fn session_fork_args(
+    session_id: &str,
+    at_seq: Option<i64>,
+    allow_migration: Option<bool>,
+    origin: Option<&str>,
+) -> Result<Value, DshError> {
+    let mut request = json!({ "sessionId": session_id });
+    let object = request.as_object_mut().unwrap();
+    if let Some(value) = at_seq {
+        object.insert("atSeq".into(), json!(value));
+    }
+    if let Some(value) = allow_migration {
+        object.insert("allowMigration".into(), json!(value));
+    }
+    if let Some(value) = origin {
+        if value != "side" {
+            return Err(fail(format!("invalid fork origin: {value}")));
+        }
+        object.insert("origin".into(), json!(value));
+    }
+    Ok(json!({ "request": request }))
+}
 fn session_search_args(query: &str) -> Result<Value, DshError> {
     if query.trim().is_empty() {
         return Err(fail("search query must not be blank"));
@@ -634,6 +667,29 @@ impl DshClient {
         )
     }
 
+
+    /// Passive Session state read (`cursor`, `active`, `running`, `queue`, `pendingInput`).
+    pub fn session_state(&self, session_id: String) -> Result<String, DshError> {
+        self.rpc("session/state".into(), session_state_args(&session_id).to_string())
+    }
+
+    /// Rename a Session; returns the accepted title and durable seq.
+    pub fn session_rename(&self, session_id: String, title: String) -> Result<String, DshError> {
+        let args = session_rename_args(&session_id, &title)?;
+        self.rpc("session/rename".into(), args.to_string())
+    }
+
+    /// Fork a Session at an optional exact cut; returns the child session id.
+    pub fn session_fork(
+        &self,
+        session_id: String,
+        at_seq: Option<i64>,
+        allow_migration: Option<bool>,
+        origin: Option<String>,
+    ) -> Result<String, DshError> {
+        let args = session_fork_args(&session_id, at_seq, allow_migration, origin.as_deref())?;
+        self.rpc("session/fork".into(), args.to_string())
+    }
     /// Create (or reuse a blank) Session anchored by cwd or workspace.
     pub fn session_create(
         &self,
@@ -1082,6 +1138,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn session_state_rename_fork_args_match_wire_shape() {
+        let state = session_state_args("s1");
+        assert_eq!(state["request"]["sessionId"], "s1");
+        let rename = session_rename_args("s1", "New title").unwrap();
+        assert_eq!(rename["request"]["sessionId"], "s1");
+        assert_eq!(rename["request"]["title"], "New title");
+        assert!(session_rename_args("s1", "   ").is_err());
+        let fork = session_fork_args("s1", Some(12), Some(false), Some("side")).unwrap();
+        assert_eq!(fork["request"]["sessionId"], "s1");
+        assert_eq!(fork["request"]["atSeq"], 12);
+        assert_eq!(fork["request"]["allowMigration"], false);
+        assert_eq!(fork["request"]["origin"], "side");
+        let plain = session_fork_args("s1", None, None, None).unwrap();
+        assert!(plain["request"].get("atSeq").is_none());
+        assert!(session_fork_args("s1", None, None, Some("bad")).is_err());
+    }
     #[test]
     fn session_search_args_match_wire_shape() {
         let args = session_search_args("needle").unwrap();

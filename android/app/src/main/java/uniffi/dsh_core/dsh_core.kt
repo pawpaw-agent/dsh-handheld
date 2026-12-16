@@ -757,13 +757,19 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_follow(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_session_fork(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_list(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_prompt(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_prompt_content(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_session_rename(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_search(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_session_state(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_next(
     ): Int
@@ -830,13 +836,19 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_follow(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`activate`: Byte,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_session_fork(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`atSeq`: RustBuffer.ByValue,`allowMigration`: RustBuffer.ByValue,`origin`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_list(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_prompt(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_prompt_content(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`contentJson`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_session_rename(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_search(`ptr`: Long,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_session_state(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_clone_dshstream(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -1021,6 +1033,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_follow() and 0xFFFF) != 4931) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_fork() and 0xFFFF) != 25309) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_list() and 0xFFFF) != 30886) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1030,7 +1045,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_prompt_content() and 0xFFFF) != 46924) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_rename() and 0xFFFF) != 52799) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_search() and 0xFFFF) != 35936) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_state() and 0xFFFF) != 29324) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshstream_next() and 0xFFFF) != 61748) {
@@ -1515,6 +1536,11 @@ public interface DshClientInterface {
     fun `sessionFollow`(`sessionId`: kotlin.String, `activate`: kotlin.Boolean): DshStream
     
     /**
+     * Fork a Session at an optional exact cut; returns the child session id.
+     */
+    fun `sessionFork`(`sessionId`: kotlin.String, `atSeq`: kotlin.Long?, `allowMigration`: kotlin.Boolean?, `origin`: kotlin.String?): kotlin.String
+    
+    /**
      * `session/list` with the current `_request` wire parameter.
      */
     fun `sessionList`(): kotlin.String
@@ -1530,9 +1556,19 @@ public interface DshClientInterface {
     fun `sessionPromptContent`(`sessionId`: kotlin.String, `contentJson`: kotlin.String, `mode`: kotlin.String): kotlin.String
     
     /**
+     * Rename a Session; returns the accepted title and durable seq.
+     */
+    fun `sessionRename`(`sessionId`: kotlin.String, `title`: kotlin.String): kotlin.String
+    
+    /**
      * Search visible session message content; returns `{items, hasMore}` JSON.
      */
     fun `sessionSearch`(`query`: kotlin.String): kotlin.String
+    
+    /**
+     * Passive Session state read (`cursor`, `active`, `running`, `queue`, `pendingInput`).
+     */
+    fun `sessionState`(`sessionId`: kotlin.String): kotlin.String
     
     companion object
 }
@@ -1838,6 +1874,27 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
     
     /**
+     * Fork a Session at an optional exact cut; returns the child session id.
+     */
+    @Throws(DshException::class)override fun `sessionFork`(`sessionId`: kotlin.String, `atSeq`: kotlin.Long?, `allowMigration`: kotlin.Boolean?, `origin`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_fork(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterOptionalLong.lower(`atSeq`),
+        FfiConverterOptionalBoolean.lower(`allowMigration`),
+        FfiConverterOptionalString.lower(`origin`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * `session/list` with the current `_request` wire parameter.
      */
     @Throws(DshException::class)override fun `sessionList`(): kotlin.String {
@@ -1895,6 +1952,25 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
     
     /**
+     * Rename a Session; returns the accepted title and durable seq.
+     */
+    @Throws(DshException::class)override fun `sessionRename`(`sessionId`: kotlin.String, `title`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_rename(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`title`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Search visible session message content; returns `{items, hasMore}` JSON.
      */
     @Throws(DshException::class)override fun `sessionSearch`(`query`: kotlin.String): kotlin.String {
@@ -1905,6 +1981,24 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
         it,
         
         FfiConverterString.lower(`query`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Passive Session state read (`cursor`, `active`, `running`, `queue`, `pendingInput`).
+     */
+    @Throws(DshException::class)override fun `sessionState`(`sessionId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_state(
+        it,
+        
+        FfiConverterString.lower(`sessionId`),_status)
 }
     }
     )
@@ -2974,6 +3068,38 @@ public object FfiConverterOptionalLong: FfiConverterRustBuffer<kotlin.Long?> {
         } else {
             buf.put(1)
             FfiConverterLong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalBoolean: FfiConverterRustBuffer<kotlin.Boolean?> {
+    override fun read(buf: ByteBuffer): kotlin.Boolean? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterBoolean.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Boolean?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterBoolean.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Boolean?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterBoolean.write(value, buf)
         }
     }
 }
