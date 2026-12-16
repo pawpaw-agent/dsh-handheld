@@ -112,6 +112,11 @@ class NativeClientActivity : ComponentActivity() {
 
     fun sendPrompt(sessionId: String, text: String): String =
         ensureClient().sessionPrompt(sessionId, text, "queue")
+
+    fun openEvents(): DshStream = ensureClient().eventsStream()
+
+    fun answerEvent(clientId: String, eventId: String, outcome: String, valueJson: String?): String =
+        ensureClient().answerEvent(clientId, eventId, outcome, valueJson)
 }
 
 data class NativeSessionItem(
@@ -124,6 +129,8 @@ data class NativeSessionItem(
 )
 
 data class NativeMessage(val seq: Long, val role: String, val text: String)
+
+data class NativeInteraction(val eventId: String, val kind: String, val request: JSONObject)
 
 private sealed interface NativeListState {
     data object Loading : NativeListState
@@ -302,6 +309,8 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
     var status by remember(session.sessionId) { mutableStateOf("正在连接会话流…") }
     var input by remember(session.sessionId) { mutableStateOf("") }
     var sending by remember(session.sessionId) { mutableStateOf(false) }
+    var eventsClientId by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    var pending by remember(session.sessionId) { mutableStateOf<List<NativeInteraction>>(emptyList()) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -352,6 +361,75 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
         }
     }
 
+    LaunchedEffect(session.sessionId + ":events") {
+        var stream: DshStream? = null
+        try {
+            stream = withContext(Dispatchers.IO) { activity.openEvents() }
+            while (isActive) {
+                val event = withContext(Dispatchers.IO) { stream.next(500) } ?: continue
+                when (event) {
+                    is DshStreamEvent.Item -> {
+                        val frame = JSONObject(event.valueJson)
+                        when (frame.optString("type")) {
+                            "ready" -> eventsClientId = frame.optString("clientId").takeIf { it.isNotEmpty() }
+                            "waterfall" -> {
+                                val cid = eventsClientId
+                                val eventId = frame.optString("eventId")
+                                val eventName = frame.optString("event")
+                                val agentId = frame.optString("agentId")
+                                if (cid == null) continue
+                                if (agentId == session.sessionId &&
+                                    (eventName == "approval/request" || eventName == "user-questions/request")
+                                ) {
+                                    val request = frame.optJSONObject("request") ?: JSONObject()
+                                    pending = pending.filterNot { it.eventId == eventId } +
+                                        NativeInteraction(eventId, eventName, request)
+                                } else {
+                                    runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            activity.answerEvent(cid, eventId, "next", null)
+                                        }
+                                    }
+                                }
+                            }
+                            "cancel" -> {
+                                val eventId = frame.optString("eventId")
+                                pending = pending.filterNot { it.eventId == eventId }
+                            }
+                        }
+                    }
+                    is DshStreamEvent.Error -> break
+                    DshStreamEvent.End -> break
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // The chat follow stream reports its own failures; event stream loss only disables interactions.
+        } finally {
+            runCatching { stream?.shutdown() }
+        }
+    }
+
+    val submitAnswer: (NativeInteraction, String) -> Unit = { interaction, valueJson ->
+        val cid = eventsClientId
+        if (cid == null) {
+            error = "事件通道尚未就绪，请稍后重试"
+        } else {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        activity.answerEvent(cid, interaction.eventId, "result", valueJson)
+                    }
+                    pending = pending.filterNot { it.eventId == interaction.eventId }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    error = "回答失败：${t.message ?: t.javaClass.simpleName}"
+                }
+            }
+        }
+    }
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
@@ -388,6 +466,20 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
                 }
             }
         }
+        if (pending.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            pending.forEach { interaction ->
+                when (interaction.kind) {
+                    "approval/request" -> ApprovalCard(interaction) { valueJson ->
+                        submitAnswer(interaction, valueJson)
+                    }
+                    "user-questions/request" -> QuestionCard(interaction) { valueJson ->
+                        submitAnswer(interaction, valueJson)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -419,5 +511,107 @@ private fun SessionChatScreen(activity: NativeClientActivity, session: NativeSes
                 },
             ) { Text("发送") }
         }
+    }
+}
+@Composable
+private fun ApprovalCard(interaction: NativeInteraction, onAnswer: (String) -> Unit) {
+    val request = interaction.request
+    val tool = request.optString("toolName").ifBlank { "工具" }
+    val reason = request.optString("reason").ifBlank {
+        val display = request.optJSONObject("displayReason")
+        display?.optString("zh")?.takeIf { it.isNotBlank() }
+            ?: display?.optString("en").orEmpty()
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+    ) {
+        Text("需要你的批准", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        Text("工具：$tool", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+        if (reason.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(reason, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { onAnswer(JSONObject.quote("allowed-once")) }) { Text("允许一次") }
+            TextButton(onClick = { onAnswer(JSONObject.quote("rejected")) }) { Text("拒绝") }
+        }
+    }
+}
+
+@Composable
+private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> Unit) {
+    val questions = interaction.request.optJSONArray("questions") ?: JSONArray()
+    var selected by remember(interaction.eventId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var custom by remember(interaction.eventId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var answered = questions.length() > 0
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+    ) {
+        Text("需要你的回答", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        for (i in 0 until questions.length()) {
+            val question = questions.optJSONObject(i) ?: continue
+            val qid = question.optString("id")
+            if (qid.isEmpty()) continue
+            val header = question.optString("header")
+            val title = question.optString("question")
+            val detail = question.optString("detail")
+            Spacer(Modifier.height(6.dp))
+            if (header.isNotBlank()) {
+                Text(header, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(title, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+            if (detail.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val options = question.optJSONArray("options")
+            if (options != null && options.length() > 0) {
+                for (j in 0 until options.length()) {
+                    val option = options.optJSONObject(j) ?: continue
+                    val label = option.optString("label")
+                    if (label.isEmpty()) continue
+                    val isSelected = selected[qid] == label
+                    TextButton(onClick = { selected = selected + (qid to label) }) {
+                        Text((if (isSelected) "✓ " else "") + label)
+                    }
+                }
+                if (selected[qid] == null) answered = false
+            } else {
+                OutlinedTextField(
+                    value = custom[qid] ?: "",
+                    onValueChange = { custom = custom + (qid to it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("输入回答…") },
+                )
+                if (custom[qid].isNullOrBlank()) answered = false
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            enabled = questions.length() > 0 && answered,
+            onClick = {
+                val answers = JSONArray()
+                for (i in 0 until questions.length()) {
+                    val question = questions.optJSONObject(i) ?: continue
+                    val qid = question.optString("id")
+                    if (qid.isEmpty()) continue
+                    val entry = JSONObject().put("id", qid)
+                    val selectedArray = JSONArray()
+                    selected[qid]?.let { selectedArray.put(it) }
+                    entry.put("selected", selectedArray)
+                    custom[qid]?.takeIf { it.isNotBlank() }?.let { entry.put("custom", it) }
+                    answers.put(entry)
+                }
+                onSubmit(JSONObject().put("answers", answers).toString())
+            },
+        ) { Text("提交回答") }
     }
 }
