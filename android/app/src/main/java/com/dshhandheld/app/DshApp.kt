@@ -188,6 +188,9 @@ class DshApp : Application() {
          * **带默认实现**：既有订阅者不必改动（目前只有 MainActivity 一处订阅）。
          */
         fun onRetryStateChanged(attempt: Int, nextAtMs: Long, lastError: String?) {}
+
+        /** 初始失败进入自动重试后拨通：界面据此补完 token/落盘/开屏，避免卡在「连接中…」。 */
+        fun onAutoRetryConnected(cfg: SshConfig, base: String) {}
     }
 
     private val tunnelObservers = CopyOnWriteArrayList<TunnelObserver>()
@@ -253,17 +256,23 @@ class DshApp : Application() {
     /**
      * 按当前隧道同步事件订阅。
      *
-     * 三个入口都要调它：隧道起来/关掉、用户改开关、进程重建。独立成一处是为了不出现
-     * 「隧道换了端口而订阅还指着旧端口」这种静默失效（3080 ⇄ 13080）。
+     * 多个入口都要调它：隧道起来/关掉、Base 更新/恢复、用户改开关、进程重建。独立成一处
+     * 是为了不出现「隧道换了端口而订阅还指着旧端口」这种静默失效（3080 ⇄ 13080）。
+     * 同步阻塞：Base 事件线程与连接成功线程可能同时到达，不加锁会并发起两个事件流。
      *
      * **不再按通知开关决定订不订**：开关只该管「要不要打扰用户」，而 [pageBusy] 关系到
      * 后台会不会被 pauseTimers 冻住 —— 那个判断与开关无关（注入层在时是页面自报，
      * 现在只剩这一条路）。
      */
-    fun syncEventsClient() {
-        val base = liveTunnel()?.localBaseUrl
+    @Synchronized
+    fun syncEventsClient(baseOverride: String? = null) {
+        val base = baseOverride ?: liveTunnel()?.localBaseUrl
         if (base == null) { stopEventsClient(); return }
-        if (eventsClient != null && eventsBase == base) return
+        if (eventsClient != null && eventsBase == base) {
+            // 同一基址的隧道恢复/重连：事件流可能还在长退避里等，立即叫醒重连。
+            eventsClient?.nudgeNow()
+            return
+        }
         stopEventsClient()
         eventsBase = base
         // 具名参数（不能用尾随 lambda）：新增的 onSessionNamed 是最后一个参数，
@@ -551,6 +560,14 @@ class DshApp : Application() {
                 DiagLog.i(TAG, "tunnel base changed: $b")
                 tunnelObservers.forEach { it.onTunnelBaseChanged(b) }
             }
+            t.onBaseUpdated = { b ->
+                // 每次 Base 事件（包括同端口重连）都同步事件流；首次连接时 sshTunnel 尚未
+                // 发布（由下方成功分支负责），只在已发布后处理，避免把作废的拨号挂上去。
+                if (synchronized(tunnelLock) { sshTunnel === t }) {
+                    DiagLog.i(TAG, "tunnel base updated: $b")
+                    syncEventsClient(b)
+                }
+            }
             t.start()
             if (t.localBaseUrl == null) {
                 // 失败原因带到 UI 去（否则只剩一句「检查地址/账号/密码」）
@@ -833,6 +850,11 @@ class DshApp : Application() {
                     // 注意**先判成功再判代数**：成功本身就会让代数自增，反过来判会把成功误报成
                     // 「结果迟到」，日志会误导排查。
                     DiagLog.i(TAG, "自动重试：第 $attempt 次成功 ${t.localBaseUrl}")
+                    val base = t.localBaseUrl.orEmpty()
+                    tunnelObservers.forEach { o ->
+                        runCatching { o.onAutoRetryConnected(cfg, base) }
+                            .onFailure { DiagLog.w(TAG, "观察者 onAutoRetryConnected 抛异常：${it.message}") }
+                    }
                     clearRetry("自动重拨成功")
                     return@post
                 }

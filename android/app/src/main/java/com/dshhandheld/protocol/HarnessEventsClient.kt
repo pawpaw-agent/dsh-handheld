@@ -28,6 +28,7 @@ class HarnessEventsClient(
     private val onSessionNamed: (String, String) -> Unit = { _, _ -> },
 ) {
     @Volatile private var stopped = false
+    @Volatile private var nudgeRequested = false
     private var thread: Thread? = null
 
     fun start() {
@@ -45,6 +46,13 @@ class HarnessEventsClient(
         thread = null
     }
 
+    /** 隧道恢复/令牌刷新后调用：打断退避等待并立即重连（不终止循环）。 */
+    fun nudgeNow() {
+        if (stopped) return
+        nudgeRequested = true
+        thread?.interrupt()
+    }
+
     private fun runLoop() {
         var backoffMs = 3_000L
         while (!stopped) {
@@ -52,16 +60,27 @@ class HarnessEventsClient(
                 pump()
                 backoffMs = 3_000L
             } catch (e: InterruptedException) {
-                return
+                if (stopped) return
+                nudgeRequested = false
+                backoffMs = 3_000L
+                continue
             } catch (e: Exception) {
                 if (stopped) return
                 DiagLog.w(TAG, "事件流断开：${e.javaClass.simpleName}: ${e.message}（${backoffMs}ms 后重连）")
             }
             if (stopped) return
+            if (nudgeRequested) {
+                nudgeRequested = false
+                backoffMs = 3_000L
+                continue
+            }
             try {
                 Thread.sleep(backoffMs)
             } catch (_: InterruptedException) {
-                return
+                if (stopped) return
+                nudgeRequested = false
+                backoffMs = 3_000L
+                continue
             }
             backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
         }

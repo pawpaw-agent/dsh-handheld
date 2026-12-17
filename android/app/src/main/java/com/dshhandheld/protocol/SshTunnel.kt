@@ -64,6 +64,9 @@ class SshTunnel(
     /** 本地端口/基址变化（断线重连后会更换端口）；调用方需据此重新加载。 */
     @Volatile var onLocalBaseChanged: ((String) -> Unit)? = null
 
+    /** 每次收到 Base 事件都调用（含同端口重连，changed=false）；用于同步事件流生命周期。 */
+    @Volatile var onBaseUpdated: ((String) -> Unit)? = null
+
     @Volatile private var closed = false
     @Volatile private var started = false
     private var eventThread: Thread? = null
@@ -116,6 +119,8 @@ class SshTunnel(
                 }
                 is TunnelEvent.Base -> {
                     localBaseUrl = event.base
+                    runCatching { onBaseUpdated?.invoke(event.base) }
+                        .onFailure { DiagLog.w(TAG, "onBaseUpdated failed: ${it.message}") }
                     if (event.changed) {
                         runCatching { onLocalBaseChanged?.invoke(event.base) }
                             .onFailure { DiagLog.w(TAG, "onLocalBaseChanged failed: ${it.message}") }

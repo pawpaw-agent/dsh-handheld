@@ -139,6 +139,17 @@ class MainActivity : Activity() {
                 }
             }
         }
+
+        /**
+         * 初始失败后由 DshApp 自动重试拨通：补上手动连接成功时同样的 token/落盘/开屏流程。
+         * 原先这里只有 onRetryStateChanged(0)，界面会停在「连接中…」且不打开任何页面。
+         */
+        override fun onAutoRetryConnected(cfg: SshConfig, base: String) {
+            onUi {
+                DiagLog.i(TAG, "自动重试成功：补完连接流程 base=$base")
+                completeAutoRetryConnection(cfg, base)
+            }
+        }
     }
     /**
      * 用系统浏览器打开一个外链。
@@ -695,8 +706,6 @@ class MainActivity : Activity() {
                 "t.click();return true" +
             "})()"
 
-        const val PREF_SERVER_TOKEN = "server_token"
-
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1179,7 +1188,7 @@ class MainActivity : Activity() {
                 return@Thread
             }
             // 自动获取最新 token（服务重启后旧 token 失效；失败静默回退）
-            TokenFetcher.fetch(tunnel, prefs)
+            TokenFetcher.fetch(tunnel, prefs, savedSsh.remotePort)
             onUi {
                 if (connectAttempt != attempt) {
                     DiagLog.i(TAG, "autoConnectSsh: 这次尝试已被取消/取代，不切屏")
@@ -1535,6 +1544,9 @@ class MainActivity : Activity() {
         ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         val hostPicker = Spinner(this@MainActivity).apply { adapter = hostAdapter }
         var hostPickSuppressed = false
+        // Spinner 的首次 onItemSelected 是异步派发的，hostPickSuppressed 早已复位；
+        // 记住「已处理的选中项」，避免启动/刷新时的初始回调被当成用户切主机而取消自动重试。
+        var hostPickHandledId = ""
         // 镜像到字段：persistSshConfig（连接时）也要知道当前是不是「新主机」态。
         sshNewHostMode = false
 
@@ -1596,6 +1608,7 @@ class MainActivity : Activity() {
             hosts.forEach { hostLabels.add(it.label); hostIds.add(it.id) }
             hostAdapter.notifyDataSetChanged()
             val want = selectId ?: SshHosts.activeId(prefs).ifBlank { hosts.firstOrNull()?.id ?: "" }
+            hostPickHandledId = want
             val at = hostIds.indexOf(want).takeIf { it >= 0 } ?: 0
             hostPickSuppressed = true
             hostPicker.setSelection(at, false)
@@ -1605,7 +1618,13 @@ class MainActivity : Activity() {
         hostPicker.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
                 if (hostPickSuppressed) return
+                val itemId = hostIds.getOrNull(pos).orEmpty()
+                if (pos != 0) {
+                    if (itemId == hostPickHandledId) return
+                    hostPickHandledId = itemId
+                }
                 if (pos == 0) {
+                    hostPickHandledId = ""
                     startNewHost()
                     DiagLog.i(TAG, "多主机：进入新建态（表单已清空）")
                     syncConnectUi()
@@ -2332,7 +2351,7 @@ class MainActivity : Activity() {
         // 实现的 → 计数器恒为 3，「3 次余量」永不生效，页面每 5s 无限重载。
         if (!retry) loadRetriesLeft = 3
         prefs.edit().putString("url", url).apply()
-        val token = SecurePrefs.getString(prefs, PREF_SERVER_TOKEN)?.trim().orEmpty()
+        val token = SecurePrefs.getString(prefs, TokenFetcher.PREF_SERVER_TOKEN)?.trim().orEmpty()
         val needsToken = token.isNotEmpty() && !sshTokenAck
         // 认证决策是 401/431 类问题的第一现场：是否带 token、cookie jar 是否清了、
         // 最终请求的 URL 长什么样，全部留痕。token 本身不记、只记长度；而**带 token 的 URL**
@@ -2411,7 +2430,7 @@ class MainActivity : Activity() {
                 guideLine(1, "① 检查电脑 ✓ 已连上电脑", state = false)
             }
             // 自动获取最新 token（服务重启后旧 token 失效；失败静默回退）
-            val token = TokenFetcher.fetch(tunnel, prefs)
+            val token = TokenFetcher.fetch(tunnel, prefs, remotePort)
             onUi {
                 if (connectAttempt != attempt) {
                     DiagLog.i(TAG, "connectViaSsh: 这次尝试已被取消/取代（attempt=$attempt " +
@@ -2421,56 +2440,98 @@ class MainActivity : Activity() {
                 DiagLog.i(TAG, "connectViaSsh: token=${if (token != null) "已获取" else "未获取（仍尝试打开）"}")
                 if (token != null) guideLine(2, "② 建立安全通道 ✓ 已连通", state = false)
                 else guideLine(2, "② 建立安全通道 ⚠ 未获取令牌，仍尝试打开", state = null)
-                persistSshConfig(sshHost, sshPort, sshUser, remotePort, auth)
-                connectFailed = false
-                if (preferNativeShell()) {
-                    DiagLog.i(TAG, "connectViaSsh: 打开原生界面（pref）")
-                    sshTokenAck = false
-                    showScreen(Screen.CONNECT)
-                    showPhase(ConnectPhase.IDLE)
-                    refreshConnectState()
-                    endConnect()
-                    openNativeShell()
-                    return@onUi
+                finishConnectedUi(base, "connectViaSsh") {
+                    persistSshConfig(sshHost, sshPort, sshUser, remotePort, auth)
                 }
-                // 同 origin 恢复：隧道端口没漂、WebView 上那一页还停在同一个 origin 时，
-                // **不重载**。页面自己的重连（SSE/fetch 重试）会接到新隧道上；cookie 在同一
-                // authority 下仍然有效；万一服务端重启过导致 401，onReceivedHttpError 那条
-                // 既有路径会带着新 token 重新走一次 connectWeb（见 handleUnauthorized）。
-                // 断掉的那条流由下面的 offline→online 提示唤起重连，不再需要手动刷新。
-                val loaded = webView?.url
-                val sameOrigin = loaded != null && loaded.startsWith("http") &&
-                    runCatching { android.net.Uri.parse(loaded).let { "${it.scheme}://${it.authority}" } }
-                        .getOrNull() == base
-                if (sameOrigin) {
-                    DiagLog.i(TAG, "connectViaSsh: 同 origin（$base）且页面还在 → 不重载（省流量与视图状态）")
-                    guideLine(3, "③ 打开 dsh 网页 ✓ 已恢复原页面", state = false)
-                    // 与 connectWeb 对齐的两处簿记：prefs[url] 供冷启动自动重连，lastUrl 供
-                    // 401 恢复路径（handleUnauthorized）重新走一次带 token 的加载。
-                    lastUrl = base
-                    prefs.edit().putString("url", base).apply()
-                    showScreen(Screen.WEB)
-                    // 推一下页面自己的重连。dsh 的连接层监听 online/offline 并据此调
-                    // controller.setNetworkAvailable()（见 dsh-client-connection）——但隧道
-                    // 掉线期间浏览器的 navigator.onLine 一直是 true，所以只发 online 是空操作；
-                    // 必须先 offline 再 online 造出那次状态跃迁，重连逻辑才会跑。没有监听者时
-                    // 这两个 dispatch 也无害。
-                    webView?.evaluateJavascript(
-                        "window.dispatchEvent(new Event('offline'));" +
-                            "setTimeout(function(){window.dispatchEvent(new Event('online'));},0);",
-                        null
-                    )
-                } else {
-                    sshTokenAck = false
-                    connectWeb(base)
-                }
-                // 连上了就离开「连接中」相位：留在里面会让状态块继续写着「连接中…」、
-                // 主按钮写着「取消连接」，而用户下一次从网页按返回回到这一屏时会看到它们。
-                showPhase(ConnectPhase.IDLE)
-                refreshConnectState()
-                endConnect()
             }
         }.apply { name = "ssh-connect"; isDaemon = true }.start()
+    }
+
+    /**
+     * 连接成功后的统一收尾：落盘 + 按偏好/同 origin 打开原生或网页 + 退出「连接中」相位。
+     *
+     * 手动连接与初始失败后的自动重试成功都走这里，避免两条成功回程各自维护一套开屏逻辑
+     * （原先自动重试成功只 clearRetry，界面会停在「连接中…」且不打开任何页面）。
+     */
+    private fun finishConnectedUi(base: String, label: String, persist: () -> Unit) {
+        persist()
+        connectFailed = false
+        if (preferNativeShell()) {
+            DiagLog.i(TAG, "$label: 打开原生界面（pref）")
+            sshTokenAck = false
+            showScreen(Screen.CONNECT)
+            showPhase(ConnectPhase.IDLE)
+            refreshConnectState()
+            endConnect()
+            openNativeShell()
+            return
+        }
+        // 同 origin 恢复：隧道端口没漂、WebView 上那一页还停在同一个 origin 时，
+        // **不重载**。页面自己的重连（SSE/fetch 重试）会接到新隧道上；cookie 在同一
+        // authority 下仍然有效；万一服务端重启过导致 401，onReceivedHttpError 那条
+        // 既有路径会带着新 token 重新走一次 connectWeb（见 handleUnauthorized）。
+        // 断掉的那条流由下面的 offline→online 提示唤起重连，不再需要手动刷新。
+        val loaded = webView?.url
+        val sameOrigin = loaded != null && loaded.startsWith("http") &&
+            runCatching { android.net.Uri.parse(loaded).let { "${it.scheme}://${it.authority}" } }
+                .getOrNull() == base
+        if (sameOrigin) {
+            DiagLog.i(TAG, "$label: 同 origin（$base）且页面还在 → 不重载（省流量与视图状态）")
+            guideLine(3, "③ 打开 dsh 网页 ✓ 已恢复原页面", state = false)
+            // 与 connectWeb 对齐的两处簿记：prefs[url] 供冷启动自动重连，lastUrl 供
+            // 401 恢复路径（handleUnauthorized）重新走一次带 token 的加载。
+            lastUrl = base
+            prefs.edit().putString("url", base).apply()
+            showScreen(Screen.WEB)
+            // 推一下页面自己的重连。dsh 的连接层监听 online/offline 并据此调
+            // controller.setNetworkAvailable()（见 dsh-client-connection）——但隧道
+            // 掉线期间浏览器的 navigator.onLine 一直是 true，所以只发 online 是空操作；
+            // 必须先 offline 再 online 造出那次状态跃迁，重连逻辑才会跑。没有监听者时
+            // 这两个 dispatch 也无害。
+            webView?.evaluateJavascript(
+                "window.dispatchEvent(new Event('offline'));" +
+                    "setTimeout(function(){window.dispatchEvent(new Event('online'));},0);",
+                null
+            )
+        } else {
+            sshTokenAck = false
+            connectWeb(base)
+        }
+        // 连上了就离开「连接中」相位：留在里面会让状态块继续写着「连接中…」、
+        // 主按钮写着「取消连接」，而用户下一次从网页按返回回到这一屏时会看到它们。
+        showPhase(ConnectPhase.IDLE)
+        refreshConnectState()
+        endConnect()
+    }
+
+    /** 自动重试成功后的后台补完：后台取 token，主线程落盘/开屏（与手动连接共用收尾）。 */
+    private fun completeAutoRetryConnection(cfg: SshConfig, base: String) {
+        val app = application as DshApp
+        val tunnel = app.liveTunnel() ?: app.sshTunnel?.takeIf { it.localBaseUrl == base } ?: return
+        Thread {
+            val token = TokenFetcher.fetch(tunnel, prefs, cfg.remotePort)
+            onUi {
+                if (app.liveTunnel()?.localBaseUrl != base) {
+                    DiagLog.i(TAG, "autoRetry: 隧道已变化（base=$base），丢弃迟到的成功收尾")
+                    return@onUi
+                }
+                DiagLog.i(TAG, "autoRetry: token=${if (token != null) "已获取" else "未获取（仍尝试打开）"}")
+                // 已保存的主机配置在发起连接前就已经落盘；只有手动表单的新配置需要补写。
+                val persist: () -> Unit = if (cfg.id.isBlank()) {
+                    {
+                        val auth = if (cfg.usesKey) {
+                            SshTunnel.Auth.KeyPair(File(cfg.keyPath), cfg.keyPass.takeIf { it.isNotBlank() })
+                        } else {
+                            SshTunnel.Auth.Password(cfg.password)
+                        }
+                        persistSshConfig(cfg.host, cfg.port, cfg.user, cfg.remotePort, auth)
+                    }
+                } else {
+                    {}
+                }
+                finishConnectedUi(base, "autoRetry", persist)
+            }
+        }.apply { name = "auto-retry-complete"; isDaemon = true }.start()
     }
 
     /**
@@ -2863,7 +2924,7 @@ class MainActivity : Activity() {
         // 但他不需要知道 dsh 内部把它叫 token（全文见 README「连接屏刻意去术语」）。
         status("正在重新确认网页访问权限…")
         Thread {
-            val token = TokenFetcher.fetch(tunnel, prefs)
+            val token = TokenFetcher.fetch(tunnel, prefs, SshConfig.load(prefs)?.remotePort)
             onUi {
                 // autoFetchToken 只在拿到 ≥40 字符的 token 时返回非 null，所以这里
                 // 只需判空（原先还重判了一次 length < 40，那半段不可达）。
@@ -2977,7 +3038,7 @@ class MainActivity : Activity() {
             val sameOrigin = base == prevBase
             if (!sameOrigin) {
                 DiagLog.i(TAG, "rebuildTunnel: origin 变了（$prevBase → $base），先在后台取令牌再回主线程")
-                TokenFetcher.fetch(t, prefs)
+                TokenFetcher.fetch(t, prefs, cfg.remotePort)
             }
             onUi {
                 if (connectAttempt != attempt) {

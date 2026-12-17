@@ -91,6 +91,17 @@ class NativeClientActivity : ComponentActivity() {
     var clientGeneration by mutableIntStateOf(0)
         private set
 
+    override fun onStart() {
+        super.onStart()
+        // 原生页也是前台可见页面：计入 DshApp.visibleActivities，避免前台回合结束仍弹通知。
+        (application as? DshApp)?.onActivityStarted()
+    }
+
+    override fun onStop() {
+        (application as? DshApp)?.onActivityStopped()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
