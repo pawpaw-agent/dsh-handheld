@@ -73,7 +73,7 @@ jobs:
           if-no-files-found: error
 
   test:
-    name: Unit tests (pure logic)
+    name: Unit tests + UI regression
     runs-on: ubuntu-latest
     # 与 build 并行：单测只跑纯逻辑（SshConfig / SshHosts / TunnelOrigin / Markdown 等），
     # 不需要 Rust 产物，也不需要真机。
@@ -109,10 +109,12 @@ jobs:
         run: |
           python3 tools/check-kotlin-comments.py
 
-      - name: Run unit tests
+      - name: Run unit tests + Roborazzi UI regression
         run: |
           cd android
-          ./gradlew :app:testDebugUnitTest --no-daemon
+          # 纯逻辑测试 + Robolectric Compose 交互测试 + 截图 golden 校验
+          # （截图基线在 android/app/src/test/screenshots/，更新用 :app:recordRoborazziDebug）
+          ./gradlew :app:verifyRoborazziDebug --no-daemon
 
       # 测试报告在失败时才有价值 —— 挂上去，省得只看到一个红叉。
       - name: Upload test report on failure
@@ -120,7 +122,10 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: unit-test-report
-          path: android/app/build/reports/tests/testDebugUnitTest/
+          path: |
+            android/app/build/reports/tests/testDebugUnitTest/
+            android/app/build/reports/roborazzi/
+            android/app/build/outputs/roborazzi/
           if-no-files-found: ignore
 
   build:

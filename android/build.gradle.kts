@@ -15,4 +15,6 @@
 plugins {
     id("com.android.application") version "9.4.0" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10" apply false
+    // JVM 截图回归（Robolectric native graphics + Compose）；仅测试期使用。
+    id("io.github.takahirom.roborazzi") version "1.82.0" apply false
 }

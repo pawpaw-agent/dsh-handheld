@@ -131,6 +131,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
   - `dev.snipme:highlights:1.2.0`（Apache-2.0，Markdown 代码块语法高亮）
   - 图标：从 `com.composables:icons-lucide-android:2.2.1`（ISC）中只抽取所需 Lucide VectorDrawable 到 `res/drawable/lucide_ic_*.xml`，不引入整包依赖
   - 字体：Montserrat SemiBold/Medium（品牌字）与 JetBrains Mono Regular（代码），SIL OFL 1.1；许可证文本见 `android/app/src/main/assets/licenses/`
+- 原生 UI 回归测试（test 依赖，不进 APK）：Robolectric 4.18.1、Compose `ui-test-junit4`、Roborazzi 1.82.0（Apache-2.0）+ `ui-test-manifest`。JVM 上真实渲染审批/提问卡片并校验点击/回执 JSON（`NativeCardUiTest`）与截图 golden（`NativeCardScreenshotTest`，基线在 `android/app/src/test/screenshots/`）。CI 的 `test` job 运行 `:app:verifyRoborazziDebug`；更新截图基线用 `:app:recordRoborazziDebug`。
 - `androidx.core:core-ktx:1.18.0`（compileSdk 36 下的上限；1.19.0 需要 compileSdk 37，单列一步升级）。
 - Rust core：UniFFI 0.33、russh、tokio、reqwest、tokio-tungstenite、serde_json、uuid；JNA AAR 加载 `libdsh_core.so`。
 - `targetSdk`/`compileSdk`/R8 等历史升级记录与限制见 [`docs/known-issues.md`](docs/known-issues.md) 与 [`docs/releasing.md`](docs/releasing.md)。
@@ -187,7 +188,7 @@ android/
       uniffi/                  # 生成的 Kotlin 绑定（scripts/gen-rust-bindings.sh，勿手改）
       protocol/                # SshTunnel（Rust SshSession 编排）/ HarnessEventsClient
       diag/                    # DiagLog
-    src/test/                  # JVM 单测：配置/多主机/token 候选/失败提示/隧道判定等
+    src/test/                  # JVM 单测（配置/多主机/token/隧道） + Robolectric Compose 交互/截图回归
 rust/
   dsh-core/                    # Rust 核心：SSH 隧道 + dsh 协议客户端（UniFFI 导出）
   dsh-core/src/bin/            # uniffi-bindgen

@@ -3,6 +3,7 @@ plugins {
     // 不再声明 `org.jetbrains.kotlin.android`：AGP 9 内置 Kotlin，见顶级 build.gradle.kts。
     // Compose 编译器插件（版本与 AGP 内置 Kotlin 2.2.10 对齐）。
     id("org.jetbrains.kotlin.plugin.compose")
+    id("io.github.takahirom.roborazzi")
 }
 
 // ── 发布签名 ────────────────────────────────────────────────────────────────
@@ -82,9 +83,16 @@ android {
 
     testOptions {
         unitTests {
-            // 只测纯逻辑（SshConfig / SshHosts / TunnelOrigin）。碰到 android.* 桩就抛异常 ——
-            // 这是**有意的**：一旦哪个测试需要框架行为，说明逻辑该往外拆，而不是开这个开关糊过去。
+            // 纯逻辑单测仍保持 false；Robolectric + Compose UI 测试需要 Android 资源。
             isReturnDefaultValues = false
+            isIncludeAndroidResources = true
+            all {
+                // Robolectric 运行期会下载 android-all-instrumented；本地可指向镜像，CI 默认 Maven Central。
+                it.systemProperty(
+                    "robolectric.dependency.repo.url",
+                    System.getenv("ROBOLECTRIC_REPO_URL") ?: "https://repo1.maven.org/maven2",
+                )
+            }
         }
     }
 
@@ -185,6 +193,15 @@ dependencies {
     // 单测里的 android.jar 只是抛异常的桩，不引真实实现则 JSON 往返测试全红。
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    // Compose UI 交互回归：Robolectric + Compose UI Test（JVM 运行，无需模拟器）。
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("androidx.test.ext:junit:1.3.0")
+    testImplementation("androidx.test:core:1.7.0")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.82.0")
     // 2026-09-25：原生终端（TUI 模式）已移除 —— dsh 的 web 界面自带终端面板
     // （右栏 → 新建终端），WebView 里的 xterm + WebSocket 足够用。
     // 随之去掉的还有 Termux terminal-view（GPL-3.0）与 vendored 的 com.termux.* 源码。

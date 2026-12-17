@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -1762,7 +1763,7 @@ private fun ChatMessageRow(activity: NativeClientActivity, sessionId: String, me
 }
 
 @Composable
-private fun ApprovalCard(interaction: NativeInteraction, onAnswer: (String) -> Unit) {
+internal fun ApprovalCard(interaction: NativeInteraction, onAnswer: (String) -> Unit) {
     val request = interaction.request
     val tool = request.optString("toolName").ifBlank { "工具" }
     val reason = request.optString("reason").ifBlank {
@@ -1791,15 +1792,15 @@ private fun ApprovalCard(interaction: NativeInteraction, onAnswer: (String) -> U
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            DshPrimaryButton("允许一次", onClick = { onAnswer(JSONObject.quote("allowed-once")) }, modifier = Modifier.weight(1f), iconRes = R.drawable.lucide_ic_check)
+            DshPrimaryButton("允许一次", onClick = { onAnswer(JSONObject.quote("allowed-once")) }, modifier = Modifier.weight(1f).testTag("approval-allow"), iconRes = R.drawable.lucide_ic_check)
             Spacer(Modifier.width(8.dp))
-            DshSecondaryButton("拒绝", onClick = { onAnswer(JSONObject.quote("rejected")) }, modifier = Modifier.weight(1f))
+            DshSecondaryButton("拒绝", onClick = { onAnswer(JSONObject.quote("rejected")) }, modifier = Modifier.weight(1f).testTag("approval-reject"))
         }
     }
 }
 
 @Composable
-private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> Unit) {
+internal fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> Unit) {
     val questions = interaction.request.optJSONArray("questions") ?: JSONArray()
     var selected by remember(interaction.eventId) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var custom by remember(interaction.eventId) { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -1848,6 +1849,7 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
                         Modifier
                             .fillMaxWidth()
                             .padding(top = 6.dp)
+                            .testTag("question-option-$qid-$j")
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (isSelected) Color(0x267AAAFF) else DshColors.BgBase)
                             .border(1.dp, if (isSelected) Color(0x667AAAFF) else DshColors.BorderL1, RoundedCornerShape(12.dp))
@@ -1889,7 +1891,7 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
                     DshTextField(
                         value = custom[qid] ?: "",
                         onValueChange = { custom = custom + (qid to it) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("question-custom-$qid"),
                         placeholder = "输入回答…",
                         maxLines = 4,
                         textStyle = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, color = DshColors.TextPrimary),
@@ -1917,7 +1919,7 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
                 onSubmit(JSONObject().put("answers", answers).toString())
             },
             enabled = questions.length() > 0 && answered,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("question-submit"),
         )
     }
 }
