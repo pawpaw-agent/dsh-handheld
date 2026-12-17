@@ -12,29 +12,34 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,17 +50,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -76,7 +79,7 @@ class NativeClientActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            NativeTheme {
+            DshTheme {
                 NativeClientScreen(this)
             }
         }
@@ -449,22 +452,6 @@ private fun parseRecords(records: JSONArray?): List<NativeMessage> {
     return result
 }
 
-@Composable
-private fun NativeTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Color(0xFFF5F5F7),
-            onPrimary = Color(0xFF0A0A0E),
-            background = Color(0xFF0A0A0E),
-            onBackground = Color(0xFFF5F5F7),
-            surface = Color(0xFF111116),
-            onSurface = Color(0xFFF5F5F7),
-            onSurfaceVariant = Color(0xFF9A9AA3),
-            error = Color(0xFFFF6B6B),
-        ),
-        content = content,
-    )
-}
 
 @Composable
 private fun NativeClientScreen(activity: NativeClientActivity) {
@@ -586,131 +573,78 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
             }
         }
     }
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize().padding(18.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = selected?.title ?: "原生模式（实验）",
-                        fontSize = 20.sp,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (selected == null) "Rust 核心 · session/list" else "Rust 核心 · session/follow",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (selected != null) {
-                    TextButton(onClick = { selected = null; actionError = null }) { Text("返回列表") }
-                } else {
-                    TextButton(
-                        enabled = !creating,
-                        onClick = {
-                            creating = true
-                            actionError = null
-                            scope.launch {
-                                try {
-                                    workspaceChoices = withContext(Dispatchers.IO) { activity.loadWorkspaces() }
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (t: Throwable) {
-                                    actionError = "读取工作区失败：${t.message ?: t.javaClass.simpleName}"
-                                } finally {
-                                    creating = false
-                                }
-                            }
-                        },
-                    ) { Text(if (creating) "读取中…" else "新建") }
-                    TextButton(onClick = { refreshKey++ }) { Text("刷新") }
-                }
-                TextButton(onClick = {
-                    val intent = Intent(activity, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        putExtra(DshApp.EXTRA_OPEN_WEB, true)
-                    }
-                    activity.startActivity(intent)
-                    activity.finish()
-                }) { Text("网页") }
-                TextButton(onClick = { activity.finish() }) { Text("关闭") }
-            }
-            Spacer(Modifier.height(12.dp))
-            if (actionError != null) {
-                Text(actionError ?: "", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-            }
-            val session = selected
-            val choices = workspaceChoices
-            if (session == null && choices == null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("搜索会话内容…") },
-                        singleLine = true,
-                    )
-                    Spacer(Modifier.fillMaxWidth(0.02f))
-                    TextButton(
-                        enabled = !searching && searchQuery.isNotBlank(),
-                        onClick = { runSearch() },
-                    ) { Text(if (searching) "搜索中…" else "搜索") }
-                    if (searchResults != null) {
-                        TextButton(enabled = !searching, onClick = { searchResults = null }) { Text("清除") }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-            if (session != null) {
-                val currentSession = session
-                SessionChatScreen(
-                    activity = activity,
-                    session = currentSession,
-                    onTitleChanged = { newTitle ->
-                        selected = selected?.copy(title = newTitle)
-                        val current = listState
-                        if (current is NativeListState.Ready) {
-                            listState = NativeListState.Ready(
-                                current.sessions.map {
-                                    if (it.sessionId == currentSession.sessionId) it.copy(title = newTitle) else it
-                                },
-                            )
-                        }
-                    },
-                    onForked = { childId ->
-                        val child = NativeSessionItem(
-                            sessionId = childId,
-                            title = childId,
-                            cwd = currentSession.cwd,
-                            running = false,
-                            blank = true,
-                            updatedAt = System.currentTimeMillis(),
+    val openWeb: () -> Unit = {
+        val intent = Intent(activity, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(DshApp.EXTRA_OPEN_WEB, true)
+        }
+        activity.startActivity(intent)
+        activity.finish()
+    }
+    val closeApp: () -> Unit = { activity.finish() }
+
+    val isHomePage = selected == null && workspaceChoices == null && searchResults == null
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = if (isHomePage) DshColors.BgSidebar else DshColors.BgBase,
+    ) {
+        val session = selected
+        val choices = workspaceChoices
+        val results = searchResults
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        when {
+            session != null -> SessionChatScreen(
+                activity = activity,
+                session = session,
+                onBack = { selected = null; actionError = null },
+                onWeb = openWeb,
+                onClose = closeApp,
+                onTitleChanged = { newTitle ->
+                    selected = selected?.copy(title = newTitle)
+                    val current = listState
+                    if (current is NativeListState.Ready) {
+                        listState = NativeListState.Ready(
+                            current.sessions.map {
+                                if (it.sessionId == session.sessionId) it.copy(title = newTitle) else it
+                            },
                         )
-                        val current = listState
-                        if (current is NativeListState.Ready) {
-                            listState = NativeListState.Ready(listOf(child) + current.sessions)
-                        }
-                        selected = child
-                    },
-                )
-            } else if (choices != null) {
-                WorkspacePicker(
-                    workspaces = choices,
-                    busy = creating,
-                    onPick = { createNewSession(it) },
-                    onDefault = { createNewSession(null) },
-                    onCancel = { workspaceChoices = null },
-                )
-            } else {
-                val results = searchResults
-                if (results != null) {
-                    val ready = listState as? NativeListState.Ready
-                    val titles = ready?.sessions?.associate { it.sessionId to it.title }.orEmpty()
-                    SearchResultsList(results, titles) { result ->
+                    }
+                },
+                onForked = { childId ->
+                    val child = NativeSessionItem(
+                        sessionId = childId,
+                        title = childId,
+                        cwd = session.cwd,
+                        running = false,
+                        blank = true,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                    val current = listState
+                    if (current is NativeListState.Ready) {
+                        listState = NativeListState.Ready(listOf(child) + current.sessions)
+                    }
+                    selected = child
+                },
+            )
+            choices != null -> WorkspacePickerScreen(
+                workspaces = choices,
+                busy = creating,
+                onPick = { createNewSession(it) },
+                onDefault = { createNewSession(null) },
+                onCancel = { workspaceChoices = null },
+            )
+            results != null -> {
+                val ready = listState as? NativeListState.Ready
+                val titles = ready?.sessions?.associate { it.sessionId to it.title }.orEmpty()
+                SearchResultsScreen(
+                    results = results,
+                    titles = titles,
+                    query = searchQuery,
+                    onBack = { searchResults = null },
+                    onOpen = { result ->
                         val existing = ready?.sessions?.firstOrNull { it.sessionId == result.sessionId }
                         searchResults = null
+                        actionError = null
                         selected = existing ?: NativeSessionItem(
                             sessionId = result.sessionId,
                             title = result.sessionId,
@@ -719,18 +653,288 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
                             blank = false,
                             updatedAt = 0L,
                         )
+                    },
+                )
+            }
+            else -> SessionsHomeScreen(
+                listState = listState,
+                actionError = actionError,
+                searchQuery = searchQuery,
+                searching = searching,
+                creating = creating,
+                onSearchQueryChange = { searchQuery = it },
+                onSearch = { runSearch() },
+                onOpen = { selected = it; actionError = null },
+                onNew = {
+                    if (!creating) {
+                        creating = true
+                        actionError = null
+                        scope.launch {
+                            try {
+                                workspaceChoices = withContext(Dispatchers.IO) { activity.loadWorkspaces() }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                actionError = "读取工作区失败：${t.message ?: t.javaClass.simpleName}"
+                            } finally {
+                                creating = false
+                            }
+                        }
+                    }
+                },
+                onRefresh = { refreshKey++ },
+                onWeb = openWeb,
+                onClose = closeApp,
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun SessionsHomeScreen(
+    listState: NativeListState,
+    actionError: String?,
+    searchQuery: String,
+    searching: Boolean,
+    creating: Boolean,
+    onSearchQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onOpen: (NativeSessionItem) -> Unit,
+    onNew: () -> Unit,
+    onRefresh: () -> Unit,
+    onWeb: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(DshColors.BgSidebar)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DshWhaleMark(width = 26.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "DeepSeek",
+                color = DshColors.TextPrimary,
+                fontFamily = DshBrandFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp,
+                letterSpacing = 0.3.sp,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "Harness",
+                color = DshColors.TextCaption,
+                fontSize = 11.sp,
+                letterSpacing = 0.2.sp,
+                modifier = Modifier.padding(top = 1.dp),
+                maxLines = 1,
+            )
+            Spacer(Modifier.weight(1f))
+            DshIconButton(R.drawable.lucide_ic_refresh_cw, "刷新会话列表", onRefresh, iconSize = 17.dp)
+            DshHeaderPill("网页", onWeb, iconRes = R.drawable.lucide_ic_globe, modifier = Modifier.padding(horizontal = 2.dp))
+            DshIconButton(R.drawable.lucide_ic_x, "关闭原生界面", onClose, iconSize = 18.dp)
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .height(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(DshColors.Elevated)
+                .border(1.dp, DshColors.BorderL3, RoundedCornerShape(12.dp))
+                .clickable(enabled = !creating, onClick = onNew)
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val tint = DshColors.TextPrimary.copy(alpha = if (creating) 0.45f else 1f)
+            Icon(painterResource(R.drawable.lucide_ic_plus), contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (creating) "读取工作区…" else "新建会话", color = tint, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .height(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(DshColors.Surface)
+                .border(1.dp, DshColors.BorderL1, RoundedCornerShape(12.dp))
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.lucide_ic_search), contentDescription = null, tint = DshColors.TextCaption, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            DshTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                modifier = Modifier.weight(1f),
+                placeholder = "搜索会话内容…",
+                singleLine = true,
+                textStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, color = DshColors.TextPrimary),
+                placeholderColor = DshColors.TextCaption,
+            )
+            if (searching) {
+                Text("搜索中…", color = DshColors.TextCaption, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
+            } else if (searchQuery.isNotBlank()) {
+                DshTextAction("搜索", onSearch, color = DshColors.Accent, fontSize = 12)
+            }
+        }
+        if (actionError != null) {
+            DshErrorBanner(actionError, Modifier.padding(horizontal = 16.dp).padding(top = 10.dp))
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("会话", color = DshColors.TextCaption, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.4.sp)
+            val count = (listState as? NativeListState.Ready)?.sessions?.size
+            if (count != null) {
+                Spacer(Modifier.width(6.dp))
+                Text(count.toString(), color = DshColors.TextCaption.copy(alpha = 0.65f), fontSize = 11.sp)
+            }
+        }
+        when (listState) {
+            NativeListState.Loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = DshColors.Accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text("正在加载会话…", color = DshColors.TextCaption, fontSize = 12.sp)
+                }
+            }
+            is NativeListState.Failed -> Box(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                DshErrorBanner("加载失败：${listState.message}", onRetry = onRefresh)
+            }
+            is NativeListState.Ready -> {
+                if (listState.sessions.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            DshWhaleMark(width = 42.dp, tint = DshColors.TextDim)
+                            Spacer(Modifier.height(12.dp))
+                            Text("还没有会话", color = DshColors.TextSecondary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            Text("点上方「新建会话」开始", color = DshColors.TextCaption, fontSize = 12.sp)
+                        }
                     }
                 } else {
-                    when (val current = listState) {
-                        NativeListState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(listState.sessions, key = { it.sessionId }) { item ->
+                            SessionRow(item) { onOpen(item) }
                         }
-                        is NativeListState.Failed -> Column(Modifier.fillMaxSize()) {
-                            Text("加载失败：${current.message}", color = MaterialTheme.colorScheme.error)
-                            Spacer(Modifier.height(12.dp))
-                            Button(onClick = { refreshKey++ }) { Text("重试") }
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp)) {
+            Text(
+                "Rust 核心 · session/list",
+                color = DshColors.TextCaption.copy(alpha = 0.55f),
+                fontSize = 10.sp,
+                letterSpacing = 0.2.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionRow(item: NativeSessionItem, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(if (item.running) DshColors.Green else DshColors.TextDim))
+        }
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                item.title,
+                color = DshColors.TextPrimary,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            val meta = buildString {
+                append(if (item.running) "运行中" else "空闲")
+                if (item.blank) append(" · 空白")
+                if (item.cwd.isNotBlank()) append(" · ").append(item.cwd)
+            }
+            Text(meta, color = DshColors.TextTertiary, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(painterResource(R.drawable.lucide_ic_chevron_right), contentDescription = null, tint = DshColors.TextCaption, modifier = Modifier.size(15.dp))
+    }
+}
+
+@Composable
+private fun SearchResultsScreen(
+    results: List<NativeSearchItem>,
+    titles: Map<String, String>,
+    query: String,
+    onBack: () -> Unit,
+    onOpen: (NativeSearchItem) -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(DshColors.BgBase)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DshIconButton(R.drawable.lucide_ic_chevron_left, "返回列表", onBack, size = 40.dp, iconSize = 22.dp)
+            Column(Modifier.weight(1f).padding(start = 2.dp)) {
+                Text("搜索结果", color = DshColors.TextPrimary, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+                val sub = if (query.isBlank()) "${results.size} 条结果" else "“${query.trim()}” · ${results.size} 条"
+                Text(sub, color = DshColors.TextCaption, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (results.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    DshWhaleMark(width = 40.dp, tint = DshColors.TextDim)
+                    Spacer(Modifier.height(10.dp))
+                    Text("没有匹配的会话", color = DshColors.TextCaption, fontSize = 12.sp)
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(results, key = { it.sessionId }) { item ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOpen(item) }.padding(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            titles[item.sessionId] ?: item.sessionId,
+                            color = DshColors.TextPrimary,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.snippet.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                item.snippet,
+                                color = DshColors.TextTertiary,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        is NativeListState.Ready -> SessionsList(current.sessions) { selected = it }
                     }
                 }
             }
@@ -739,70 +943,62 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
 }
 
 @Composable
-private fun SessionsList(sessions: List<NativeSessionItem>, onOpen: (NativeSessionItem) -> Unit) {
-    if (sessions.isEmpty()) {
-        Text("暂无会话", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(sessions, key = { it.sessionId }) { item ->
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-                    .clickable { onOpen(item) }
-                    .padding(12.dp),
-            ) {
-                Text(item.title, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(4.dp))
-                val meta = buildString {
-                    append(if (item.running) "运行中" else "空闲")
-                    if (item.blank) append(" · 空白")
-                    if (item.cwd.isNotBlank()) append(" · ").append(item.cwd)
-                }
-                Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun WorkspacePickerScreen(
+    workspaces: List<NativeWorkspace>,
+    busy: Boolean,
+    onPick: (String) -> Unit,
+    onDefault: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(DshColors.BgBase)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DshIconButton(R.drawable.lucide_ic_chevron_left, "返回", onCancel, size = 40.dp, iconSize = 22.dp)
+            Column(Modifier.weight(1f).padding(start = 2.dp)) {
+                Text("选择工作区", color = DshColors.TextPrimary, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text("新会话将归属到选中的工作区；也可以使用服务端默认目录", color = DshColors.TextCaption, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 2)
             }
         }
-    }
-}
-
-@Composable
-private fun SearchResultsList(
-    results: List<NativeSearchItem>,
-    titles: Map<String, String>,
-    onOpen: (NativeSearchItem) -> Unit,
-) {
-    if (results.isEmpty()) {
-        Text("没有匹配的会话", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(results) { item ->
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-                    .clickable { onOpen(item) }
-                    .padding(12.dp),
-            ) {
-                Text(
-                    titles[item.sessionId] ?: item.sessionId,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (item.snippet.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        item.snippet,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(workspaces, key = { it.workspaceId }) { workspace ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(DshColors.Surface)
+                        .border(1.dp, DshColors.BorderL1, RoundedCornerShape(14.dp))
+                        .clickable(enabled = !busy) { onPick(workspace.workspaceId) }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(DshColors.Selector), contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.lucide_ic_folder), contentDescription = null, tint = DshColors.TextTertiary, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(workspace.title, color = DshColors.TextPrimary, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (workspace.path.isNotBlank() && workspace.path != workspace.title) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(workspace.path, color = DshColors.TextTertiary, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Icon(painterResource(R.drawable.lucide_ic_chevron_right), contentDescription = null, tint = DshColors.TextCaption, modifier = Modifier.size(16.dp))
                 }
             }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DshPrimaryButton(if (busy) "创建中…" else "使用默认目录", onDefault, modifier = Modifier.weight(1f), enabled = !busy)
+            Spacer(Modifier.width(8.dp))
+            DshSecondaryButton("取消", onCancel, enabled = !busy)
         }
     }
 }
@@ -811,6 +1007,9 @@ private fun SearchResultsList(
 private fun SessionChatScreen(
     activity: NativeClientActivity,
     session: NativeSessionItem,
+    onBack: () -> Unit,
+    onWeb: () -> Unit,
+    onClose: () -> Unit,
     onTitleChanged: (String) -> Unit,
     onForked: (String) -> Unit,
 ) {
@@ -832,7 +1031,9 @@ private fun SessionChatScreen(
     var pendingFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
     var steerMode by remember(session.sessionId) { mutableStateOf(false) }
     var streamRetry by remember(session.sessionId) { mutableIntStateOf(0) }
+    var menuOpen by remember(session.sessionId) { mutableStateOf(false) }
     var renameOpen by remember(session.sessionId) { mutableStateOf(false) }
+    var attachMenuOpen by remember(session.sessionId) { mutableStateOf(false) }
     var renameInput by remember(session.sessionId) { mutableStateOf(session.title) }
     var renaming by remember(session.sessionId) { mutableStateOf(false) }
     var forking by remember(session.sessionId) { mutableStateOf(false) }
@@ -1028,294 +1229,458 @@ private fun SessionChatScreen(
             }
         }
     }
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+
+    fun saveRename() {
+        val title = renameInput.trim()
+        if (title.isEmpty() || renaming) return
+        renaming = true
+        scope.launch {
+            try {
+                val accepted = withContext(Dispatchers.IO) { activity.renameSession(session.sessionId, title) }
+                renameOpen = false
+                renameInput = accepted
+                onTitleChanged(accepted)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                error = "重命名失败：${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                renaming = false
+            }
+        }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        if (renameOpen) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = renameInput,
-                    onValueChange = { renameInput = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("会话标题") },
-                    singleLine = true,
-                )
-                Spacer(Modifier.fillMaxWidth(0.02f))
-                Button(
-                    enabled = !renaming && renameInput.isNotBlank(),
-                    onClick = {
-                        val title = renameInput.trim()
-                        if (title.isEmpty() || renaming) return@Button
-                        renaming = true
-                        scope.launch {
-                            try {
-                                val accepted = withContext(Dispatchers.IO) {
-                                    activity.renameSession(session.sessionId, title)
-                                }
-                                renameOpen = false
-                                renameInput = accepted
-                                onTitleChanged(accepted)
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (t: Throwable) {
-                                error = "重命名失败：${t.message ?: t.javaClass.simpleName}"
-                            } finally {
-                                renaming = false
-                            }
-                        }
-                    },
-                ) { Text(if (renaming) "保存中…" else "保存") }
-                TextButton(enabled = !renaming, onClick = { renameOpen = false }) { Text("取消") }
-            }
-        } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { renameInput = session.title; renameOpen = true }) { Text("重命名") }
-                TextButton(
-                    enabled = !forking,
-                    onClick = {
-                        if (forking) return@TextButton
-                        forking = true
-                        scope.launch {
-                            try {
-                                val childId = withContext(Dispatchers.IO) {
-                                    activity.forkSession(session.sessionId)
-                                }
-                                onForked(childId)
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (t: Throwable) {
-                                error = "复制会话失败：${t.message ?: t.javaClass.simpleName}"
-                            } finally {
-                                forking = false
-                            }
-                        }
-                    },
-                ) { Text(if (forking) "复制中…" else "复制会话") }
+    fun forkSession() {
+        if (forking) return
+        forking = true
+        scope.launch {
+            try {
+                val childId = withContext(Dispatchers.IO) { activity.forkSession(session.sessionId) }
+                onForked(childId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                error = "复制会话失败：${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                forking = false
             }
         }
-        if (error != null) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "加载失败：$error",
-                    color = MaterialTheme.colorScheme.error,
-                    fontSize = 12.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = {
-                    error = null
-                    streamRetry++
-                }) { Text("重试") }
+    }
+
+    var lastAutoScrollSeq by remember(session.sessionId) { mutableStateOf(0L) }
+    LaunchedEffect(messages.lastOrNull()?.seq) {
+        val tail = messages.lastOrNull() ?: return@LaunchedEffect
+        if (tail.seq <= lastAutoScrollSeq) return@LaunchedEffect
+        lastAutoScrollSeq = tail.seq
+        val tailIndex = messages.size + (if (hasMore) 1 else 0) + (if (messages.isEmpty()) 1 else 0)
+        listState.animateScrollToItem(tailIndex)
+    }
+
+    val canSend = (input.isNotBlank() || pendingImage != null || pendingFile != null) && !sending
+    Box(Modifier.fillMaxSize().background(DshColors.BgBase)) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DshIconButton(R.drawable.lucide_ic_chevron_left, "返回列表", onBack, size = 40.dp, iconSize = 22.dp)
+                Column(Modifier.weight(1f).padding(start = 2.dp)) {
+                    Text(
+                        session.title,
+                        color = DshColors.TextPrimary,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(if (running || status.startsWith("已连接")) DshColors.Green else DshColors.TextCaption))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (running) "正在生成…" else status,
+                            color = DshColors.TextCaption,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                DshHeaderPill("网页", onWeb, iconRes = R.drawable.lucide_ic_globe)
+                Spacer(Modifier.width(4.dp))
+                DshIconButton(R.drawable.lucide_ic_ellipsis, "更多操作", onClick = { menuOpen = true }, iconSize = 20.dp)
             }
-            Spacer(Modifier.height(6.dp))
-        }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (hasMore) {
-                item(key = "load-older") {
-                    TextButton(
-                        enabled = !loadingOlder && oldestSeq != null,
+            Box(Modifier.fillMaxWidth().height(1.dp).background(DshColors.BorderL1))
+            if (error != null) {
+                DshErrorBanner(
+                    error ?: "",
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                    onRetry = { error = null; streamRetry++ },
+                )
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (hasMore) {
+                    item(key = "load-older") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            DshTextAction(
+                                if (loadingOlder) "加载中…" else "加载更早",
+                                onClick = {
+                                    val before = oldestSeq ?: return@DshTextAction
+                                    if (loadingOlder) return@DshTextAction
+                                    loadingOlder = true
+                                    scope.launch {
+                                        try {
+                                            val page = withContext(Dispatchers.IO) {
+                                                JSONObject(activity.loadOlder(session.sessionId, before))
+                                            }
+                                            val records = page.optJSONArray("records")
+                                            val older = parseRecords(records)
+                                            messages = (older + messages).distinctBy { it.seq }.sortedBy { it.seq }
+                                            val newOldest = minRecordSeq(records)
+                                            if (newOldest == null || newOldest >= before) {
+                                                hasMore = false
+                                            } else {
+                                                oldestSeq = newOldest
+                                                hasMore = page.optBoolean("hasMore")
+                                            }
+                                        } catch (ce: CancellationException) {
+                                            throw ce
+                                        } catch (t: Throwable) {
+                                            error = "加载更早失败：${t.message ?: t.javaClass.simpleName}"
+                                        } finally {
+                                            loadingOlder = false
+                                        }
+                                    }
+                                },
+                                color = DshColors.Accent,
+                                enabled = !loadingOlder && oldestSeq != null,
+                                fontSize = 12,
+                            )
+                        }
+                    }
+                }
+                if (messages.isEmpty()) {
+                    item(key = "empty") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = 56.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            DshWhaleMark(width = 42.dp, tint = DshColors.TextDim)
+                            Spacer(Modifier.height(12.dp))
+                            Text(status, color = DshColors.TextCaption, fontSize = 12.sp)
+                        }
+                    }
+                }
+                items(messages, key = { it.seq }) { message ->
+                    ChatMessageRow(activity, session.sessionId, message)
+                }
+                item(key = "tail") { Spacer(Modifier.height(1.dp)) }
+            }
+            if (running) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(DshColors.Green))
+                    Spacer(Modifier.width(7.dp))
+                    Text("正在生成…", color = DshColors.TextTertiary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    DshHeaderPill(
+                        "停止",
                         onClick = {
-                            val before = oldestSeq ?: return@TextButton
-                            if (loadingOlder) return@TextButton
-                            loadingOlder = true
                             scope.launch {
                                 try {
-                                    val page = withContext(Dispatchers.IO) {
-                                        JSONObject(activity.loadOlder(session.sessionId, before))
-                                    }
-                                    val records = page.optJSONArray("records")
-                                    val older = parseRecords(records)
-                                    messages = (older + messages).distinctBy { it.seq }.sortedBy { it.seq }
-                                    val newOldest = minRecordSeq(records)
-                                    if (newOldest == null || newOldest >= before) {
-                                        hasMore = false
-                                    } else {
-                                        oldestSeq = newOldest
-                                        hasMore = page.optBoolean("hasMore")
-                                    }
+                                    withContext(Dispatchers.IO) { activity.cancelSession(session.sessionId) }
+                                    running = false
                                 } catch (ce: CancellationException) {
                                     throw ce
                                 } catch (t: Throwable) {
-                                    error = "加载更早失败：${t.message ?: t.javaClass.simpleName}"
-                                } finally {
-                                    loadingOlder = false
+                                    error = "停止失败：${t.message ?: t.javaClass.simpleName}"
                                 }
                             }
                         },
-                    ) { Text(if (loadingOlder) "加载中…" else "加载更早") }
+                        iconRes = R.drawable.lucide_ic_square,
+                        borderColor = DshColors.BorderL2,
+                    )
                 }
             }
-            if (messages.isEmpty()) {
-                item {
-                    Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                }
-            }
-            items(messages, key = { it.seq }) { message ->
+            if (pending.isNotEmpty()) {
                 Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pending.forEach { interaction ->
+                        when (interaction.kind) {
+                            "approval/request" -> ApprovalCard(interaction) { valueJson -> submitAnswer(interaction, valueJson) }
+                            "user-questions/request" -> QuestionCard(interaction) { valueJson -> submitAnswer(interaction, valueJson) }
+                        }
+                    }
+                }
+            }
+            val attachedImage = pendingImage
+            val attachedFile = pendingFile
+            if (attachedImage != null || attachedFile != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (attachedImage != null) {
+                        AttachmentChip(
+                            iconRes = R.drawable.lucide_ic_image,
+                            label = attachedImage.name.ifBlank { "图片" },
+                            enabled = !sending,
+                            onRemove = { pendingImage = null },
+                        )
+                    }
+                    if (attachedFile != null) {
+                        AttachmentChip(
+                            iconRes = R.drawable.lucide_ic_file_text,
+                            label = attachedFile.name,
+                            enabled = !sending,
+                            onRemove = { pendingFile = null },
+                        )
+                    }
+                }
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(top = 6.dp, bottom = 8.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(DshColors.Surface)
+                    .border(1.dp, DshColors.BorderL2, RoundedCornerShape(28.dp))
+                    .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 8.dp),
+            ) {
+                DshTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
+                    placeholder = "给这个会话发消息…",
+                    maxLines = 6,
+                    textStyle = TextStyle(fontSize = 15.sp, lineHeight = 24.sp, color = DshColors.TextPrimary),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DshIconButton(
+                        iconRes = R.drawable.lucide_ic_plus,
+                        contentDescription = "添加附件",
+                        onClick = { attachMenuOpen = true },
+                        enabled = !sending,
+                        tint = DshColors.TextPrimary,
+                        background = DshColors.Selector,
+                        size = 32.dp,
+                        iconSize = 17.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    DshHeaderPill(
+                        text = if (steerMode) "发送方式：插话" else "发送方式：排队",
+                        onClick = { steerMode = !steerMode },
+                        enabled = !sending,
+                        color = DshColors.TextSecondary,
+                        borderColor = DshColors.BorderL1,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) DshColors.Accent else DshColors.Elevated)
+                            .clickable(enabled = canSend) {
+                                val text = input.trim()
+                                val image = pendingImage
+                                val file = pendingFile
+                                if (!canSend) return@clickable
+                                sending = true
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            val content = JSONArray()
+                                            if (text.isNotEmpty()) {
+                                                content.put(JSONObject().put("type", "text").put("text", text))
+                                            }
+                                            if (image != null) {
+                                                content.put(
+                                                    JSONObject()
+                                                        .put("type", "image")
+                                                        .put("mediaType", image.mime)
+                                                        .put("data", image.base64)
+                                                        .put("name", image.name),
+                                                )
+                                            }
+                                            if (file != null) {
+                                                val receipt = activity.uploadFile(session.sessionId, file.base64, file.name)
+                                                content.put(
+                                                    JSONObject()
+                                                        .put("type", "file")
+                                                        .put("receiptId", receipt),
+                                                )
+                                            }
+                                            activity.sendPromptContent(
+                                                session.sessionId,
+                                                content.toString(),
+                                                if (steerMode) "steer" else "queue",
+                                            )
+                                        }
+                                        input = ""
+                                        pendingImage = null
+                                        pendingFile = null
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (t: Throwable) {
+                                        error = "发送失败：${t.message ?: t.javaClass.simpleName}"
+                                    } finally {
+                                        sending = false
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.lucide_ic_arrow_up),
+                            contentDescription = "发送",
+                            tint = if (canSend) Color.White else DshColors.TextCaption,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (menuOpen) {
+            DshSheet(onDismiss = { menuOpen = false }) {
+                DshSheetTitle("会话")
+                DshSheetAction(R.drawable.lucide_ic_pencil, "重命名会话", onClick = {
+                    menuOpen = false
+                    renameInput = session.title
+                    renameOpen = true
+                })
+                DshSheetAction(
+                    R.drawable.lucide_ic_copy,
+                    if (forking) "复制中…" else "复制会话",
+                    onClick = { menuOpen = false; forkSession() },
+                    enabled = !forking,
+                )
+                DshSheetAction(R.drawable.lucide_ic_globe, "在网页中打开", onClick = { menuOpen = false; onWeb() })
+                DshSheetAction(R.drawable.lucide_ic_x, "关闭原生界面", onClick = { menuOpen = false; onClose() }, tint = DshColors.TextSecondary)
+            }
+        }
+        if (renameOpen) {
+            DshSheet(onDismiss = { if (!renaming) renameOpen = false }) {
+                DshSheetTitle("重命名会话")
+                Box(
                     Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-                        .padding(10.dp),
+                        .padding(horizontal = 2.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DshColors.BgBase)
+                        .border(1.dp, DshColors.BorderL2, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Text(
-                        text = "#${message.seq} ${message.role}",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    DshTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "输入新的会话标题",
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, color = DshColors.TextPrimary),
                     )
-                    Spacer(Modifier.height(4.dp))
-                    MarkdownContent(message.text)
-                    message.images.forEach { imageRef ->
-                        NativeAttachmentImage(activity, session.sessionId, imageRef)
-                    }
                 }
-            }
-        }
-        if (running) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("正在生成…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                TextButton(onClick = {
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) { activity.cancelSession(session.sessionId) }
-                            running = false
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (t: Throwable) {
-                            error = "停止失败：${t.message ?: t.javaClass.simpleName}"
-                        }
-                    }
-                }) { Text("停止生成") }
-            }
-        }
-        if (pending.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            pending.forEach { interaction ->
-                when (interaction.kind) {
-                    "approval/request" -> ApprovalCard(interaction) { valueJson ->
-                        submitAnswer(interaction, valueJson)
-                    }
-                    "user-questions/request" -> QuestionCard(interaction) { valueJson ->
-                        submitAnswer(interaction, valueJson)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        val attachedImage = pendingImage
-        val attachedFile = pendingFile
-        if (attachedImage == null && attachedFile == null) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = !sending, onClick = { imagePicker.launch("image/" + "*") }) { Text("添加图片") }
-                TextButton(enabled = !sending, onClick = { filePicker.launch("*" + "/" + "*") }) { Text("添加文件") }
-            }
-        } else {
-            if (attachedImage == null) {
-                TextButton(enabled = !sending, onClick = { imagePicker.launch("image/" + "*") }) { Text("添加图片") }
-            } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "图片：${attachedImage.name} (${attachedImage.mime})",
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DshSecondaryButton("取消", onClick = { renameOpen = false }, enabled = !renaming, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    DshPrimaryButton(
+                        if (renaming) "保存中…" else "保存",
+                        onClick = { saveRename() },
+                        enabled = !renaming && renameInput.isNotBlank(),
                         modifier = Modifier.weight(1f),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
-                    TextButton(enabled = !sending, onClick = { imagePicker.launch("image/" + "*") }) { Text("更换") }
-                    TextButton(enabled = !sending, onClick = { pendingImage = null }) { Text("移除") }
-                }
-            }
-            if (attachedFile == null) {
-                TextButton(enabled = !sending, onClick = { filePicker.launch("*" + "/" + "*") }) { Text("添加文件") }
-            } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "文件：${attachedFile.name}",
-                        modifier = Modifier.weight(1f),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    TextButton(enabled = !sending, onClick = { filePicker.launch("*" + "/" + "*") }) { Text("更换") }
-                    TextButton(enabled = !sending, onClick = { pendingFile = null }) { Text("移除") }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(enabled = !sending, onClick = { steerMode = !steerMode }) {
-                Text(if (steerMode) "发送方式：插话（steer）" else "发送方式：排队（queue）")
+        if (attachMenuOpen) {
+            DshSheet(onDismiss = { attachMenuOpen = false }) {
+                DshSheetTitle("添加附件")
+                DshSheetAction(R.drawable.lucide_ic_image, "添加图片", onClick = {
+                    attachMenuOpen = false
+                    imagePicker.launch("image/" + "*")
+                })
+                DshSheetAction(R.drawable.lucide_ic_file_plus, "添加文件", onClick = {
+                    attachMenuOpen = false
+                    filePicker.launch("*" + "/" + "*")
+                })
             }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("给这个会话发消息…") },
-                maxLines = 4,
-            )
-            Spacer(Modifier.fillMaxWidth(0.02f))
-            Button(
-                enabled = (input.isNotBlank() || pendingImage != null || pendingFile != null) && !sending,
-                onClick = {
-                    val text = input.trim()
-                    val image = pendingImage
-                    val file = pendingFile
-                    if ((text.isEmpty() && image == null && file == null) || sending) return@Button
-                    sending = true
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                val content = JSONArray()
-                                if (text.isNotEmpty()) {
-                                    content.put(JSONObject().put("type", "text").put("text", text))
-                                }
-                                if (image != null) {
-                                    content.put(
-                                        JSONObject()
-                                            .put("type", "image")
-                                            .put("mediaType", image.mime)
-                                            .put("data", image.base64)
-                                            .put("name", image.name),
-                                    )
-                                }
-                                if (file != null) {
-                                    val receipt = activity.uploadFile(session.sessionId, file.base64, file.name)
-                                    content.put(
-                                        JSONObject()
-                                            .put("type", "file")
-                                            .put("receiptId", receipt),
-                                    )
-                                }
-                                activity.sendPromptContent(
-                                    session.sessionId,
-                                    content.toString(),
-                                    if (steerMode) "steer" else "queue",
-                                )
-                            }
-                            input = ""
-                            pendingImage = null
-                            pendingFile = null
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (t: Throwable) {
-                            error = "发送失败：${t.message ?: t.javaClass.simpleName}"
-                        } finally {
-                            sending = false
-                        }
-                    }
-                },
-            ) { Text("发送") }
         }
     }
 }
+
+@Composable
+private fun AttachmentChip(iconRes: Int, label: String, enabled: Boolean, onRemove: () -> Unit) {
+    Row(
+        Modifier.height(30.dp).clip(RoundedCornerShape(9.dp)).background(DshColors.Selector).padding(start = 8.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(iconRes), contentDescription = null, tint = DshColors.TextSecondary, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = DshColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 190.dp))
+        DshIconButton(R.drawable.lucide_ic_x, "移除附件", onRemove, enabled = enabled, size = 24.dp, iconSize = 13.dp, tint = DshColors.TextTertiary)
+    }
+}
+
+@Composable
+private fun ChatMessageRow(activity: NativeClientActivity, sessionId: String, message: NativeMessage) {
+    when (message.role) {
+        "你" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Column(Modifier.widthIn(max = 310.dp), horizontalAlignment = Alignment.End) {
+                if (message.text.isNotBlank()) {
+                    Column(
+                        Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(DshColors.Surface)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Text(message.text, color = DshColors.TextPrimary, fontSize = 15.sp, lineHeight = 22.sp)
+                    }
+                }
+                message.images.forEach { imageRef ->
+                    NativeAttachmentImage(activity, sessionId, imageRef, Modifier.fillMaxWidth().padding(top = 6.dp))
+                }
+            }
+        }
+        "助手" -> Column(Modifier.fillMaxWidth()) {
+            if (message.text.isNotBlank()) DshMarkdown(message.text)
+            message.images.forEach { imageRef ->
+                NativeAttachmentImage(activity, sessionId, imageRef, Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        }
+        else -> Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.Top) {
+            Box(
+                Modifier.padding(top = 1.dp).size(18.dp).clip(RoundedCornerShape(6.dp)).background(DshColors.Selector),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lucide_ic_wrench), contentDescription = null, tint = DshColors.TextTertiary, modifier = Modifier.size(11.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                message.text.ifBlank { "工具调用" },
+                color = DshColors.TextTertiary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.weight(1f),
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ApprovalCard(interaction: NativeInteraction, onAnswer: (String) -> Unit) {
     val request = interaction.request
@@ -1328,20 +1693,27 @@ private fun ApprovalCard(interaction: NativeInteraction, onAnswer: (String) -> U
     Column(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-            .padding(10.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(DshColors.Surface)
+            .border(1.dp, DshColors.BorderL2, RoundedCornerShape(16.dp))
+            .padding(14.dp),
     ) {
-        Text("需要你的批准", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(4.dp))
-        Text("工具：$tool", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.lucide_ic_shield_alert), contentDescription = null, tint = DshColors.Accent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("需要你的批准", color = DshColors.TextTertiary, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(tool, color = DshColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         if (reason.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
-            Text(reason, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(reason, color = DshColors.TextTertiary, fontSize = 12.sp, lineHeight = 19.sp)
         }
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = { onAnswer(JSONObject.quote("allowed-once")) }) { Text("允许一次") }
-            TextButton(onClick = { onAnswer(JSONObject.quote("rejected")) }) { Text("拒绝") }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            DshPrimaryButton("允许一次", onClick = { onAnswer(JSONObject.quote("allowed-once")) }, modifier = Modifier.weight(1f), iconRes = R.drawable.lucide_ic_check)
+            Spacer(Modifier.width(8.dp))
+            DshSecondaryButton("拒绝", onClick = { onAnswer(JSONObject.quote("rejected")) }, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -1355,10 +1727,16 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
     Column(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-            .padding(10.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(DshColors.Surface)
+            .border(1.dp, DshColors.BorderL2, RoundedCornerShape(16.dp))
+            .padding(14.dp),
     ) {
-        Text("需要你的回答", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.lucide_ic_message_circle), contentDescription = null, tint = DshColors.Accent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("需要你的回答", color = DshColors.TextTertiary, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp)
+        }
         for (i in 0 until questions.length()) {
             val question = questions.optJSONObject(i) ?: continue
             val qid = question.optString("id")
@@ -1366,14 +1744,15 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
             val header = question.optString("header")
             val title = question.optString("question")
             val detail = question.optString("detail")
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(10.dp))
             if (header.isNotBlank()) {
-                Text(header, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(header, color = DshColors.TextCaption, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp)
+                Spacer(Modifier.height(3.dp))
             }
-            Text(title, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text(title, color = DshColors.TextPrimary, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
             if (detail.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(3.dp))
+                Text(detail, color = DshColors.TextTertiary, fontSize = 12.sp, lineHeight = 19.sp)
             }
             val options = question.optJSONArray("options")
             if (options != null && options.length() > 0) {
@@ -1385,34 +1764,63 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
                     val description = option.optString("description")
                     val selectedLabels = selected[qid].orEmpty()
                     val isSelected = label in selectedLabels
-                    TextButton(onClick = {
-                        val next = if (multiSelect) {
-                            if (isSelected) selectedLabels - label else selectedLabels + label
-                        } else {
-                            listOf(label)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isSelected) Color(0x267AAAFF) else DshColors.BgBase)
+                            .border(1.dp, if (isSelected) Color(0x667AAAFF) else DshColors.BorderL1, RoundedCornerShape(12.dp))
+                            .clickable {
+                                val next = if (multiSelect) {
+                                    if (isSelected) selectedLabels - label else selectedLabels + label
+                                } else {
+                                    listOf(label)
+                                }
+                                selected = selected + (qid to next)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        if (isSelected) {
+                            Icon(painterResource(R.drawable.lucide_ic_check), contentDescription = null, tint = DshColors.Accent, modifier = Modifier.padding(top = 2.dp).size(14.dp))
+                            Spacer(Modifier.width(6.dp))
                         }
-                        selected = selected + (qid to next)
-                    }) {
-                        Text(
-                            (if (isSelected) "✓ " else "") + label +
-                                if (description.isNotBlank()) "\n$description" else "",
-                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(label, color = DshColors.TextPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                            if (description.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(description, color = DshColors.TextTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                            }
+                        }
                     }
                 }
                 if (selected[qid].orEmpty().isEmpty()) answered = false
             } else {
-                OutlinedTextField(
-                    value = custom[qid] ?: "",
-                    onValueChange = { custom = custom + (qid to it) },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("输入回答…") },
-                )
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DshColors.BgBase)
+                        .border(1.dp, DshColors.BorderL1, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    DshTextField(
+                        value = custom[qid] ?: "",
+                        onValueChange = { custom = custom + (qid to it) },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "输入回答…",
+                        maxLines = 4,
+                        textStyle = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, color = DshColors.TextPrimary),
+                    )
+                }
                 if (custom[qid].isNullOrBlank()) answered = false
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Button(
-            enabled = questions.length() > 0 && answered,
+        Spacer(Modifier.height(12.dp))
+        DshPrimaryButton(
+            text = "提交回答",
             onClick = {
                 val answers = JSONArray()
                 for (i in 0 until questions.length()) {
@@ -1428,132 +1836,18 @@ private fun QuestionCard(interaction: NativeInteraction, onSubmit: (String) -> U
                 }
                 onSubmit(JSONObject().put("answers", answers).toString())
             },
-        ) { Text("提交回答") }
+            enabled = questions.length() > 0 && answered,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
-}
-@Composable
-private fun MarkdownText(
-    spans: List<MarkdownSpan>,
-    fontSize: TextUnit,
-    color: Color,
-    forceBold: Boolean = false,
-) {
-    val annotated = buildAnnotatedString {
-        spans.forEach { span ->
-            val start = length
-            append(span.text)
-            val end = length
-            if (span.bold || forceBold) {
-                addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, end)
-            }
-            if (span.italic) {
-                addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, end)
-            }
-            if (span.code) {
-                addStyle(SpanStyle(fontFamily = FontFamily.Monospace), start, end)
-            }
-        }
-    }
-    Text(annotated, fontSize = fontSize, color = color)
 }
 
-@Composable
-private fun MarkdownContent(source: String) {
-    val blocks = remember(source) { parseMarkdown(source) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        blocks.forEach { block ->
-            when (block) {
-                is MarkdownBlock.Paragraph -> MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
-                is MarkdownBlock.Heading -> MarkdownText(
-                    block.spans,
-                    when (block.level) {
-                        1 -> 18.sp
-                        2 -> 16.sp
-                        else -> 14.sp
-                    },
-                    MaterialTheme.colorScheme.onSurface,
-                    forceBold = true,
-                )
-                is MarkdownBlock.CodeBlock -> Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF1A1A21), RoundedCornerShape(8.dp))
-                        .padding(8.dp),
-                ) {
-                    if (block.language.isNotBlank()) {
-                        Text(
-                            block.language,
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                    Text(
-                        block.code,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-                is MarkdownBlock.BulletItem -> Row(Modifier.fillMaxWidth()) {
-                    Text("• ", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Box(Modifier.weight(1f)) {
-                        MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-                is MarkdownBlock.OrderedItem -> Row(Modifier.fillMaxWidth()) {
-                    Text("${block.number}. ", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Box(Modifier.weight(1f)) {
-                        MarkdownText(block.spans, 14.sp, MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-        }
-    }
-}
-@Composable
-private fun WorkspacePicker(
-    workspaces: List<NativeWorkspace>,
-    busy: Boolean,
-    onPick: (String) -> Unit,
-    onDefault: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    Column(Modifier.fillMaxSize()) {
-        Text("选择工作区", fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
-        Spacer(Modifier.height(4.dp))
-        Text("新会话将归属到选中的工作区；也可以跳过，使用服务端默认目录。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(10.dp))
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(workspaces, key = { it.workspaceId }) { workspace ->
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-                        .clickable(enabled = !busy) { onPick(workspace.workspaceId) }
-                        .padding(12.dp),
-                ) {
-                    Text(workspace.title, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (workspace.path.isNotBlank() && workspace.path != workspace.title) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(workspace.path, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Button(enabled = !busy, onClick = onDefault) { Text("不指定（默认）") }
-            Spacer(Modifier.fillMaxWidth(0.02f))
-            TextButton(enabled = !busy, onClick = onCancel) { Text("取消") }
-        }
-    }
-}
 @Composable
 private fun NativeAttachmentImage(
     activity: NativeClientActivity,
     sessionId: String,
     ref: NativeImageRef,
+    modifier: Modifier = Modifier,
 ) {
     var bitmap by remember(ref.attachmentJson) { mutableStateOf<Bitmap?>(null) }
     var loading by remember(ref.attachmentJson) { mutableStateOf(true) }
@@ -1573,15 +1867,15 @@ private fun NativeAttachmentImage(
         Image(
             bitmap = loaded.asImageBitmap(),
             contentDescription = ref.name.ifBlank { "图片" },
-            modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp).padding(top = 4.dp),
+            modifier = modifier.heightIn(max = 240.dp).clip(RoundedCornerShape(14.dp)),
             contentScale = ContentScale.Fit,
         )
     } else {
         Text(
             if (loading) "正在加载图片…" else "图片不可用",
-            fontSize = 10.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
+            color = DshColors.TextCaption,
+            fontSize = 11.sp,
+            modifier = modifier.padding(top = 4.dp),
         )
     }
 }

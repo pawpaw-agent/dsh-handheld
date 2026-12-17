@@ -54,19 +54,20 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 连上隧道并取得 token 后，在连接屏品牌行点 **「原生（实验）」** 进入；WebView 主流程不变，随时「关闭」回到连接屏。
 连接成功（手动或冷启动自动恢复）后**默认直接进入原生界面**；连接屏的 **「连接后直接使用原生界面（实验）」** 开关默认开启，关闭后连接成功则改回打开 WebView。原生页头部 **「网页」** 按钮可随时切回 WebView 降级模式（设置页、终端、语音等尚未在原生页实现的功能仍可用网页完成）。
 
+原生页视觉按 dsh web 的深色主题重做（设计 token 取自 MIT 许可的 `@deepseek-ai/dsh-client-ui-theme`）：背景 `#151517`、侧栏 `#1B1B1C`、气泡/输入卡 `#2C2C2E`、选择器 `#353638`、浮起面 `#43454A`、强调蓝 `#7AAAFF`；圆角 12/20/28；用户消息右侧圆角气泡、助手消息全宽 Markdown、工具调用为紧凑灰色行；输入区是 28dp 圆角面板（`+` 附件菜单、发送方式、圆形蓝色发送键），键盘弹出时自动避让；会话列表、搜索、工作区选择、会话菜单、重命名均为独立页面或底部 sheet。
+
 当前原生页已实现：
 - **会话列表** — `session/list` 加载，订阅 `$events` 实时应用 `api-session/added|removed|status|activity` 事件；支持手动刷新。
-- **会话聊天** — `session/follow` WebSocket 流解析 snapshot / event，渲染 user / assistant / tool 消息；消息支持轻量 Markdown（标题、列表、引用、代码块、行内粗体/斜体/代码）。
-- **发送与停止** — 输入框调用 `session/prompt(queue)`；按 `turn/start` / `turn/end` 跟踪生成状态，运行中可「停止生成」调用 `session/cancel`。
+- **会话聊天** — `session/follow` WebSocket 流解析 snapshot / event，渲染 user / assistant / tool 消息；助手消息用 [multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer)（Material3 / GFM）渲染，代码块由 [Highlights](https://github.com/SnipMeDev/Highlights) 语法高亮（带语言标签与复制按钮）。
+- **发送与停止** — 输入框调用 `session/prompt(queue/steer)`；按 `turn/start` / `turn/end` 跟踪生成状态，运行中可「停止」调用 `session/cancel`。
 - **历史分页** — 按 snapshot 的 `hasMore` / `cursor`，顶部「加载更早」通过 `session/events(beforeSeq)` 前插旧消息。
 - **审批与用户提问** — 订阅 `$events` 的 waterfall，显示「允许一次 / 拒绝」或问题选项/自由文本卡片，通过 `$events/result` 回执；其它 waterfall 自动回 `next`。
 - **新建会话** — 读取 `workspace/follow` baseline 选择工作区（或默认目录）后 `session/create`。
-- **会话操作** — 打开会话先读 `session/state` 初始 running；支持重命名（`session/rename`）与复制会话（`session/fork` 最新完整轮次前缀）。
+- **会话操作** — 打开会话先读 `session/state` 初始 running；「⋯」菜单支持重命名（`session/rename`）与复制会话（`session/fork` 最新完整轮次前缀）。
 - **搜索** — `session/search` 内容搜索；服务端未启用索引时回退本地标题/路径匹配并提示。
-- **附件** — 图片（base64 `image` part，发送后在消息中通过 `session/attachment` 拉取并渲染）与文件（`fileUploads/upload` 取 `receiptId` 后用 `file` part）。
-- **发送方式** — 输入区可切换 `queue` / `steer` 发送模式。
+- **附件** — `+` 菜单选择图片（base64 `image` part，发送后在消息中通过 `session/attachment` 拉取并渲染）与文件（`fileUploads/upload` 取 `receiptId` 后用 `file` part）。
 
-已知限制：原生模式仍需先在连接屏建立隧道与 token；已支持图片/文件附件，但语音、终端、设置页等仍依赖 WebView 降级；且尚未在真机全面回归。
+已知限制：原生模式仍需先在连接屏建立隧道与 token；审批/用户提问卡片已迁移新样式但本轮模拟器回归未触发（自动放行的 bash 调用未走审批）；语音、终端、设置页等仍依赖 WebView 降级；且尚未在真机全面回归。
 
 ## Rust 核心
 
@@ -124,6 +125,11 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 工具链：AGP 9.4（内置 Kotlin 2.2.10）、JDK 17、compileSdk 36、targetSdk 35、minSdk 26。
 
 - Compose 原生 UI：Compose BOM 2026.06.01、activity-compose 1.12.4、Material3、coroutines-android 1.10.2。
+- 原生 UI 开源组件（均按当前 AGP 9 内置 Kotlin 2.2.10 选版本，升级前先验证 Kotlin metadata 兼容性）：
+  - `com.mikepenz:multiplatform-markdown-renderer-m3:0.38.1` + `multiplatform-markdown-renderer-code:0.38.1`（Apache-2.0；0.39+ 由 Kotlin 2.3/2.4 编译，当前工具链不可消费）
+  - `dev.snipme:highlights:1.2.0`（Apache-2.0，Markdown 代码块语法高亮）
+  - 图标：从 `com.composables:icons-lucide-android:2.2.1`（ISC）中只抽取所需 Lucide VectorDrawable 到 `res/drawable/lucide_ic_*.xml`，不引入整包依赖
+  - 字体：Montserrat SemiBold/Medium（品牌字）与 JetBrains Mono Regular（代码），SIL OFL 1.1；许可证文本见 `android/app/src/main/assets/licenses/`
 - `androidx.core:core-ktx:1.18.0`（compileSdk 36 下的上限；1.19.0 需要 compileSdk 37，单列一步升级）。
 - Rust core：UniFFI 0.33、russh、tokio、reqwest、tokio-tungstenite、serde_json、uuid；JNA AAR 加载 `libdsh_core.so`。
 - `targetSdk`/`compileSdk`/R8 等历史升级记录与限制见 [`docs/known-issues.md`](docs/known-issues.md) 与 [`docs/releasing.md`](docs/releasing.md)。
@@ -175,12 +181,12 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 android/
   app/                         # App 本体（唯一模块）
     src/main/java/com/dshhandheld/
-      app/                     # MainActivity（连接屏 + WebView 壳）/ NativeClientActivity（Compose 实验原生页）/ DshApp / HostSwitcher / SshConfig+SshHosts / TokenFetcher / MarkdownRenderer / WebZoom …
+      app/                     # MainActivity（连接屏 + WebView 壳）/ NativeClientActivity（Compose 原生页）/ DshWebDesign（web 风格设计系统与组件）/ DshApp / HostSwitcher / SshConfig+SshHosts / TokenFetcher / WebZoom …
       core/                    # RustCore：UniFFI 生成绑定的薄包装
       uniffi/                  # 生成的 Kotlin 绑定（scripts/gen-rust-bindings.sh，勿手改）
       protocol/                # SshTunnel（Rust SshSession 编排）/ HarnessEventsClient
       diag/                    # DiagLog
-    src/test/                  # JVM 单测：配置/多主机/token 候选/失败提示/隧道判定/Markdown 解析等
+    src/test/                  # JVM 单测：配置/多主机/token 候选/失败提示/隧道判定等
 rust/
   dsh-core/                    # Rust 核心：SSH 隧道 + dsh 协议客户端（UniFFI 导出）
   dsh-core/src/bin/            # uniffi-bindgen
@@ -205,6 +211,11 @@ APK 里实际打包的第三方组件（当前）：
 | `androidx.core:core-ktx` | Apache-2.0 | Gradle 依赖 |
 | Compose / activity-compose / coroutines | Apache-2.0 | Gradle 依赖 |
 | JNA (`net.java.dev.jna:jna`) | Apache-2.0 / LGPL-2.1 双许可 | Gradle 依赖 |
+| `multiplatform-markdown-renderer` / `-code` / `org.jetbrains:markdown` | Apache-2.0 | Gradle 依赖 |
+| `dev.snipme:highlights` | Apache-2.0 | Gradle 依赖 |
+| Lucide icons（只抽取所需 VectorDrawable） | ISC | `res/drawable/lucide_ic_*.xml`、`assets/licenses/License-Lucide-ISC.txt` |
+| Montserrat | SIL OFL 1.1 | `res/font/montserrat_*.ttf`、`assets/licenses/OFL-Montserrat.txt` |
+| JetBrains Mono | SIL OFL 1.1 | `res/font/jetbrains_mono_regular.ttf`、`assets/licenses/OFL-JetBrainsMono.txt` |
 | Rust 核心及其 crates | 本项目 GPL-3.0；第三方 crates 许可证见 `rust/Cargo.lock` 与各自包内声明 | `libdsh_core.so` |
 
 旧版随 APK 打包的 Dropbear 二进制及其许可证文本已随 Rust SSH 内核替换移除。

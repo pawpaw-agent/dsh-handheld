@@ -172,6 +172,13 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // 参考 dsh web 重做原生 UI 所需的开源组件（版本兼容性见 docs）：
+    // - markdown-renderer 0.38.1：最后一个用 Kotlin 2.2.x 编译的稳定版（0.39+ 是 Kotlin 2.3/2.4，
+    //   与 AGP 9 内置 Kotlin 2.2.10 不兼容）；-code 模块内部用 Highlights 做代码高亮。
+    // - highlights 1.2.0：Kotlin 2.2.0 编译，兼容。
+    implementation("com.mikepenz:multiplatform-markdown-renderer-m3:0.38.1")
+    implementation("com.mikepenz:multiplatform-markdown-renderer-code:0.38.1")
+    implementation("dev.snipme:highlights:1.2.0")
     // Rust 核心的 UniFFI Kotlin 绑定运行在 JNA 上；AAR 自带 Android 侧的 libjnidispatch。
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     // 单测（JVM，不进 APK）。org.json 是**必须**的：它在 Android 上是框架提供的类，
