@@ -120,9 +120,9 @@ class NativeClientActivity : ComponentActivity() {
         val result = ArrayList<NativeSearchItem>(items.length())
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
-            val sessionId = item.optString("sessionId")
+            val sessionId = jsonText(item, "sessionId")
             if (sessionId.isEmpty()) continue
-            result += NativeSearchItem(sessionId, item.optString("snippet"))
+            result += NativeSearchItem(sessionId, jsonText(item, "snippet"))
         }
         return result
     }
@@ -177,12 +177,12 @@ class NativeClientActivity : ComponentActivity() {
                             val result = ArrayList<NativeWorkspace>(items.length())
                             for (i in 0 until items.length()) {
                                 val item = items.optJSONObject(i) ?: continue
-                                val workspaceId = item.optString("workspaceId")
+                                val workspaceId = jsonText(item, "workspaceId")
                                 if (workspaceId.isEmpty()) continue
-                                val path = item.optString("path")
+                                val path = jsonText(item, "path")
                                 result += NativeWorkspace(
                                     workspaceId = workspaceId,
-                                    title = item.optString("title").ifBlank { path },
+                                    title = jsonText(item, "title").ifBlank { path },
                                     path = path,
                                 )
                             }
@@ -206,7 +206,7 @@ class NativeClientActivity : ComponentActivity() {
 
     fun renameSession(sessionId: String, title: String): String {
         val root = JSONObject(ensureClient().sessionRename(sessionId, title))
-        return root.optString("title").ifBlank { title }
+        return jsonText(root, "title").ifBlank { title }
     }
 
     fun forkSession(sessionId: String): String {
@@ -234,15 +234,21 @@ data class NativeSessionItem(
     val updatedAt: Long,
 )
 
+private fun jsonText(obj: JSONObject?, key: String): String {
+    if (obj == null || obj.isNull(key)) return ""
+    val value = obj.optString(key, "").trim()
+    return if (value == "null") "" else value
+}
+
 private fun parseSessionSummary(item: JSONObject): NativeSessionItem? {
     val projections = item.optJSONObject("projections")?.optJSONObject("values")
-    val title = projections?.optString("title").orEmpty().trim()
-    val sessionId = item.optString("sessionId")
+    val title = jsonText(projections, "title")
+    val sessionId = jsonText(item, "sessionId")
     if (sessionId.isEmpty()) return null
     return NativeSessionItem(
         sessionId = sessionId,
         title = title.ifEmpty { sessionId },
-        cwd = item.optString("cwd"),
+        cwd = jsonText(item, "cwd"),
         running = item.optBoolean("running"),
         blank = item.optBoolean("blank"),
         updatedAt = item.optLong("updatedAt"),
@@ -347,22 +353,22 @@ private fun parseContent(message: JSONObject?): ParsedContent {
     val images = ArrayList<NativeImageRef>()
     for (i in 0 until content.length()) {
         val block = content.optJSONObject(i) ?: continue
-        when (block.optString("type")) {
-            "text" -> out.append(block.optString("text"))
+        when (jsonText(block, "type")) {
+            "text" -> out.append(jsonText(block, "text"))
             "image" -> {
                 val attachment = block.optJSONObject("attachment")
                 if (attachment != null) {
-                    images += NativeImageRef(attachment.toString(), attachment.optString("name"))
+                    images += NativeImageRef(attachment.toString(), jsonText(attachment, "name"))
                 } else {
                     out.append("[图片]")
                 }
             }
             "file" -> out.append("[文件]")
             "reasoning" -> {
-                val reasoning = block.optString("text").trim()
+                val reasoning = jsonText(block, "text")
                 if (reasoning.isNotEmpty()) out.append(reasoning).append("\n")
             }
-            "tool-call" -> out.append("[调用 ").append(block.optString("name")).append("]")
+            "tool-call" -> out.append("[调用 ").append(jsonText(block, "name")).append("]")
         }
     }
     return ParsedContent(out.toString().trim(), images)
@@ -376,9 +382,14 @@ private fun parseEventRecord(record: JSONObject): NativeMessage? {
     val data = event.optJSONObject("data")
     return when (type) {
         "user/message" -> {
-            val parsed = parseContent(data)
-            if (parsed.text.isEmpty() && parsed.images.isEmpty()) null
-            else NativeMessage(seq, "你", parsed.text, parsed.images)
+            val sourceKind = jsonText(data?.optJSONObject("source"), "kind")
+            if (sourceKind != "user" && sourceKind != "user-question-reply") {
+                null
+            } else {
+                val parsed = parseContent(data)
+                if (parsed.text.isEmpty() && parsed.images.isEmpty()) null
+                else NativeMessage(seq, "你", parsed.text, parsed.images)
+            }
         }
         "assistant/message" -> {
             val parsed = parseContent(data?.optJSONObject("message"))
@@ -386,8 +397,8 @@ private fun parseEventRecord(record: JSONObject): NativeMessage? {
             else NativeMessage(seq, "助手", parsed.text, parsed.images)
         }
         "tool/call" -> {
-            val name = data?.optString("name").orEmpty()
-            val args = data?.optString("arguments").orEmpty()
+            val name = jsonText(data, "name")
+            val args = jsonText(data, "arguments")
             if (name.isEmpty()) null else NativeMessage(seq, "工具", "调用 $name  $args".trim().take(400))
         }
         "tool/result" -> {
@@ -401,7 +412,7 @@ private fun parseEventRecord(record: JSONObject): NativeMessage? {
 private fun titleFromRecord(record: JSONObject): String? {
     val event = record.optJSONObject("event") ?: return null
     if (event.optString("type") != "session/title") return null
-    val title = event.optJSONObject("data")?.optString("title").orEmpty().trim()
+    val title = jsonText(event.optJSONObject("data"), "title")
     return title.ifEmpty { null }
 }
 
@@ -820,6 +831,7 @@ private fun SessionChatScreen(
     var pendingImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
     var pendingFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
     var steerMode by remember(session.sessionId) { mutableStateOf(false) }
+    var streamRetry by remember(session.sessionId) { mutableIntStateOf(0) }
     var renameOpen by remember(session.sessionId) { mutableStateOf(false) }
     var renameInput by remember(session.sessionId) { mutableStateOf(session.title) }
     var renaming by remember(session.sessionId) { mutableStateOf(false) }
@@ -884,7 +896,9 @@ private fun SessionChatScreen(
             }
         }
     }
-    LaunchedEffect(session.sessionId) {
+    LaunchedEffect(session.sessionId, streamRetry) {
+        error = null
+        status = "正在连接会话流…"
         var stream: DshStream? = null
         try {
             val initialState = withContext(Dispatchers.IO) {
@@ -945,7 +959,7 @@ private fun SessionChatScreen(
         }
     }
 
-    LaunchedEffect(session.sessionId + ":events") {
+    LaunchedEffect(session.sessionId + ":events", streamRetry) {
         var stream: DshStream? = null
         try {
             stream = withContext(Dispatchers.IO) { activity.openEvents() }
@@ -1082,7 +1096,18 @@ private fun SessionChatScreen(
             }
         }
         if (error != null) {
-            Text("加载失败：$error", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "加载失败：$error",
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    error = null
+                    streamRetry++
+                }) { Text("重试") }
+            }
             Spacer(Modifier.height(6.dp))
         }
         LazyColumn(
