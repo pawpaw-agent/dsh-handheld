@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1100,6 +1101,8 @@ private fun SessionChatScreen(
     var pendingFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
     var steerMode by remember(session.sessionId) { mutableStateOf(false) }
     var streamRetry by remember(session.sessionId) { mutableIntStateOf(0) }
+    // 任一会话流（follow / $events）断开时置 true；由下方自动重试 effect 统一恢复。
+    var streamDown by remember(session.sessionId) { mutableStateOf(false) }
     var menuOpen by remember(session.sessionId) { mutableStateOf(false) }
     var renameOpen by remember(session.sessionId) { mutableStateOf(false) }
     var attachMenuOpen by remember(session.sessionId) { mutableStateOf(false) }
@@ -1173,6 +1176,7 @@ private fun SessionChatScreen(
     }
     LaunchedEffect(session.sessionId, streamRetry, activity.clientGeneration) {
         error = null
+        streamDown = false
         status = "正在连接会话流…"
         var stream: DshStream? = null
         try {
@@ -1217,10 +1221,13 @@ private fun SessionChatScreen(
                     }
                     is DshStreamEvent.Error -> {
                         error = "会话流错误：${event.code}: ${event.message}"
+                        status = "会话流断开，正在自动重试…"
+                        streamDown = true
                         break
                     }
                     DshStreamEvent.End -> {
                         status = "会话流已结束"
+                        streamDown = true
                         break
                     }
                 }
@@ -1229,12 +1236,15 @@ private fun SessionChatScreen(
             throw ce
         } catch (t: Throwable) {
             error = t.message ?: t.javaClass.simpleName
+            status = "会话流断开，正在自动重试…"
+            streamDown = true
         } finally {
             runCatching { stream?.shutdown() }
         }
     }
 
     LaunchedEffect(session.sessionId + ":events", streamRetry, activity.clientGeneration) {
+        streamDown = false
         var stream: DshStream? = null
         try {
             stream = withContext(Dispatchers.IO) { activity.openEvents() }
@@ -1271,16 +1281,53 @@ private fun SessionChatScreen(
                             }
                         }
                     }
-                    is DshStreamEvent.Error -> break
-                    DshStreamEvent.End -> break
+                    is DshStreamEvent.Error -> {
+                        eventsClientId = null
+                        streamDown = true
+                        break
+                    }
+                    DshStreamEvent.End -> {
+                        eventsClientId = null
+                        streamDown = true
+                        break
+                    }
                 }
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
-            // The chat follow stream reports its own failures; event stream loss only disables interactions.
+            eventsClientId = null
+            streamDown = true
         } finally {
             runCatching { stream?.shutdown() }
+        }
+    }
+
+    // 断线自愈：follow / $events 任一流断开后，等隧道可用再重建客户端并重开流（退避上限约 70s）；
+    // 手动「重试」仍保留为立即兜底。审批/提问的 pending 由 Host 在新 $events 流上重投。
+    LaunchedEffect(session.sessionId, streamDown, activity.clientGeneration) {
+        if (!streamDown) return@LaunchedEffect
+        val app = activity.application as? DshApp
+        var retries = 0
+        var tunnelWaits = 0
+        while (isActive && streamDown && retries < 6 && tunnelWaits < 25) {
+            if (app?.liveTunnel() == null) {
+                // 隧道本身断了：Rust supervisor 会按 30s 探针 + 5/15/45s 退避自动恢复；
+                // 这里只轮询可用性，避免在隧道不可用时反复刷 token。
+                tunnelWaits++
+                delay(3_000)
+                continue
+            }
+            delay(minOf(1_500L shl minOf(retries, 3), 8_000L))
+            retries++
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { activity.reconnectClient() }.isSuccess
+            }
+            if (ok) {
+                error = null
+                streamRetry++
+                break
+            }
         }
     }
 
