@@ -2,6 +2,7 @@ package com.dshhandheld.app
 
 import android.content.Context
 import android.content.Intent
+import com.dshhandheld.diag.DiagLog
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -72,9 +74,21 @@ import uniffi.dsh_core.DshClient
 import uniffi.dsh_core.DshStream
 import uniffi.dsh_core.DshStreamEvent
 
+private const val NATIVE_TAG = "NativeClient"
+
+private fun queryDisplayName(context: Context, uri: android.net.Uri): String? = runCatching {
+    context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+    }
+}.getOrNull()
+
 /** Experimental native (Compose) mode: Rust dsh client + native session list/chat. */
 class NativeClientActivity : ComponentActivity() {
     private var client: DshClient? = null
+
+    /** 递增即代表 DshClient 被重建（401 自动换票或手动重试），UI 的 follow/events/list 流据此重启。 */
+    var clientGeneration by mutableIntStateOf(0)
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,22 +105,65 @@ class NativeClientActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun ensureClient(): DshClient {
+    @Synchronized
+    private fun ensureClient(forceReconnect: Boolean = false): DshClient {
+        if (forceReconnect) {
+            runCatching { client?.close() }
+            client = null
+        }
         val existing = client
         if (existing != null) return existing
         val app = application as DshApp
-        val base = app.liveTunnel()?.localBaseUrl
-            ?: throw IllegalStateException("请先在连接屏连上电脑（当前没有可用隧道）")
+        val tunnel = app.liveTunnel()
+        val base = tunnel?.localBaseUrl ?: throw IllegalStateException("连接已断开，请回到连接屏重新连接")
         val prefs = getSharedPreferences(DshApp.PREFS, Context.MODE_PRIVATE)
+        if (forceReconnect) {
+            runCatching { TokenFetcher.fetch(tunnel, prefs) }
+                .onFailure { DiagLog.w(NATIVE_TAG, "native: 刷新 launch token 失败：${it.message}") }
+        }
         val token = SecurePrefs.getString(prefs, TokenFetcher.PREF_SERVER_TOKEN)?.trim().orEmpty()
         if (token.isEmpty()) throw IllegalStateException("还没有访问令牌，请先在连接屏连接一次")
         val created = DshClient.connect(base, token, "answer")
         client = created
+        if (forceReconnect) {
+            runOnUiThread { clientGeneration++ }
+        }
         return created
     }
 
-    fun loadSessions(): List<NativeSessionItem> {
-        val c = ensureClient()
+    /** dsh 的 /connect cookie 会过期（实测约 20 分钟），RPC 返回 401/403 时刷新 token 并重建客户端后重试一次。 */
+    private fun isUnauthorized(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val msg = cur.message.orEmpty()
+            if (msg.contains("HTTP 401") || msg.contains("HTTP 403") ||
+                msg.contains("unauthorized", ignoreCase = true) ||
+                msg.contains("token exchange rejected") ||
+                msg.contains("session cookie")
+            ) return true
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun <T> authed(block: (DshClient) -> T): T {
+        try {
+            return block(ensureClient())
+        } catch (t: Throwable) {
+            if (!isUnauthorized(t)) throw t
+            DiagLog.w(NATIVE_TAG, "native: dsh API 会话失效（${t.message}），刷新 token 重建客户端后重试")
+            return block(ensureClient(forceReconnect = true))
+        }
+    }
+
+    /** 供原生 UI 的「重试」调用：强制刷新 token、重建 DshClient（并关闭旧 mux）。 */
+    fun reconnectClient() {
+        ensureClient(forceReconnect = true)
+    }
+
+    fun loadSessions(): List<NativeSessionItem> = authed { c ->
         val root = JSONObject(c.sessionList())
         val items = root.optJSONArray("items") ?: JSONArray()
         val result = ArrayList<NativeSessionItem>(items.length())
@@ -114,11 +171,11 @@ class NativeClientActivity : ComponentActivity() {
             val item = items.optJSONObject(i) ?: continue
             parseSessionSummary(item)?.let { result += it }
         }
-        return result.sortedByDescending { it.updatedAt }
+        result.sortedByDescending { it.updatedAt }
     }
 
-    fun searchSessions(query: String): List<NativeSearchItem> {
-        val root = JSONObject(ensureClient().sessionSearch(query))
+    fun searchSessions(query: String): List<NativeSearchItem> = authed { c ->
+        val root = JSONObject(c.sessionSearch(query))
         val items = root.optJSONArray("items") ?: JSONArray()
         val result = ArrayList<NativeSearchItem>(items.length())
         for (i in 0 until items.length()) {
@@ -127,43 +184,43 @@ class NativeClientActivity : ComponentActivity() {
             if (sessionId.isEmpty()) continue
             result += NativeSearchItem(sessionId, jsonText(item, "snippet"))
         }
-        return result
+        result
     }
 
-    fun loadImage(sessionId: String, attachmentJson: String): Bitmap? {
-        val response = JSONObject(ensureClient().sessionAttachment(sessionId, attachmentJson))
+    fun loadImage(sessionId: String, attachmentJson: String): Bitmap? = authed { c ->
+        val response = JSONObject(c.sessionAttachment(sessionId, attachmentJson))
         val data = response.optString("data")
-        if (data.isEmpty()) return null
-        val bytes = Base64.decode(data, Base64.DEFAULT)
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        if (data.isEmpty()) null
+        else {
+            val bytes = Base64.decode(data, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }
     }
 
-    fun openFollow(sessionId: String): DshStream = ensureClient().sessionFollow(sessionId, false)
+    fun openFollow(sessionId: String): DshStream = authed { it.sessionFollow(sessionId, false) }
 
     fun sendPrompt(sessionId: String, text: String): String =
-        ensureClient().sessionPrompt(sessionId, text, "queue")
+        authed { it.sessionPrompt(sessionId, text, "queue") }
 
     fun sendPromptContent(sessionId: String, contentJson: String, mode: String = "queue"): String =
-        ensureClient().sessionPromptContent(sessionId, contentJson, mode)
+        authed { it.sessionPromptContent(sessionId, contentJson, mode) }
 
-    fun uploadFile(sessionId: String, dataBase64: String, name: String): String {
-        val response = JSONObject(ensureClient().fileUpload(sessionId, dataBase64, name))
+    fun uploadFile(sessionId: String, dataBase64: String, name: String): String = authed { c ->
+        val response = JSONObject(c.fileUpload(sessionId, dataBase64, name))
         val receiptId = response.optString("receiptId")
-        if (receiptId.isEmpty()) {
-            throw IllegalStateException("fileUploads/upload did not return receiptId")
-        }
-        return receiptId
+        if (receiptId.isEmpty()) throw IllegalStateException("fileUploads/upload did not return receiptId")
+        receiptId
     }
 
-    fun createSession(workspaceId: String?): String {
-        val root = JSONObject(ensureClient().sessionCreate(null, workspaceId, null))
+    fun createSession(workspaceId: String?): String = authed { c ->
+        val root = JSONObject(c.sessionCreate(null, workspaceId, null))
         val sessionId = root.optString("sessionId")
         if (sessionId.isEmpty()) throw IllegalStateException("session/create did not return sessionId")
-        return sessionId
+        sessionId
     }
 
-    fun loadWorkspaces(): List<NativeWorkspace> {
-        val stream = ensureClient().openStream("workspace/follow", "{}")
+    fun loadWorkspaces(): List<NativeWorkspace> = authed { c ->
+        val stream = c.openStream("workspace/follow", "{}")
         try {
             var waited = 0
             while (waited < 20) {
@@ -189,7 +246,7 @@ class NativeClientActivity : ComponentActivity() {
                                     path = path,
                                 )
                             }
-                            return result
+                            return@authed result
                         }
                     }
                     DshStreamEvent.End -> throw IllegalStateException("workspace/follow ended before baseline")
@@ -202,30 +259,30 @@ class NativeClientActivity : ComponentActivity() {
         }
     }
 
-    fun cancelSession(sessionId: String): String = ensureClient().sessionCancel(sessionId)
+    fun cancelSession(sessionId: String): String = authed { it.sessionCancel(sessionId) }
 
     fun sessionRunning(sessionId: String): Boolean =
-        JSONObject(ensureClient().sessionState(sessionId)).optBoolean("running")
+        authed { JSONObject(it.sessionState(sessionId)).optBoolean("running") }
 
-    fun renameSession(sessionId: String, title: String): String {
-        val root = JSONObject(ensureClient().sessionRename(sessionId, title))
-        return jsonText(root, "title").ifBlank { title }
+    fun renameSession(sessionId: String, title: String): String = authed { c ->
+        val root = JSONObject(c.sessionRename(sessionId, title))
+        jsonText(root, "title").ifBlank { title }
     }
 
-    fun forkSession(sessionId: String): String {
-        val root = JSONObject(ensureClient().sessionFork(sessionId, null, null, null))
+    fun forkSession(sessionId: String): String = authed { c ->
+        val root = JSONObject(c.sessionFork(sessionId, null, null, null))
         val childId = root.optString("sessionId")
         if (childId.isEmpty()) throw IllegalStateException("session/fork did not return sessionId")
-        return childId
+        childId
     }
 
     fun loadOlder(sessionId: String, beforeSeq: Long): String =
-        ensureClient().sessionEvents(sessionId, beforeSeq, null, 30)
+        authed { it.sessionEvents(sessionId, beforeSeq, null, 30) }
 
-    fun openEvents(): DshStream = ensureClient().eventsStream()
+    fun openEvents(): DshStream = authed { it.eventsStream() }
 
     fun answerEvent(clientId: String, eventId: String, outcome: String, valueJson: String?): String =
-        ensureClient().answerEvent(clientId, eventId, outcome, valueJson)
+        authed { it.answerEvent(clientId, eventId, outcome, valueJson) }
 }
 
 data class NativeSessionItem(
@@ -466,7 +523,7 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
     var searching by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(refreshKey, selected == null) {
+    LaunchedEffect(refreshKey, selected == null, activity.clientGeneration) {
         if (selected != null) return@LaunchedEffect
         listState = NativeListState.Loading
         listState = try {
@@ -1052,7 +1109,12 @@ private fun SessionChatScreen(
                         if (bytes.size > MAX_IMAGE_BYTES) {
                             throw IllegalArgumentException("图片超过 4MB 上限")
                         }
-                        val name = uri.lastPathSegment?.substringAfterLast('/')?.take(100) ?: "image"
+                        val rawName = queryDisplayName(context, uri)?.take(100)
+                        val ext = mime.substringAfter('/', "jpeg").let { if (it == "jpeg") "jpg" else it.take(5) }
+                        // PhotoPicker 只给数字媒体 id（如 1000000019.png），不是原文件名；改成可读的 image.<ext>。
+                        val looksLikeMediaId = rawName != null && rawName.contains('.') &&
+                            rawName.substringBeforeLast('.').isNotEmpty() && rawName.substringBeforeLast('.').all { it.isDigit() }
+                        val name = if (rawName.isNullOrBlank() || looksLikeMediaId) "image.$ext" else rawName
                         NativePickedImage(
                             mime = mime,
                             base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
@@ -1081,7 +1143,7 @@ private fun SessionChatScreen(
                         if (bytes.size > MAX_FILE_BYTES) {
                             throw IllegalArgumentException("文件超过 4MB 上限")
                         }
-                        val name = uri.lastPathSegment?.substringAfterLast('/')?.take(120) ?: "file"
+                        val name = queryDisplayName(context, uri)?.take(120) ?: uri.lastPathSegment?.substringAfterLast('/')?.take(120) ?: "file"
                         NativePickedFile(
                             name = name,
                             base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
@@ -1097,7 +1159,7 @@ private fun SessionChatScreen(
             }
         }
     }
-    LaunchedEffect(session.sessionId, streamRetry) {
+    LaunchedEffect(session.sessionId, streamRetry, activity.clientGeneration) {
         error = null
         status = "正在连接会话流…"
         var stream: DshStream? = null
@@ -1160,7 +1222,7 @@ private fun SessionChatScreen(
         }
     }
 
-    LaunchedEffect(session.sessionId + ":events", streamRetry) {
+    LaunchedEffect(session.sessionId + ":events", streamRetry, activity.clientGeneration) {
         var stream: DshStream? = null
         try {
             stream = withContext(Dispatchers.IO) { activity.openEvents() }
@@ -1275,6 +1337,12 @@ private fun SessionChatScreen(
         val tailIndex = messages.size + (if (hasMore) 1 else 0) + (if (messages.isEmpty()) 1 else 0)
         listState.animateScrollToItem(tailIndex)
     }
+    LaunchedEffect(pendingImage != null || pendingFile != null) {
+        if (messages.isNotEmpty()) {
+            val tailIndex = messages.size + (if (hasMore) 1 else 0)
+            listState.animateScrollToItem(tailIndex)
+        }
+    }
 
     val canSend = (input.isNotBlank() || pendingImage != null || pendingFile != null) && !sending
     Box(Modifier.fillMaxSize().background(DshColors.BgBase)) {
@@ -1317,7 +1385,19 @@ private fun SessionChatScreen(
                 DshErrorBanner(
                     error ?: "",
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp),
-                    onRetry = { error = null; streamRetry++ },
+                    onRetry = {
+                        scope.launch {
+                            error = null
+                            try {
+                                withContext(Dispatchers.IO) { activity.reconnectClient() }
+                                streamRetry++
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                error = "重连失败：${t.message ?: t.javaClass.simpleName}"
+                            }
+                        }
+                    },
                 )
             }
             LazyColumn(
@@ -1650,14 +1730,14 @@ private fun ChatMessageRow(activity: NativeClientActivity, sessionId: String, me
                     }
                 }
                 message.images.forEach { imageRef ->
-                    NativeAttachmentImage(activity, sessionId, imageRef, Modifier.fillMaxWidth().padding(top = 6.dp))
+                    NativeAttachmentImage(activity, sessionId, imageRef, Modifier.padding(top = 6.dp))
                 }
             }
         }
         "助手" -> Column(Modifier.fillMaxWidth()) {
             if (message.text.isNotBlank()) DshMarkdown(message.text)
             message.images.forEach { imageRef ->
-                NativeAttachmentImage(activity, sessionId, imageRef, Modifier.fillMaxWidth().padding(top = 8.dp))
+                NativeAttachmentImage(activity, sessionId, imageRef, Modifier.padding(top = 8.dp))
             }
         }
         else -> Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.Top) {
@@ -1867,7 +1947,7 @@ private fun NativeAttachmentImage(
         Image(
             bitmap = loaded.asImageBitmap(),
             contentDescription = ref.name.ifBlank { "图片" },
-            modifier = modifier.heightIn(max = 240.dp).clip(RoundedCornerShape(14.dp)),
+            modifier = modifier.widthIn(max = 290.dp).requiredWidth(280.dp).heightIn(max = 240.dp).clip(RoundedCornerShape(14.dp)),
             contentScale = ContentScale.Fit,
         )
     } else {
