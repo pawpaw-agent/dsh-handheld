@@ -153,36 +153,42 @@ class HarnessEventsClient(
 
         /** 从 SessionSummary 里挑一个能给人看的名字；取不到返回空串，调用方退回 id 尾号。 */
         private fun pickSessionName(o: JSONObject): String {
+            fun text(obj: JSONObject, key: String): String {
+                if (obj.isNull(key)) return ""
+                val value = obj.optString(key, "").trim()
+                return if (value == "null") "" else value
+            }
             for (k in arrayOf("name", "title", "label", "displayName")) {
-                val v = o.optString(k)
-                if (v.isNotBlank()) return v
+                val v = text(o, k)
+                if (v.isNotEmpty()) return v
             }
             val proj = o.optJSONObject("projections") ?: return ""
             for (k in arrayOf("name", "title", "label")) {
-                val v = proj.optString(k)
-                if (v.isNotBlank()) return v
+                val v = text(proj, k)
+                if (v.isNotEmpty()) return v
             }
-            proj.optJSONObject("values")?.let { values ->
+            val values = proj.optJSONObject("values")
+            if (values != null) {
                 for (k in arrayOf("title", "name", "label")) {
-                    val v = values.optString(k)
-                    if (v.isNotBlank()) return v
+                    val v = text(values, k)
+                    if (v.isNotEmpty()) return v
                 }
                 val innerKeys = values.keys()
                 while (innerKeys.hasNext()) {
                     val inner = values.optJSONObject(innerKeys.next()) ?: continue
                     for (kk in arrayOf("text", "value", "title", "name")) {
-                        val v = inner.optString(kk)
-                        if (v.isNotBlank()) return v
+                        val v = text(inner, kk)
+                        if (v.isNotEmpty()) return v
                     }
                 }
             }
             val keys = proj.keys()
             while (keys.hasNext()) {
                 val inner = proj.optJSONObject(keys.next()) ?: continue
-                if (inner === proj.optJSONObject("values")) continue
+                if (values != null && inner === values) continue
                 for (kk in arrayOf("text", "value", "title", "name")) {
-                    val v = inner.optString(kk)
-                    if (v.isNotBlank()) return v
+                    val v = text(inner, kk)
+                    if (v.isNotEmpty()) return v
                 }
             }
             return ""
