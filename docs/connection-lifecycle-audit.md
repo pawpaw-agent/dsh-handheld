@@ -23,13 +23,32 @@
 5. **所有权收敛**：Rust `TunnelManager` 承接初始失败自动重试与倒计时事件；删除 Kotlin `DshApp` 初始退避引擎（`RETRY_*`/`retryTask`/`retryExecutor`）、`MainActivity.revalidateTunnel/rebuildTunnel`；Kotlin 只保留连接意图、pending 配置、token 协调、事件流与 UI 观察者；`ensureTunnel` 失败不再立即 `close()`。
 6. **验证矩阵**：初始失败→自动重试成功（有倒计时+自动开屏+落盘）；持续失败到上限；稳态断线/端口漂移/nudge；断线期间切通知开关；原生页断线→自动恢复且审批卡只出现一次；服务重启 token 轮换；取消/断开/切主机必须赢；原生页前台不弹通知。
 
+## 第二步已落地（`fix/connection-lifecycle-slice`）
+
+- **F1**：`TunnelState` 新增 `last_reported_base`，`Base.changed` 跨 `BaseCleared` 比较上次报告基址；首次仍为 false；新增 Rust 单测。
+- **F12**：`connect_once` 成功时清 `last_error`/`consecutive_failures`；supervisor 重连成功后按正常 30s 探针节奏继续。
+- **F10（nudge）**：`nudge_now` 置 `force_reconnect`，supervisor 下一次循环若探针不健康则跳过 4 次 miss 直接 `connect_once`。
+- **F1/F3（传播）**：`SshTunnel` 新增 `onBaseUpdated`（每次 Base 事件，含 changed=false）；`DshApp` 在已发布隧道上收到 Base 即 `syncEventsClient(base)`（同基址则 `HarnessEventsClient.nudgeNow()`，不同基址则重建订阅）；`syncEventsClient` 加 `@Synchronized` 防并发起两条事件流。
+- **F2**：`DshApp.TunnelObserver` 新增 `onAutoRetryConnected(cfg, base)`；自动重试成功时通知观察者；`MainActivity` 抽出统一 `finishConnectedUi(base, label, persist)`，手动连接与自动重试成功共用 token/落盘/开屏收尾。修复 Spinner 首次 `onItemSelected` 异步回调被误判为「切换主机」从而取消自动重试的问题。
+- **F5**：`NativeClientActivity` 接入 `onStart/onStop` → `DshApp.onActivityStarted/Stopped()`，原生页前台时 `visibleActivities=1`（模拟器日志确认）。
+- **F7（部分）**：`TokenFetcher.fetch` 增加 `remotePortOverride`（手动连接传表单端口、自动恢复传保存端口、重建传 `cfg.remotePort`）并 `@Synchronized` 串行化；删除 `MainActivity` 重复的 `PREF_SERVER_TOKEN`。
+- **模拟器验证**：杀测试 sshd → 冷启动失败显示「第 1 次重试，5 秒后」→ 恢复 sshd → 自动重拨成功 → 取 token → 落盘/开屏 → 原生界面打开；日志确认 `Activity started（可见数 2）` → `stopped（可见数 1）`。
+
+### 仍未完成（后续所有权收口）
+
+- 删除 Kotlin `DshApp` 初始退避引擎（`RETRY_*`/`retryTask`/`retryExecutor`），改由 Rust `TunnelPolicy`/`Retry` 事件统一驱动倒计时与上限。
+- 删除 `MainActivity.revalidateTunnel`/`rebuildTunnel` 与 Rust supervisor 的重复健康判断；回前台/网络恢复统一走 Rust `request_check_or_reconnect`。
+- 原生页自动流重开（观察 DshApp 连接/Token 世代）、pending 审批断开禁提交与重连去重。
+- `DshApp` 统一 `PendingConnect`/`completeConnect`（当前只补了自动重试成功的收尾路径）。
+- `TokenFetcher` 区分 API cookie 过期（用当前 token 重新 `/connect`）与 launch token 轮换（才重抓）；未验证候选不覆盖有效 token；`SshSession` 长锁优化。
+
 ## 已知边界
 
 - 不要重启/停止用户当前 `127.0.0.1:3080` 的 dsh web；token 轮换与服务重启验证应使用临时实例或隔离 profile。
 - `$events` 为 owner stream：重开时 Host 会重投 pending waterfall；多客户端间先回 `result` 者结算，其余收 `cancel`。后台 `HarnessEventsClient` 的 `next` 只撤回自己的投递，不影响原生页卡片。
 - 审批瀑布的可复现触发：会话 `workspace-write` + `approval=ask`，prompt 明确要求 `run_code` `timeoutMs=600000`，先让 bash 写入工作区外文件被拒，再带 `sandbox_permissions: danger-full-access` + `justification` 重试。提问瀑布：`tools.ask_user_question(...)`（web preset 为 legacy 阻塞模式，无 `wait` 字段）。
 
-## 本次已落地（PR fix/native-followup）
+## 第一步已落地（PR #37 `fix/native-followup`）
 
 - 原生页 RPC 401/403：刷新 launch token + 重建 `DshClient` 后重试一次；`clientGeneration` 递增驱动列表 / follow / `$events` 流重启。
 - 流错误横幅的「重试」会强制重建客户端与 token 后再重启流（模拟器验证：杀 SSH 会话 → 错误横幅 → Rust 隧道自动重连 → 重试恢复）。

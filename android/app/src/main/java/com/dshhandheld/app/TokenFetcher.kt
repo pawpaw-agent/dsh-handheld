@@ -14,8 +14,16 @@ object TokenFetcher {
     const val PREF_SERVER_TOKEN = "server_token"
     private const val TAG = "DshHandheld"
 
-    fun fetch(tunnel: SshTunnel, prefs: SharedPreferences): String? {
-        val remotePort = SshConfig.load(prefs)?.remotePort ?: SshConfig.DEFAULT_REMOTE_PORT
+    /**
+     * 抓取并验证 launch token。
+     *
+     * `remotePortOverride`：手动连接时表单端口可能尚未落盘，调用方应传入本次实际使用的
+     * 远端端口，避免拿旧保存配置的端口去验证。并发调用由 `@Synchronized` 串行化，
+     * 避免多个 TokenFetcher 同时占用同一条 SSH exec 会话。
+     */
+    @Synchronized
+    fun fetch(tunnel: SshTunnel, prefs: SharedPreferences, remotePortOverride: Int? = null): String? {
+        val remotePort = remotePortOverride ?: SshConfig.load(prefs)?.remotePort ?: SshConfig.DEFAULT_REMOTE_PORT
         val outcome = tunnel.probeLaunchToken(remotePort)
         if (outcome == null) {
             DiagLog.w(TAG, "autoFetchToken: 无活动 SSH 会话，回退手动 token")

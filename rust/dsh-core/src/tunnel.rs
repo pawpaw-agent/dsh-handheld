@@ -47,6 +47,9 @@ struct TunnelState {
     local_base: Option<String>,
     last_error: Option<String>,
     consecutive_failures: u32,
+    /// Last base URL actually reported to clients. Kept across `BaseCleared` so a reconnect
+    /// that lands on a different port still reports `Base.changed = true`.
+    last_reported_base: Option<String>,
 }
 
 struct TunnelInner {
@@ -55,6 +58,9 @@ struct TunnelInner {
     events_tx: Mutex<Sender<TunnelEvent>>,
     events_rx: Mutex<Receiver<TunnelEvent>>,
     running: AtomicBool,
+    /// Set by `nudge_now`: next supervisor cycle treats an unhealthy probe as a miss-limit hit
+    /// and reconnects immediately instead of waiting for 4 probe misses.
+    force_reconnect: AtomicBool,
     nudge_flag: Mutex<bool>,
     nudge_cv: Condvar,
     supervisor: Mutex<Option<JoinHandle<()>>>,
@@ -71,6 +77,16 @@ fn backoff_ms(consecutive_failures: u32) -> u64 {
         2 => 15_000,
         _ => 45_000,
     }
+}
+
+/// Compare a freshly established base with the last reported one and remember it.
+/// First report is never `changed`; `BaseCleared` intentionally leaves the tracker intact.
+fn track_base_change(last_reported: &mut Option<String>, base: &str) -> bool {
+    let changed = last_reported
+        .as_deref()
+        .is_some_and(|previous| previous != base);
+    *last_reported = Some(base.to_string());
+    changed
 }
 
 fn probe_data_plane(port: i32, timeout_ms: u64) -> bool {
@@ -175,21 +191,21 @@ impl TunnelInner {
                         session.shutdown();
                         return false;
                     }
-                    let (base, changed, first) = {
+                    let (base, changed) = {
                         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         let base = format!("http://127.0.0.1:{port}");
-                        let previous = state.local_base.clone();
-                        let first = previous.is_none();
-                        let changed = previous.as_deref() != Some(base.as_str());
+                        let changed = track_base_change(&mut state.last_reported_base, &base);
                         state.session = Some(session);
                         state.local_port = port;
                         state.local_base = Some(base.clone());
-                        (base, changed, first)
+                        state.last_error = None;
+                        state.consecutive_failures = 0;
+                        (base, changed)
                     };
                     self.emit_state("connected");
                     self.emit(TunnelEvent::Base {
                         base: base.clone(),
-                        changed: changed && !first,
+                        changed,
                     });
                     return true;
                 }
@@ -244,7 +260,8 @@ impl TunnelInner {
     fn supervise(&self) {
         let mut misses: u32 = 0;
         while self.running.load(Ordering::SeqCst) {
-            let up = self.is_healthy();
+            let forced = self.force_reconnect.swap(false, Ordering::SeqCst);
+            let mut up = self.is_healthy();
             if up {
                 misses = 0;
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -252,10 +269,14 @@ impl TunnelInner {
                 drop(state);
             } else {
                 misses += 1;
-                if misses >= PROBE_MISS_LIMIT {
+                if forced || misses >= PROBE_MISS_LIMIT {
                     misses = 0;
                     self.emit_state("reconnecting");
-                    if !self.connect_once() {
+                    if self.connect_once() {
+                        // Fresh session and base are live; probe again at the normal interval
+                        // instead of inheriting the old backoff.
+                        up = true;
+                    } else {
                         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         state.consecutive_failures = state.consecutive_failures.saturating_add(1);
                         state.local_base = None;
@@ -320,10 +341,12 @@ impl TunnelManager {
                     local_base: None,
                     last_error: None,
                     consecutive_failures: 0,
+                    last_reported_base: None,
                 }),
                 events_tx: Mutex::new(sender),
                 events_rx: Mutex::new(receiver),
                 running: AtomicBool::new(false),
+                force_reconnect: AtomicBool::new(false),
                 nudge_flag: Mutex::new(false),
                 nudge_cv: Condvar::new(),
                 supervisor: Mutex::new(None),
@@ -396,6 +419,7 @@ impl TunnelManager {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             state.consecutive_failures = 0;
         }
+        self.inner.force_reconnect.store(true, Ordering::SeqCst);
         let mut flag = self.inner.nudge_flag.lock().unwrap_or_else(|e| e.into_inner());
         *flag = true;
         drop(flag);
@@ -438,6 +462,7 @@ impl TunnelManager {
 
     pub fn shutdown(&self) {
         self.inner.running.store(false, Ordering::SeqCst);
+        self.inner.force_reconnect.store(false, Ordering::SeqCst);
         {
             let mut flag = self.inner.nudge_flag.lock().unwrap_or_else(|e| e.into_inner());
             *flag = true;
@@ -448,6 +473,7 @@ impl TunnelManager {
             let session = state.session.take();
             state.local_port = 0;
             state.local_base = None;
+            state.last_reported_base = None;
             let handle = self
                 .inner
                 .supervisor
@@ -542,6 +568,20 @@ mod tests {
         assert_eq!(backoff_ms(2), 15_000);
         assert_eq!(backoff_ms(3), 45_000);
         assert_eq!(backoff_ms(99), 45_000);
+    }
+
+    #[test]
+    fn base_changed_reports_port_drift_even_after_clear() {
+        let mut last = None;
+        // First report is never "changed".
+        assert!(!track_base_change(&mut last, "http://127.0.0.1:3080"));
+        // Same port on reconnect (including after BaseCleared) stays false.
+        assert!(!track_base_change(&mut last, "http://127.0.0.1:3080"));
+        // Port drift is a real origin change.
+        assert!(track_base_change(&mut last, "http://127.0.0.1:13080"));
+        assert!(!track_base_change(&mut last, "http://127.0.0.1:13080"));
+        // Returning to the old port is again a change.
+        assert!(track_base_change(&mut last, "http://127.0.0.1:3080"));
     }
 
     #[test]
