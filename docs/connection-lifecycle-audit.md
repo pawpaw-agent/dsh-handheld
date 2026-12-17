@@ -35,10 +35,16 @@
 - **模拟器验证**：杀测试 sshd → 冷启动失败显示「第 1 次重试，5 秒后」→ 恢复 sshd → 自动重拨成功 → 取 token → 落盘/开屏 → 原生界面打开；日志确认 `Activity started（可见数 2）` → `stopped（可见数 1）`。
 - **原生页自动流重开（PR `fix/native-auto-reconnect`）**：`streamDown` 由 follow / `$events` 任一流断开置位；显示「会话流断开，正在自动重试…」，隧道不可用时每 3s 轮询（最多约 75s），可用后按 1.5→8s 退避 `reconnectClient()`（刷新 token + 重建 client + `clientGeneration++` 重启两流）；断开时清 `eventsClientId`，提交回执提示「事件通道尚未就绪」。模拟器验证：杀 SSH 会话 → 错误横幅/自动重试提示 → ≈18s Rust 隧道恢复、Base 更新唤醒 `DshEvents` → ≈4s 后原生自动刷新 token/重开流 → 状态回到「已连接会话流」、无横幅。
 
+## 第三步已落地（`fix/rust-owned-foreground`）
+
+- **F6**：删除 `MainActivity.revalidateTunnel` / `rebuildTunnel`（约 100 行 Duplicate 真流量探针 + 强制重建）；`onResume` 改为 `nudgeTunnelOnForeground()`：`app.sshTunnel?.nudgeNow()` + `app.syncEventsClient()`。熄屏/冻结后回前台由 Rust supervisor 统一检查/重连；`nudgeNow` 现在会立即检查并在不健康时跳过 miss 直接重连（Step 2 的 `force_reconnect`）。
+- **F8（部分）**：`onTunnelBaseChanged` 改为 `connectWeb(base, switchScreen = (screen == Screen.WEB))`，连接屏/原生页不再被抢屏；`onTunnelAliveChanged(true)` 且当前在网页屏时推送 `offline→online` 唤醒页面自身重连（同 origin 不整页重载）。
+- **模拟器验证**：杀测试 sshd 会话 → 回前台（resume + nudge）→ ≈0.5s 内 `reconnecting → connecting → connected`、`tunnel base updated`、事件流重新订阅/就绪、`refreshConnectState` 回到 tunneled=true。
+
 ### 仍未完成（后续所有权收口）
 
 - 删除 Kotlin `DshApp` 初始退避引擎（`RETRY_*`/`retryTask`/`retryExecutor`），改由 Rust `TunnelPolicy`/`Retry` 事件统一驱动倒计时与上限。
-- 删除 `MainActivity.revalidateTunnel`/`rebuildTunnel` 与 Rust supervisor 的重复健康判断；回前台/网络恢复统一走 Rust `request_check_or_reconnect`。
+- 初始失败后的 Kotlin 退避引擎仍未迁移：Rust 尚无 `TunnelPolicy`/`Retry` 事件与 40 次上限/6 档退避，删除 `DshApp` 引擎前需先补齐并验证倒计时/自动开屏/取消语义。
 - 原生页待审批卡片在断开期间仍显示但提交会报错；可进一步做禁用态与重连后按 eventId 去重强化。
 - 原生页尚未观察 `DshApp` 连接世代（当前靠错误后的自轮询；空闲列表页断线仍不自动重开 events）。
 - `DshApp` 统一 `PendingConnect`/`completeConnect`（当前只补了自动重试成功的收尾路径）。

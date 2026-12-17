@@ -99,7 +99,8 @@ class MainActivity : Activity() {
                 // 只置 ack：lastUrl 与 prefs["url"] 由 connectWeb 自己写，这里再写一遍是重复赋值。
                 // 本地基址变了 → cookie 失效，必须重新走 token 交换。
                 sshTokenAck = false
-                connectWeb(base)
+                // 不抢屏（审计 F8）：只有本来就在网页屏时才切回网页；连接屏/原生页由用户决定。
+                connectWeb(base, switchScreen = (screen == Screen.WEB))
             }
         }
 
@@ -116,6 +117,15 @@ class MainActivity : Activity() {
                 refreshConnectState()
                 // A3：网页态下也要有反馈 —— 状态条画在连接屏上，用户此刻看不到。
                 refreshTunnelBanner()
+                // 隧道恢复且仍在同 origin 网页：推 offline→online 唤醒页面自己的重连，不整页重载；
+                // 异 origin 由 onTunnelBaseChanged 另行重载，不在这里重复。
+                if (alive && screen == Screen.WEB && webView?.url?.startsWith("http") == true) {
+                    webView?.evaluateJavascript(
+                        "window.dispatchEvent(new Event('offline'));" +
+                            "setTimeout(function(){window.dispatchEvent(new Event('online'));},0);",
+                        null
+                    )
+                }
             }
         }
 
@@ -2945,7 +2955,7 @@ class MainActivity : Activity() {
         DiagLog.i(TAG, "onResume: url=${webView?.url} tunnel=${(application as DshApp).sshTunnel != null}")
         webView?.onResume(); webView?.resumeTimers()
         refreshConnectState()
-        revalidateTunnel()
+        nudgeTunnelOnForeground()
     }
 
     /**
@@ -2966,111 +2976,17 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 回到前台时用**真流量探针**重新确认隧道，必要时重建。
+     * 回前台时把「立即检查 / 必要时重连」交给 Rust TunnelManager（nudgeNow）。
      *
-     * 为什么必须有这一步：熄屏一段时间后整个进程会被 Android 冻结（实测
-     * `freezer:/frozen`），冻结期间看门狗不运行、Rust SSH 的网络连接同样冻在
-     * `connect()` 里（解冻时一起报 "Connect failed: Software caused connection abort"）。
-     * 等用户回来时隧道往往已经死了，而 [DshApp.sshTunnel] 与 `localBaseUrl` 都还在 ——
-     * 直接复用就会把 WebView 留在一条永远加载不完的隧道上。
-     *
-     * 探针会真的往隧道里发一个 HTTP 请求（见 [SshTunnel.isHealthy]），所以它不会把
-     * "端口还在监听"误判成"隧道可用"。健康时什么都不做，不打扰用户。
+     * 真流量探针、4 次 miss、退避与重建统一由 Rust supervisor 负责（审计 F6）：MainActivity
+     * 不再自起 `tunnel-probe` / `tunnel-rebuild` 与 supervisor 竞争。nudgeNow 会打断退避等待，
+     * 探针不健康时跳过 miss 直接重连；恢复后由 Rust Base/connected 事件驱动页面与事件流。
      */
-    private fun revalidateTunnel() {
+    private fun nudgeTunnelOnForeground() {
         val app = application as? DshApp ?: return
-        val tunnel = app.sshTunnel ?: return
-        // 只在真的停在网页上时才管隧道（webView 还没建好时同样跳过）
-        val url = webView?.url
-        if (url == null || !url.startsWith("http")) return
-        val cfg = SshConfig.load(prefs) ?: return
-        if (!cfg.isComplete) return
-        Thread {
-            if (tunnel.isHealthy()) {
-                DiagLog.i(TAG, "revalidateTunnel: 探针通过，复用现有隧道 ${tunnel.localBaseUrl}")
-                return@Thread
-            }
-            DiagLog.w(TAG, "revalidateTunnel: 探针失败 —— 重建隧道")
-            // 连接守卫与 status() 都必须在 UI 线程上（beginConnect 失败会写状态栏）
-            onUi {
-                // 探针要跑满 1.5–4.5s，这期间用户可能已经「断开连接」或换了隧道。
-                // 迟到的结果不能算数：否则一个后台探针会把用户刚断开的连接又建回来
-                // （断开被逆转，prefs["url"] 也会被重新写回）。
-                if (app.sshTunnel !== tunnel) {
-                    DiagLog.i(TAG, "revalidateTunnel: 现场已变（当前隧道 ${app.sshTunnel?.localBaseUrl}），丢弃这次探测结果")
-                    return@onUi
-                }
-                if (beginConnect()) rebuildTunnel(cfg)
-                else DiagLog.i(TAG, "revalidateTunnel: 已有连接在进行，让位")
-            }
-        }.apply { name = "tunnel-probe"; isDaemon = true }.start()
-    }
-
-    /** [revalidateTunnel] 的续作：探针判定隧道已死后重建（已在 UI 线程持好连接守卫）。 */
-    private fun rebuildTunnel(cfg: SshConfig) {
-        // 与 connectViaSsh 同一套代数守卫：重建要跑好几秒，这期间用户可能已经
-        // 「回连接屏 → 断开连接」，那一下必须赢（否则迟到的回调会把页面又切回来）。
-        val attempt = connectAttempt
-        Thread {
-            val app = application as DshApp
-            // 必须在 ensureTunnel(force=true) **之前**取：它会 close() 旧隧道并把 localBaseUrl 置空
-            val prevBase = app.sshTunnel?.localBaseUrl
-            val t = app.ensureTunnel(cfg, force = true)
-            val base = t?.localBaseUrl
-            // 直接对 t 判空：后面的 TokenFetcher.fetch(t, prefs) 需要 t 的非空类型，靠 `base != null`
-            // 去反推 t 非空依赖编译器的智能转换，写明确一点不吃亏。
-            if (t == null || base == null) {
-                DiagLog.w(TAG, "rebuildTunnel: 重建失败")
-                onUi {
-                    if (connectAttempt != attempt) {
-                        DiagLog.i(TAG, "rebuildTunnel: 期间用户已断开/取消，丢弃失败回调")
-                        return@onUi
-                    }
-                    status("重连失败，正在自动重试…"); refreshConnectState(); endConnect()
-                }
-                return@Thread
-            }
-            // origin 变了 → cookie 名含 authority，必然失效 → 得重新取令牌。
-            // ⚠️ 取令牌**必须在后台线程**：autoFetchToken 会跑最多 4 条 SSH 命令
-            // （execOnce 每条默认超时 8s，内部是轮询子进程）。原先这一句写在下面的
-            // onUi 块里 = 主线程冻结最长 32s（ANR），2026-09-14 审计抓到的就是它；
-            // 同一函数的另外三个调用点本来都在后台线程，只有这里漏了。
-            val sameOrigin = base == prevBase
-            if (!sameOrigin) {
-                DiagLog.i(TAG, "rebuildTunnel: origin 变了（$prevBase → $base），先在后台取令牌再回主线程")
-                TokenFetcher.fetch(t, prefs, cfg.remotePort)
-            }
-            onUi {
-                if (connectAttempt != attempt) {
-                    DiagLog.i(TAG, "rebuildTunnel: 期间用户已断开/取消，不切屏、不重载")
-                    return@onUi
-                }
-                if (sameOrigin) {
-                    // **同 origin 重建：不重载页面。** 这是省流量的关键一笔。
-                    //
-                    // 端口没变 → origin 没变 → cookie 仍有效、WebView 缓存仍能命中，页面自己的
-                    // 重试会把后续请求接到新隧道上；整页重载纯属浪费。实测一次冷加载 ≈4.7 MB
-                    // （其中 /assets/* 约 446 KB，因为 dsh 没给这些内容哈希命名的文件发
-                    // Cache-Control/ETag，每次都必须重新下载），而重载之后 SPA 还要把会话历史
-                    // 重新拉一遍 —— 对长会话那才是大头。
-                    //
-                    // 代价：页面上那条已经断掉的流不会自己恢复，需要手动刷新
-                    // （连接屏的「回到网页」就是一次重载）。
-                    DiagLog.i(TAG, "rebuildTunnel: 同 origin（$base）→ 不重载页面（省流量）")
-                    refreshConnectState()
-                    endConnect()
-                } else {
-                    // origin 变了：服务端 cookie 名含 authority，必然失效 → 必须重走 token 交换并重载
-                    DiagLog.i(TAG, "rebuildTunnel: origin 变了（$prevBase → $base）→ 重新加载")
-                    sshTokenAck = false
-                    // 页面必须重载（cookie 随 authority 变），但**不抢屏**（审计 H6）：这是后台
-                    // 自动走的路径，用户可能正停在连接屏改配置 —— 网页屏在 WebView 里照样加载。
-                    connectWeb(base, switchScreen = false)
-                    refreshConnectState()
-                    endConnect()
-                }
-            }
-        }.apply { name = "tunnel-rebuild"; isDaemon = true }.start()
+        app.sshTunnel?.nudgeNow()
+        // 回前台也把事件流对齐一次：同基址会唤醒长退避，异基址会重建订阅。
+        app.syncEventsClient()
     }
 
     override fun onDestroy() {
