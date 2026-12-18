@@ -88,6 +88,20 @@ internal data class MobileModelOption(
 
 internal data class MobileModelGroup(val id: String, val name: String, val models: List<MobileModelOption>)
 
+/** models/catalog 的 badge 可能是字符串，也可能是 {text, tone} 对象（web 用 tone 上色）；UI chip 只显示文本。 */
+private fun parseModelBadge(model: JSONObject): String {
+    val obj = model.optJSONObject("badge")
+    if (obj != null) {
+        val text = obj.optString("text").trim()
+        if (text.isNotEmpty() && text != "null") return text
+        val label = obj.optString("label").trim()
+        if (label.isNotEmpty() && label != "null") return label
+        return ""
+    }
+    val raw = model.optString("badge", "").trim()
+    return if (raw.startsWith("{") || raw == "null") "" else raw
+}
+
 internal data class MobileModelChoice(val provider: String, val model: String, val name: String, val effort: String = "", val badge: String = "")
 
 internal data class MobilePermissionOption(val value: String, val name: String, val description: String = "")
@@ -160,7 +174,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
                     name = m.optString("name").ifBlank { m.optString("id") },
                     efforts = efforts,
                     defaultEffort = reasoning?.optString("defaultEffort", "").orEmpty(),
-                    badge = m.optString("badge", ""),
+                    badge = parseModelBadge(m),
                 )
             }
             if (models.isNotEmpty()) parsed += MobileModelGroup(gid, g.optString("name").ifBlank { gid }, models)
