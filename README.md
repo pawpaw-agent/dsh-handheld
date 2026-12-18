@@ -72,7 +72,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - **搜索** — 抽屉内 `session/search` 内容搜索，结果含标题/工作区/摘要；服务端未启用索引时回退本地标题/路径匹配并提示。
 - **附件** — `+` 菜单选择图片（base64 `image` part，发送后在消息中通过 `session/attachment` 拉取并渲染）与文件（`fileUploads/upload` 取 `receiptId` 后用 `file` part）。模拟器端到端验证：图片 + 文本文件同时发送，模型可看到图片与文件内容；PhotoPicker 只暴露数字媒体 id 时附件名会规范为 `image.<ext>`。
 
-已知限制：仅原生界面，不再有 WebView 降级兜底；**会话删除在现网 dsh 中暂无 Host API**，当前提供归档/取消归档（可撤销、默认隐藏已归档，归档行置灰不可打开），删除能力需 Host 新接口；文件面板支持文本/代码/Markdown 纯文本预览、图片预览与二进制保存/分享/打开方式，PDF/Office 不内嵌渲染；终端 VT 由 Termux `terminal-emulator` 0.118.1（Apache-2.0，纯 Java 状态机，无本地 PTY/JNI）渲染，未实现 `terminal/retain`/`watch` 与 Agent 终端交还（`handBack`/`Agent`/`沙箱` 徽标），光标不闪烁、无文本选择/复制；设置页模型仅支持 API Key 编辑/清除与自定义 provider 删除，完整 provider CRUD/远程连接/快捷键/AnySearch 路由切换未做；AnySearch 仅展示状态与 API Key；语音输入、插件市场、Agent Team、Goal 等已砍；初始失败后的自动退避重试仍由 Kotlin `DshApp` 引擎驱动（已明确为该阶段唯一所有者；后续可迁入 Rust `TunnelPolicy`/`Retry` 事件，见 `docs/connection-lifecycle-audit.md`）；模拟器已验证主要路径（冷启动自动连接、Hero、抽屉/菜单/视图、设置各页、文件浏览/预览/保存、终端输入输出、Jobs、自动化列表/详情、审批/提问卡片），尚未真机全面回归。
+已知限制：仅原生界面，不再有 WebView 降级兜底；**不提供会话删除**（现网 dsh 无删除 API，已确认不做），以**归档/取消归档**作为软隐藏能力（可撤销、默认隐藏已归档、归档行置灰不可打开，可在会话菜单随时取消归档或切换筛选查看）；文件面板支持文本/代码/Markdown 纯文本预览、图片预览与二进制保存/分享/打开方式，PDF/Office 不内嵌渲染；终端 VT 由 Termux `terminal-emulator` 0.118.1（Apache-2.0，纯 Java 状态机，无本地 PTY/JNI）渲染，未实现 `terminal/retain`/`watch` 与 Agent 终端交还（`handBack`/`Agent`/`沙箱` 徽标），光标不闪烁、无文本选择/复制；设置页模型仅支持 API Key 编辑/清除与自定义 provider 删除，完整 provider CRUD/远程连接/快捷键/AnySearch 路由切换未做；AnySearch 仅展示状态与 API Key；语音输入、插件市场、Agent Team、Goal 等已砍；初始失败后的自动退避重试仍由 Kotlin `DshApp` 引擎驱动（已明确为该阶段唯一所有者；后续可迁入 Rust `TunnelPolicy`/`Retry` 事件，见 `docs/connection-lifecycle-audit.md`）；模拟器已验证主要路径（冷启动自动连接、Hero、抽屉/菜单/视图、设置各页、文件浏览/预览/保存、终端输入输出、Jobs、自动化列表/详情、审批/提问卡片），尚未真机全面回归。
 
 ## Rust 核心
 

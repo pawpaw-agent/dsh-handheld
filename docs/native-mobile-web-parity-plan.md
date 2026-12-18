@@ -4,7 +4,7 @@
 
 ## 调研结论
 
-- **会话删除不存在**：当前 dsh 无 `session/delete` RPC/UI；只有 `workspace/archiveSession` / `unarchiveSession` / `archiveAllSessions`（软隐藏可逆）；`workspace/delete` 只删工作区登记。首版实现归档/取消归档/筛选/撤销/运行中确认；删除需 Host 新增 API。
+- **会话删除不存在**：当前 dsh 无 `session/delete` RPC/UI；只有 `workspace/archiveSession` / `unarchiveSession` / `archiveAllSessions`（软隐藏可逆）；`workspace/delete` 只删工作区登记。实现归档/取消归档/筛选/撤销/运行中确认。**决策（2026-12-18，用户确认）：不做会话删除；归档/取消归档为最终能力。**
 - **手机 web 默认浅色**：主题偏好为 `system`（`ui-theme` namespace，`preference: light|dark|system`、字号 14/11/13）。原生当前仅深色；需 light/dark/system + exact web tokens。
 - **导航**：<768px 无底部栏；左抽屉宽 min(280,vw-48)（品牌/新会话/插件/自动化任务/更多/工作区树/账号菜单）；主区 Hero（鲸鱼+探索未至之境+预览版+工作区/preset+输入卡），会话列表只在抽屉；右侧工具面板全屏（开始指南/文件/终端 tab）；设置全屏横向 tabs；自动化任务全屏页；聊天页右上下拉面板入口。
 - **审批/提问**：手机 web 为“接管输入卡”（替换 composer）：审批琥珀色 strip/边框、拒绝左/允许一次右、20 圆角、浅色黑主按钮；提问分页 1/N、跳过/下一题/提交、序号/checkbox、推荐徽标。原生当前为输入框上方卡片。
@@ -62,7 +62,7 @@
 
 ## 待确认/风险
 
-- 会话删除无 Host API：首版仅归档；删除需 Host 新接口，需用户确认接受或后续另做。
+- 会话删除：现网无 Host API；用户已确认**不做删除**，归档/取消归档为最终能力（可逆软隐藏）。
 - 终端需扩展 Rust DshStream send 与 ANSI 仿真，风险最高；可在 P1 先完成基础交互。
 - `workspaceFiles/readBytes` multipart、`/api/file` 302/413 需本地假服务/Rust 测试验证；`archiveSession` 活动错误 details 需 `rpc_envelope` 保留。
 - 官方字标 `deepseek HARNESS` SVG 目前仅 official build 提供；原生可先用现有鲸鱼+文字回退，后续替换。
@@ -111,7 +111,7 @@
 - **验证**：`:app:compileDebugKotlin` BUILD SUCCESSFUL；`:app:testDebugUnitTest` 通过（含 ConnectDecisions/StartupDecision/Ssh*/NativeCardUiTest）；`:app:recordRoborazziDebug` 重新录制浅色审批/提问卡片（`android/app/src/test/screenshots/{approval,question}_card.png`）；模拟器（dsh-test x86_64 + test sshd 127.0.0.1:2222 + adb reverse）验证：冷启动 auto-connect → Hero（默认工作区/PTC 模式/模型标识）、抽屉（真实会话/运行 spinner/视图选项/会话菜单）、设置（账号余额/通用/模型/预设）、文件（根目录→repo→README 预览→保存到 Downloads/DSH Handheld）、终端（新建 bash→ls 彩色输出+键盘/附加键栏）、Jobs（后台任务列表→展开 follow）、自动化任务（列表/详情/编辑表单）；未发送新 prompt、未改归档/重命名/设置写回等真实数据（保护用户会话与配置）。
 
 ### 已知缺口 / 后续
-- 会话删除无 Host API：当前仅归档/取消归档（可逆）；待 Host 提供删除接口或接受现状。
+- 会话删除：用户已确认**不做**；仅保留归档/取消归档（可逆）。
 - 终端：未做 `terminal/retain`/`watch`、Agent 终端 handBack/徽标/沙箱提示、光标闪烁、文本选择复制、鼠标上报/括号粘贴；自动重连 3 次后需手动；顶层 strip 暂无「文件」tab（可经关闭面板→开始页进入文件，后续可加）。
 - 设置：provider 完整 CRUD/baseURL/协议、远程连接、快捷键、AnySearch 路由切换未做；次要通用项裁剪；OAuth 回调依赖 loopback 隧道 origin。
 - 文件：Markdown 纯文本、PDF/Office 不内嵌渲染、无新建/重命名/删除/自动刷新、图片无缩放；交付物/改动文件仅支持 presented 文件，未接 `/api/changes.summary|diff`。

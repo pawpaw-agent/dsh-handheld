@@ -28,7 +28,7 @@
 
 **尚未做 / 已知缺口**
 
-- **会话删除**：现网 dsh 没有删除会话 RPC，当前只有归档/取消归档（可逆软隐藏）；删除需 Host 新 API，待用户确认。
+- **会话删除（已拍板不做）**：现网 dsh 没有删除会话 RPC；**2026-12-18 用户确认不做会话删除**，归档/取消归档（可逆软隐藏、6s 撤销、筛选三态）作为最终能力。
 - 终端：`terminal/retain`/`watch`、Agent 终端 handBack/徽标/沙箱提示、光标闪烁、文本选择复制、鼠标上报/括号粘贴未做；自动重连 3 次后需手动；窄屏模型标签会省略、终端 strip 暂无「文件」tab。
 - 设置：完整 provider CRUD/baseURL/协议、远程连接、快捷键、AnySearch 路由切换未做；次要通用项裁剪；OAuth 回调依赖 loopback origin。
 - 文件：Markdown 纯文本、PDF/Office 不内嵌渲染、无新建/重命名/删除/自动刷新、图片无缩放；未接 `/api/changes.summary|diff`。
