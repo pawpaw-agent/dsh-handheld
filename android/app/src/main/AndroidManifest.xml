@@ -7,13 +7,6 @@
          实测日志里就是「Neither user 10430 nor current process has
          android.permission.ACCESS_NETWORK_STATE」，功能静默失效。 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- dsh 的语音输入走 getUserMedia + MediaRecorder（不是 WebView 不支持的 Web Speech API），
-         所以只要放行就能用。WebView 的权限请求还必须由 onPermissionRequest 显式 grant ——
-         不实现它，WebView 默认一律拒绝，那颗麦克风按钮就是死的。 -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- 语音输入的音频设备选择要用到它（Chromium 的 audio_manager 会去选通信设备）。 -->
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-
     <!-- 「任务完成时提醒我」（Notifier）：Android 13+ 的运行时权限，只在用户打开那个
          开关时才请求（连接屏「通知」卡）。不申请它的话，通知发出去也不会显示。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -57,10 +50,9 @@
             android:theme="@style/Theme.DshHandheld" />
 
 
-        <!-- 隧道保活。specialUse：端口转发不属预置类型（dataSync 在 Android 15+ 还有
-             每日时长上限，不适合长会话），故走 catch-all 并写明用途。 -->
-        <!-- D1：拍照用。页面里 <input type="file" capture> 时打开相机，照片经它授权给页面。
-             只暴露 cache/capture/（见 res/xml/file_paths.xml）—— filesDir 里有 SSH 私钥。 -->
+        <!-- FileProvider：原生文件面板/交付物把工作区文件下载到 cache/shared/ 后，用于
+             ACTION_SEND 分享与 ACTION_VIEW「打开方式」（旧的 WebView 拍照 capture 已随壳移除）。
+             只暴露 cache 下的白名单子目录（见 res/xml/file_paths.xml）—— filesDir 里有 SSH 私钥。 -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

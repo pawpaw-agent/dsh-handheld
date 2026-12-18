@@ -1,18 +1,15 @@
 package com.dshhandheld.app
 
-import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.app.ApplicationExitInfo
 import android.content.Context
-import android.content.MutableContextWrapper
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.webkit.WebView
 import androidx.annotation.RequiresApi
 import com.dshhandheld.diag.DiagLog
 import com.dshhandheld.protocol.HarnessEventsClient
@@ -26,16 +23,18 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Application 级单例：持有跨 Activity 存活的 WebView 与 **唯一的 SSH 隧道**。
+ * Application 级单例：持有 **唯一的 SSH 隧道** 与 App 级事件流/通知协调。
  *
- * - WebView：跨重建保活，避免重新 loadUrl —— 前端 bundle 不必
- *   重新下载/解析/执行，滚动位置、JS 运行时、会话状态全部保留。
  * - SshTunnel：**所有权在这里**。[ensureTunnel] 是唯一入口，按配置指纹复用；
  *   调用方拿到的都是同一条隧道（此前 MainActivity 与后台通知服务各建一条 =
  *   两个本地转发会话）。底层是 Rust russh 的 [uniffi.dsh_core.SshSession]。关闭只有
  *   [closeTunnel]（用户手动断开）或进程结束。
  * - SshTunnel.homeDir：Rust SSH 核心读写 `$HOME/.ssh/known_hosts` 用（由这里注入 filesDir），
  *   SshTunnel 自身无 Context。
+ *
+ * WebView 降级壳已移除（2026-12-18）：本类不再保活 WebView / ContextWrapper，也不再维护
+ * 页面忙碌状态；唯一界面是原生 Compose 页。事件流（[HarnessEventsClient]）仍负责权威回合
+ * 状态与任务完成通知。
  *
  * 后台行为：**不做保活**（2026-10-31 用户决定）。
  *
@@ -50,65 +49,6 @@ import java.util.concurrent.Executors
  * 任务完成通知仍由 [Notifier] + Host 事件流提供，与隧道保活无关。
  */
 class DshApp : Application() {
-
-    /** WebView 保留实例。 */
-    @Volatile
-    var retainedWebView: WebView? = null
-        private set
-
-    /**
-     * 保活 WebView 的 context 包装器。
-     *
-     * **为什么需要它**：WebView 必须用 Activity context 创建（WebView 的默认实现要用窗口，
-     * 例如页面里的 `confirm()` 会走 WebChromeClient 的默认对话框），但它被本 Application
-     * 长期持有。若不处理，**第一个 MainActivity 连同它整棵连接屏视图树**会随进程存活到结束
-     * —— Activity 重建（"不保留活动"、多窗口、字号/语言变更）后，旧实例也回收不掉。
-     *
-     * [MutableContextWrapper] 是官方推荐的解法：WebView 实例与它的全部状态（JS 运行时、
-     * localStorage、滚动位置）都保留，但它看到的 base context 可以跟着当前 Activity 走；
-     * Activity 销毁时换回 application，陈旧 Activity 即可被回收。
-     */
-    @Volatile
-    private var retainedWebViewContext: MutableContextWrapper? = null
-
-    /**
-     * 取得保活 WebView（首次调用时创建），并把它的 context 指向 [activity]。
-     *
-     * 每次 Activity 重建都要调一次：这正是「换掉 WebView 眼中的 Activity」的时机。
-     */
-    fun obtainWebView(activity: Activity): WebView {
-        val existing = retainedWebView
-        val wrapper = retainedWebViewContext
-        if (existing != null && wrapper != null) {
-            if (wrapper.baseContext !== activity) {
-                DiagLog.i(TAG, "obtainWebView: 复用保活实例，context → ${activity.javaClass.simpleName}")
-                wrapper.baseContext = activity
-            }
-            return existing
-        }
-        DiagLog.i(TAG, "obtainWebView: 首次创建")
-        val w = MutableContextWrapper(activity)
-        retainedWebViewContext = w
-        return WebView(w).also { view ->
-            retainedWebView = view
-            // 注：2026-09-17 曾在这里加 setRendererPriorityPolicy(IMPORTANT, false) 想让被冻的
-            // renderer 活下来 —— 真机实测**没有效果**（后台 6 分钟仍然一条心跳都没有），
-            // 却让一个 renderer 进程长期不被 waive。通知现在由 [HarnessEventsClient] 从 Host 的
-            // 权威状态拿到，不再依赖页面，所以这里已经撤掉。
-        }
-    }
-
-    // ── 页面 → App 的消息通道（任务完成通知的触发源）──────────────────────
-    /**
-     * 是否正在生成。
-     *
-     * 2026-09-25 起**唯一来源是 Host 事件流**（[HarnessEventsClient] → [onHostTurnStatus]）：
-     * 注入层已移除，页面不再自报回合状态。[MainActivity.onPause] 用它决定要不要
-     * `pauseTimers()` —— 生成期间暂停定时器会把「结束了」这个信号一起推迟，通知就永远不会响。
-     */
-    @Volatile
-    var pageBusy: Boolean = false
-        private set
 
     // ── 前台判定 ────────────────────────────────────────────────────────
     /**
@@ -130,22 +70,8 @@ class DshApp : Application() {
     }
 
     /**
-     * Activity 销毁时调用：把 WebView 的 context 换回 application，释放对 Activity 的引用。
-     *
-     * 与 [obtainWebView] 配对。漏掉这一步，[MutableContextWrapper] 就等于没加。
-     */
-    fun releaseWebViewContext() {
-        retainedWebViewContext?.let {
-            if (it.baseContext !== this) {
-                DiagLog.i(TAG, "releaseWebViewContext: context → application")
-                it.baseContext = this
-            }
-        }
-    }
-
-    /**
      * 当前 SSH 隧道（唯一实例）。只由 [ensureTunnel] / [closeTunnel] 改动；
-     * 其他模块只读，**不要自己 close**（会打断 WebView 页面）。
+     * 其他模块只读，**不要自己 close**（会打断原生页的会话流与事件流）。
      */
     @Volatile
     var sshTunnel: SshTunnel? = null
@@ -234,14 +160,14 @@ class DshApp : Application() {
      */
     fun liveTunnel(): SshTunnel? = sshTunnel?.takeIf { it.isUp }
 
-    /** 「任务完成」通知开关是否开着（页面在后台是否必须保持活着由它决定，见 MainActivity.onPause）。 */
+    /** 「任务完成」通知开关是否开着（决定回合结束时要不要发通知，见 [onHostTurnStatus]）。 */
     fun turnNotifyEnabled(): Boolean = prefs.getBoolean(PREF_NOTIF_TURN, false)
 
     /**
      * 订阅 Host 权威回合状态的客户端（见 [HarnessEventsClient] 的类注释）。
      *
      * 2026-09-25 注入层移除后，这条事件流是「一轮在不在跑」的**唯一**来源 ——
-     * 它同时负责 [pageBusy]（决定后台要不要 pauseTimers）与任务完成通知。
+     * 它同时负责权威回合状态（[runningSession]）与任务完成通知。
      */
     private var eventsClient: HarnessEventsClient? = null
     private var eventsBase: String? = null
@@ -260,9 +186,8 @@ class DshApp : Application() {
      * 是为了不出现「隧道换了端口而订阅还指着旧端口」这种静默失效（3080 ⇄ 13080）。
      * 同步阻塞：Base 事件线程与连接成功线程可能同时到达，不加锁会并发起两个事件流。
      *
-     * **不再按通知开关决定订不订**：开关只该管「要不要打扰用户」，而 [pageBusy] 关系到
-     * 后台会不会被 pauseTimers 冻住 —— 那个判断与开关无关（注入层在时是页面自报，
-     * 现在只剩这一条路）。
+     * **不再按通知开关决定订不订**：开关只该管「要不要打扰用户」，而回合状态还用于
+     * 通知准确性与事件流生命周期（注入层已移除，现在只剩这一条路）。
      */
     @Synchronized
     fun syncEventsClient(baseOverride: String? = null) {
@@ -325,13 +250,11 @@ class DshApp : Application() {
         if (running) {
             if (runningSession == sessionId) return
             runningSession = sessionId
-            pageBusy = true
-            DiagLog.i(TAG, "事件流报告回合开始（session=$sessionId，pageBusy=true）")
+            DiagLog.i(TAG, "事件流报告回合开始（session=$sessionId）")
             return
         }
         if (runningSession != sessionId) return
         runningSession = null
-        pageBusy = false
         val foreground = visibleActivities.get() > 0
         DiagLog.i(TAG, "事件流报告回合结束（session=$sessionId，前台=$foreground）")
         if (!turnNotifyEnabled()) return
@@ -896,7 +819,7 @@ class DshApp : Application() {
     }
 
     /**
-     * 关闭隧道（用户手动断开）。谁都不该在别处 close，否则会打断 WebView。
+     * 关闭隧道（用户手动断开）。谁都不该在别处 close，否则会打断原生页会话流。
      *
      * **绝不阻塞调用方**：主线程（「断开连接」按钮）会调它，所以这里只做常数级的字段
      * 清理 + 自增 [dialGeneration]（作废所有在飞的拨号结果），真正的进程回收交给后台线程。
@@ -943,7 +866,7 @@ class DshApp : Application() {
             remoteHost = cfg.remoteHost,
             remotePort = cfg.remotePort,
             auth = auth,
-            // WebView 的 origin 是 http://127.0.0.1:<port>，所以端口必须稳定
+            // 事件流 / 原生 API 的 origin 是 http://127.0.0.1:<port>，所以端口必须稳定
             // （3080 优先）；由 Rust SshSession.startForward 按候选端口绑定。
             preferredPorts = SshTunnel.PORT_CANDIDATES,
         )
@@ -1001,11 +924,13 @@ class DshApp : Application() {
          */
         const val PREF_NOTIF_TURN = "notif_turn_done"
 
-        /** 连接后是否默认打开 Compose 原生界面（实验）；关闭时保持 WebView 默认。 */
-        const val PREF_OPEN_NATIVE = "open_native_shell"
-
-        /** 从原生界面请求主界面打开网页降级模式的 Intent extra。 */
-        const val EXTRA_OPEN_WEB = "open_web"
+        /**
+         * 冷启动自动连接标记：连接成功时置 true；用户显式「断开连接」/取消连接/删除主机时清 false。
+         *
+         * 旧版 WebView 壳靠 `prefs["url"]` 判断是否冷启动重连，而原生成功路径不写它；
+         * 这个独立标记取代了旧判定（迁移逻辑见 [StartupDecision] / MainActivity.onCreate）。
+         */
+        const val PREF_AUTO_CONNECT = "auto_connect"
 
 
         /** 普通偏好文件名（开关不是凭据，不必走 SecurePrefs）。 */

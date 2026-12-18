@@ -2,11 +2,11 @@
 
 **把 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）装进口袋的 Android 客户端。**
 
-默认使用 **Kotlin Compose 原生界面 + Rust 核心库（SSH 隧道 / dsh 协议 / token / 连接状态机）**；完整 dsh WebView 界面保留为**降级模式**（原生页头部「网页」按钮直达）。
+仅使用 **Kotlin Compose 原生界面 + Rust 核心库（SSH 隧道 / dsh 协议 / token / 连接状态机）**；WebView 降级壳（旧网页壳）已于 2026-12-18 移除，App 内只有原生 UI。
 **服务端零改动**：不用装服务端插件，也不需要 `--host 0.0.0.0`。
 
 ```
-UI：Compose 原生界面（默认，实验状态） + WebView 降级模式
+UI：Compose 原生界面（唯一界面；WebView 降级壳已移除）
    └─ Kotlin 编排（连接屏 / 主机 / 通知 / 生命周期）
         └─ UniFFI ─▶ Rust 核心 rust/dsh-core
              ├─ SSH 隧道（russh）与一次性 exec
@@ -36,43 +36,43 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 ## 功能
 
-### WebView 降级模式
+### 连接与主机（连接屏）
 
-- **看 dsh 网页** — 全屏 WebView 加载 dsh 官方前端，功能与桌面端一致（Markdown、代码高亮、会话树、设置页、模型管理、终端面板等）。
 - **内置 Rust SSH 隧道** — `russh` 实现本地端口转发，固定 `3080`（被占用时回退 `13080`）。认证支持**密码**与**私钥**（OpenSSH / PEM，**支持带口令私钥**），私钥可用系统文件选择器导入。
-- **隧道自动重连** — 拨号失败自动退避重试（5s → 15s → 30s → 60s → 120s → 300s 封顶），连接屏显示「第 N 次重试，X 秒后」；网络恢复立即拨号；网页态断线时顶部出现横幅。
-- **多主机 / 快速切换** — 连接屏主机列表（新建 / 就地保存 / 删除）；网页顶部「⇄ 当前主机」胶囊可拖动、记忆位置，切换带进度层与失败回退。密码按主机分别加密存储。
-- **token 全自动** — App 从服务端自动提取并验证启动 token，服务重启后无需手动更新；失败时回退连接屏手动填写。
+- **隧道自动重连** — 拨号失败自动退避重试（5s → 15s → 30s → 60s → 120s → 300s 封顶），连接屏显示「第 N 次重试，X 秒后」；网络恢复立即拨号；原生页断线后自动等隧道恢复并重开流。
+- **多主机 / 快速切换** — 连接屏主机列表（新建 / 就地保存 / 删除）；连接失败时 ①②③ 下方出现「换一台」，或进度层「换一台」→ 底部弹层（延迟探针、上次连接结果、健康记录），选中即带进度层切换。密码按主机分别加密存储。网页顶部胶囊入口已随 WebView 移除（方案 A）。
+- **token 全自动** — App 从服务端自动提取并验证启动 token，服务重启后无需手动更新；token 缺失/失效时仍打开原生界面，由原生页在 401/重连时自动刷新换票（不再有网页令牌页）。
 - **任务完成提醒** — dsh 生成结束时 App 本地发通知（默认关闭，连接屏「任务完成时提醒我」开启）。
-- **语音输入** — App 代申请麦克风权限，并只放行隧道页面的音频采集。
-- **外链交给系统浏览器** — 仅放行 `http/https`。
-- **页面缩放** — 默认 85%，双指/双击缩放关闭防误触。
-- **连接屏刻意去术语** — 只出现「电脑地址 / 登录账号 / 电脑登录密码」与主机管理，主按钮只做一件事：连上并打开 dsh 网页。
+- **连接屏刻意去术语** — 只出现「电脑地址 / 登录账号 / 电脑登录密码」与主机管理，主按钮只做一件事：连上并打开原生界面。
+- **冷启动自动连接（仅原生）** — 连接成功（手动/冷启动/自动重试）写入 auto-connect 标记；用户显式「断开连接」/取消连接/删除主机清除标记。冷启动时：隧道仍活着 → 直接打开原生界面；否则有 auto-connect 标记（或迁移旧版 `prefs["url"]` 非空）且 SSH 配置可用 → 自动拨号；其余停留连接屏。首次安装无配置不会自动连。
+- **仅原生模式** — WebView 降级壳、网页按钮、网页开关、网页横幅、cookie/401 令牌页、页面缩放、麦克风权限、WebView 下载/文件选择/拍照 capture 全部移除；设置与模型管理、文件/交付物与下载分享、会话归档/搜索、终端面板、Jobs/自动化任务已完成手机 web 对齐（落地记录与已知缺口见 `docs/native-mobile-web-parity-plan.md`）。语音输入、插件市场、Agent Team、Goal 已明确砍掉。
 
-### 原生模式（Compose，默认入口）
+### 原生界面（Compose，唯一界面）
 
-连上隧道并取得 token 后，在连接屏品牌行点 **「原生（实验）」** 进入；WebView 主流程不变，随时「关闭」回到连接屏。
-连接成功（手动或冷启动自动恢复）后**默认直接进入原生界面**；连接屏的 **「连接后直接使用原生界面（实验）」** 开关默认开启，关闭后连接成功则改回打开 WebView。原生页头部 **「网页」** 按钮可随时切回 WebView 降级模式（设置页、终端、语音等尚未在原生页实现的功能仍可用网页完成）。
+连接成功（手动、冷启动自动恢复或自动重试成功）后**固定直接进入原生界面**；不再有 WebView 降级模式、网页按钮或实验开关。从原生页返回连接屏时，主按钮显示「打开原生界面」；隧道活着时点它直接进入。
 
-原生页视觉按 dsh web 的深色主题重做（设计 token 取自 MIT 许可的 `@deepseek-ai/dsh-client-ui-theme`）：背景 `#151517`、侧栏 `#1B1B1C`、气泡/输入卡 `#2C2C2E`、选择器 `#353638`、浮起面 `#43454A`、强调蓝 `#7AAAFF`；圆角 12/20/28；用户消息右侧圆角气泡、助手消息全宽 Markdown、工具调用为紧凑灰色行；输入区是 28dp 圆角面板（`+` 附件菜单、发送方式、圆形蓝色发送键），键盘弹出时自动避让；会话列表、搜索、工作区选择、会话菜单、重命名均为独立页面或底部 sheet。
+原生页视觉与交互按**手机端 dsh web** 重做（浅色为主，深色/跟随系统自适应；token 取自 MIT 许可的 `@deepseek-ai/dsh-client-ui-theme`）：浅色背景 `#FFFFFF`、侧栏 `#F9FAFB`、用户气泡 `#EDF3FE`、强调蓝 `#4176E6`、主按钮 `#0F1115`；主区为 Hero/聊天页，左侧抽屉（工作区树、会话行/状态点、搜索、视图筛选、会话菜单、归档/撤销），右侧全屏面板（开始指南/文件/终端），设置与自动化任务为全屏覆盖页；用户消息为右侧圆角气泡、助手消息全宽 Markdown、思考过程可折叠、工具调用为紧凑灰色行；输入区 28dp 圆角面板（`+` 附件、权限/模型 chips、发送/停止键），键盘弹出自动避让；设计 token/组件在 `DshMobileTheme.kt`/`DshMobileComponents.kt`，各功能页在 `Native*Screens.kt`。
 
 当前原生页已实现：
-- **会话列表** — `session/list` 加载，订阅 `$events` 实时应用 `api-session/added|removed|status|activity` 事件；支持手动刷新。
-- **会话聊天** — `session/follow` WebSocket 流解析 snapshot / event，渲染 user / assistant / tool 消息；助手消息用 [multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer)（Material3 / GFM）渲染，代码块由 [Highlights](https://github.com/SnipMeDev/Highlights) 语法高亮（带语言标签与复制按钮）。
+- **左抽屉 / 会话列表** — `session/list` + `workspace/follow` baseline 加载并过滤 subagent 会话；侧栏展示工作区树、会话状态点/运行 spinner、置顶/归档置灰、搜索、视图选项（分组/排序/筛选已归档）与「展开其余 N 个会话」；支持新建会话、重命名、标为未读、分叉、复制 Session ID、置顶、归档/取消归档（活动会话二次确认「停止并归档」，归档成功后 6s 撤销）。
+- **会话聊天** — `session/follow` WebSocket 流解析 snapshot / event，渲染 user / assistant / tool / 交付物消息；思考过程（reasoning）单独折叠展示，助手正文用 [multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer)（Material3 / GFM）渲染，代码块由 [Highlights](https://github.com/SnipMeDev/Highlights) 语法高亮；支持复制/分叉动作、加载更早、`…` 菜单（复制 Session ID/重命名/归档/返回首页）。
 - **发送与停止** — 输入框调用 `session/prompt(queue/steer)`；按 `turn/start` / `turn/end` 跟踪生成状态，运行中可「停止」调用 `session/cancel`。
 - **会话失效自愈** — dsh API cookie 失效导致 RPC 401 时，原生页自动刷新 launch token、重建 Rust `DshClient`，并让列表 / `session/follow` / `$events` 流按客户端世代重启；流错误时显示可点「重试」的错误横幅（模拟器验证：杀 SSH 会话 → 错误横幅 → Rust 隧道自动重连 → 重试刷新 token 后恢复）。
 - **连接恢复（所有权收口第一步）** — 初始失败自动重试成功后统一走 token / 配置落盘 / 开屏收尾（不再停在「连接中…」）；Rust `TunnelManager` 跨 `BaseCleared` 记住上次基址（端口漂移仍触发 `Base.changed`）、成功重连清错误与失败计数、`nudgeNow` 跳过 4 次 miss 立即重连；每次 `Base` 更新即同步/唤醒 `HarnessEventsClient`；原生页计入 `visibleActivities`（原生页在前台时不再弹「任务完成」通知）；`TokenFetcher` 串行化并使用本次连接的真实远端端口。
 - **Token 刷新单一入口** — `DshApp.refreshLaunchToken(tunnel, remotePortOverride)` 统一串行抓取、写 SecurePrefs、递增 tokenGeneration 并同步事件流；冷启动/手动连接/自动重试/401 与原生页（401 自动换票/手动重试）不再直接调用 `TokenFetcher`。
-- **回前台/网络恢复单一入口** — `MainActivity` 不再自行跑探针与强制重建（`revalidateTunnel`/`rebuildTunnel` 已删除）；回前台统一调用 Rust `SshTunnel.nudgeNow()`（打断退避、探针不健康则跳过 4 次 miss 直接重连）并 `syncEventsClient()`；WebView 同 origin 恢复时推 `offline→online` 唤醒页面，异 origin 由 `Base.changed` 重载且不抢屏（模拟器验证：杀 SSH 会话后回前台 ≈0.5s 内 `reconnecting → connected`，事件流随即恢复）。
+- **回前台/网络恢复单一入口** — `MainActivity` 不再自行跑探针与强制重建（`revalidateTunnel`/`rebuildTunnel` 已删除）；回前台统一调用 Rust `SshTunnel.nudgeNow()`（打断退避、探针不健康则跳过 4 次 miss 直接重连）并 `syncEventsClient()`；恢复后由 Rust `Base`/connected 事件驱动原生页与事件流（模拟器验证：杀 SSH 会话后回前台 ≈0.5s 内 `reconnecting → connected`，事件流随即恢复）。
 - **断线自愈（原生页）** — `session/follow` 或 `$events` 任一流断开后，页面显示「会话流断开，正在自动重试…」并等待 Rust 隧道恢复；隧道可用后自动刷新 token、重建 `DshClient` 并重启两个流（模拟器验证：杀 SSH 会话 ≈18s 后隧道恢复，随后自动重连/刷新会话，无需点「重试」；错误横幅与「重试」仍保留为兜底）。pending 审批/提问在新 `$events` 流上由 Host 重投；断开期间提交会提示「事件通道尚未就绪」。会话列表页（空闲态）的 `$events` 也走同样的自动恢复：隧道恢复后自动刷新 token/重建 client 并重载列表，补齐断线期间漏掉的会话（模拟器验证：杀 SSH 会话 ≈38s 后隧道恢复、`DshEvents` 被 Base 更新立即唤醒，≈3s 后列表自动重载）。
 - **历史分页** — 按 snapshot 的 `hasMore` / `cursor`，顶部「加载更早」通过 `session/events(beforeSeq)` 前插旧消息。
 - **审批与用户提问** — 订阅 `$events` 的 waterfall，显示「允许一次 / 拒绝」或问题选项/自由文本卡片，通过 `$events/result` 回执；其它 waterfall 自动回 `next`。模拟器端到端验证：沙箱升级审批卡片（允许一次 → 命令执行 → `approval/decided: allowed-once`）与单选提问卡片（选项高亮 → 提交 → 模型收到 answers 并续跑）。
-- **新建会话** — 读取 `workspace/follow` baseline 选择工作区（或默认目录）后 `session/create`。
-- **会话操作** — 打开会话先读 `session/state` 初始 running；「⋯」菜单支持重命名（`session/rename`）与复制会话（`session/fork` 最新完整轮次前缀）。
-- **搜索** — `session/search` 内容搜索；服务端未启用索引时回退本地标题/路径匹配并提示。
+- **Hero / 新建会话** — Hero 首页可选择工作区/Agent 预设（默认 PTC）、模型与权限（`models/catalog`、`permissionPresets/catalog`），发送时 `session/create` + 应用 `session/selectModel`/`agentPresets/select` 后提交 `session/prompt`（排队）；`+` 支持图片与文件附件（`fileUploads/upload` receipt）。
+- **设置与模型管理** — 全屏设置页对齐手机 web：账号与余额（登录态/余额/用量/充值链接/退出登录/浏览器 OAuth 登录）、通用设置（语言、外观三瓦片、字号、默认权限、步骤展示/收起时机/折叠回复/用量详情、忙时 Enter、可选开关）、模型（provider 列表、API Key 编辑/清除/自定义 provider 删除、添加占位）、Agent 预设（只读帮助/配置、设默认）、AnySearch（按部署可见性：API Key 与状态验证）；写入走 `settings/mutate`/`settings/update` + revision，冲突重读重试，凭据只写不回显。
+- **文件 / 交付物** — 右栏全屏文件面板：会话工作区根/子目录浏览（目录优先、隐藏项提示）、搜索（`workspaceFiles/search`）、文本/代码/Markdown 纯文本预览（分页/选中复制）、图片预览、二进制保存/分享/打开方式；保存到 `Download/DSH Handheld`（MediaStore，API 29+），分享走 FileProvider `cache/shared`；聊天中 `deliverables/presented` 渲染交付物卡片并可预览/保存/分享。
+- **终端面板** — `terminal/create|list|attach|close|rename` 双向流；Termux `terminal-emulator` 纯 Java VT 状态机 + Compose Canvas 渲染（SGR 颜色/滚动/备用屏/宽字符），隐藏输入框 + 附加键栏/Ctrl/方向键/粘贴；多 tab、shell 选择、断线重连、窗口尺寸自适应；详见 `docs/native-mobile-web-parity-plan.md`。
+- **Jobs / 自动化任务** — 会话面板「后台任务」：`job/list` + `job/follow` 实时输出、`job/kill` 两击确认与错误提示；全屏自动化任务页：`schedule/catalog` 列表/四筛选/搜索、新建（手动或会话中创建）、编辑名称/内容/重复规则/时区/目标、暂停/恢复、立即运行、删除、运行记录与错误映射。
+- **搜索** — 抽屉内 `session/search` 内容搜索，结果含标题/工作区/摘要；服务端未启用索引时回退本地标题/路径匹配并提示。
 - **附件** — `+` 菜单选择图片（base64 `image` part，发送后在消息中通过 `session/attachment` 拉取并渲染）与文件（`fileUploads/upload` 取 `receiptId` 后用 `file` part）。模拟器端到端验证：图片 + 文本文件同时发送，模型可看到图片与文件内容；PhotoPicker 只暴露数字媒体 id 时附件名会规范为 `image.<ext>`。
 
-已知限制：原生模式仍需先在连接屏建立隧道与 token；语音、终端、设置页等仍依赖 WebView 降级；初始失败后的自动退避重试仍由 Kotlin `DshApp` 引擎驱动（已明确为该阶段唯一所有者；后续可迁入 Rust `TunnelPolicy`/`Retry` 事件，见 `docs/connection-lifecycle-audit.md` 的「当前所有权」与「后续设计债」）；尚未在真机全面回归。
+已知限制：仅原生界面，不再有 WebView 降级兜底；**会话删除在现网 dsh 中暂无 Host API**，当前提供归档/取消归档（可撤销、默认隐藏已归档，归档行置灰不可打开），删除能力需 Host 新接口；文件面板支持文本/代码/Markdown 纯文本预览、图片预览与二进制保存/分享/打开方式，PDF/Office 不内嵌渲染；终端 VT 由 Termux `terminal-emulator` 0.118.1（Apache-2.0，纯 Java 状态机，无本地 PTY/JNI）渲染，未实现 `terminal/retain`/`watch` 与 Agent 终端交还（`handBack`/`Agent`/`沙箱` 徽标），光标不闪烁、无文本选择/复制；设置页模型仅支持 API Key 编辑/清除与自定义 provider 删除，完整 provider CRUD/远程连接/快捷键/AnySearch 路由切换未做；AnySearch 仅展示状态与 API Key；语音输入、插件市场、Agent Team、Goal 等已砍；初始失败后的自动退避重试仍由 Kotlin `DshApp` 引擎驱动（已明确为该阶段唯一所有者；后续可迁入 Rust `TunnelPolicy`/`Retry` 事件，见 `docs/connection-lifecycle-audit.md`）；模拟器已验证主要路径（冷启动自动连接、Hero、抽屉/菜单/视图、设置各页、文件浏览/预览/保存、终端输入输出、Jobs、自动化列表/详情、审批/提问卡片），尚未真机全面回归。
 
 ## Rust 核心
 
@@ -133,6 +133,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - 原生 UI 开源组件（均按当前 AGP 9 内置 Kotlin 2.2.10 选版本，升级前先验证 Kotlin metadata 兼容性）：
   - `com.mikepenz:multiplatform-markdown-renderer-m3:0.38.1` + `multiplatform-markdown-renderer-code:0.38.1`（Apache-2.0；0.39+ 由 Kotlin 2.3/2.4 编译，当前工具链不可消费）
   - `dev.snipme:highlights:1.2.0`（Apache-2.0，Markdown 代码块语法高亮）
+  - `com.github.termux.termux-app:terminal-emulator:0.118.1`（Apache-2.0，纯 Java VT 状态机；仅用于原生终端渲染，无本地 PTY/JNI，打包时排除其 `libtermux.so`，许可证见 `assets/licenses/Termux-terminal-emulator-Apache-2.0.txt`）
   - 图标：从 `com.composables:icons-lucide-android:2.2.1`（ISC）中只抽取所需 Lucide VectorDrawable 到 `res/drawable/lucide_ic_*.xml`，不引入整包依赖
   - 字体：Montserrat SemiBold/Medium（品牌字）与 JetBrains Mono Regular（代码），SIL OFL 1.1；许可证文本见 `android/app/src/main/assets/licenses/`
 - 原生 UI 回归测试（test 依赖，不进 APK）：Robolectric 4.18.1、Compose `ui-test-junit4`、Roborazzi 1.82.0（Apache-2.0）+ `ui-test-manifest`。JVM 上真实渲染审批/提问卡片并校验点击/回执 JSON（`NativeCardUiTest`）与截图 golden（`NativeCardScreenshotTest`，基线在 `android/app/src/test/screenshots/`）。CI 的 `test` job 运行 `:app:verifyRoborazziDebug`；更新截图基线用 `:app:recordRoborazziDebug`。
@@ -161,9 +162,9 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 ## 移动端界面适配
 
-> **决定：WebView 模式不做任何页面注入，页面交给 dsh 原版；原生模式使用自研 Compose UI。**
+> **决定：只用自研 Compose 原生 UI；WebView 降级壳已于 2026-12-18 整体移除。**
 
-历史上的注入层已整体移除（最后一次 2026-11-05），根因是宿主 DOM 无版本契约、升级即静默失效。详见 [`docs/archive/mobile-adaptation.md`](docs/archive/mobile-adaptation.md) 与 [`docs/archive/mobile-ui-verification.md`](docs/archive/mobile-ui-verification.md)（历史记录）。
+历史上的 WebView 注入层更早时候已移除（最后一次 2026-11-05），根因是宿主 DOM 无版本契约、升级即静默失效；WebView 壳本体随后按 `docs/native-mobile-web-parity-plan.md` 分两期删除（先隐藏入口与重写启动/令牌回归，再删栈与权限/文档）。详见 [`docs/archive/mobile-adaptation.md`](docs/archive/mobile-adaptation.md) 与 [`docs/archive/mobile-ui-verification.md`](docs/archive/mobile-ui-verification.md)（历史记录）。
 
 ---
 
@@ -187,7 +188,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 android/
   app/                         # App 本体（唯一模块）
     src/main/java/com/dshhandheld/
-      app/                     # MainActivity（连接屏 + WebView 壳）/ NativeClientActivity（Compose 原生页）/ DshWebDesign（web 风格设计系统与组件）/ DshApp / HostSwitcher / SshConfig+SshHosts / TokenFetcher / WebZoom …
+      app/                     # MainActivity（连接屏，仅原生）/ NativeClientActivity（Compose 原生页）/ DshWebDesign（web 风格设计系统与组件）/ DshApp / HostSwitcher / SshConfig+SshHosts / TokenFetcher / ConnectDecisions（含 StartupDecision）…
       core/                    # RustCore：UniFFI 生成绑定的薄包装
       uniffi/                  # 生成的 Kotlin 绑定（scripts/gen-rust-bindings.sh，勿手改）
       protocol/                # SshTunnel（Rust SshSession 编排）/ HarnessEventsClient
@@ -208,7 +209,7 @@ docs/                          # 已知问题、发布说明、历史记录 arch
 
 **GPL-3.0**（[GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html)）。
 
-选它的**历史理由**是当时 vendored 了 7 个 GPLv3-only 的 Termux `terminal/io/*` 文件 —— 那些文件与原生终端已于 2026-09-25 一并删除；是否换许可证由版权人决定，且换许可不追溯已发布的旧版本。核对见 [`docs/releasing.md`](docs/releasing.md)「许可」一节。
+选它的**历史理由**是当时 vendored 了 7 个 GPLv3-only 的 Termux `terminal/io/*` 文件 —— 那些文件与原生终端已于 2026-09-25 一并删除；2026-12-18 原生终端重新接入时只使用 Termux 仓库中 Apache-2.0 的 `terminal-emulator` 纯 Java 状态机（不引入 `termux-shared`/GPL-only 文件/本地 PTY），版权与许可说明见 [`docs/releasing.md`](docs/releasing.md)「许可」一节。是否换许可证由版权人决定，且换许可不追溯已发布的旧版本。
 
 APK 里实际打包的第三方组件（当前）：
 
@@ -222,6 +223,7 @@ APK 里实际打包的第三方组件（当前）：
 | Lucide icons（只抽取所需 VectorDrawable） | ISC | `res/drawable/lucide_ic_*.xml`、`assets/licenses/License-Lucide-ISC.txt` |
 | Montserrat | SIL OFL 1.1 | `res/font/montserrat_*.ttf`、`assets/licenses/OFL-Montserrat.txt` |
 | JetBrains Mono | SIL OFL 1.1 | `res/font/jetbrains_mono_regular.ttf`、`assets/licenses/OFL-JetBrainsMono.txt` |
+| Termux `terminal-emulator` 0.118.1 | Apache-2.0 | Gradle 依赖（纯 Java VT 状态机；`libtermux.so` 已排除，不打包）；`assets/licenses/Termux-terminal-emulator-Apache-2.0.txt` |
 | Rust 核心及其 crates | 本项目 GPL-3.0；第三方 crates 许可证见 `rust/Cargo.lock` 与各自包内声明 | `libdsh_core.so` |
 
 旧版随 APK 打包的 Dropbear 二进制及其许可证文本已随 Rust SSH 内核替换移除。

@@ -11,6 +11,87 @@
 > （§二、§三）；0.1.6 补机内取证入口（§四）；0.1.8 把前台服务加回来做隧道保活（§三）；
 > §七 起是 0.1.10 之后的记录。
 
+## 原生 UI 对齐与五项功能（2026-12-18，0.2.0 开发线）
+
+> 承接上方「WebView 降级壳移除」；目标与分期见 `native-mobile-web-parity-plan.md`（末尾含落地记录与缺口）。
+
+**本轮完成（已编译 + JVM 单测 + 模拟器人工走查）**
+
+- 浅色优先的手机 web 视觉：`DshMobileTheme.kt` / `DshMobileComponents.kt` / 49 个新增 Lucide 图标；旧深色 Compose UI 与 `DshWebDesign.kt` 删除（字体移至 `DshFonts.kt`）。
+- 新壳：Hero + 聊天 + 左抽屉 + 右栏（开始/文件/终端）+ 全屏设置/自动化任务；浅蓝用户气泡、可折叠思考过程、工具行、交付物卡、审批/提问接管卡（testTag 与答案 JSON 契约不变）；composer 权限/模型/推理等级 picker 与附件；模型 badge/effort 自适应；过滤 subagent 会话；工作区中文默认名；冷启动 auto-connect 与原生页回前台 nudge 验证通过。
+- 设置/模型（`NativeSettingsScreens.kt`）：账号余额/OAuth 登录/退出、通用设置写回、模型 provider 与 API Key 编辑/清除/自定义删除、Agent 预设设默认/帮助/配置、AnySearch 状态/Key/verify。
+- 文件/交付物（`NativeFilesScreens.kt`/`NativeFileStore.kt`）：列目录（根传绝对路径）、搜索、文本/图片预览、二进制保存/分享/打开方式；保存到 Downloads/DSH Handheld 与交付物卡片；FileProvider 仅暴露 `cache/shared/`。
+- 抽屉/归档/搜索（`NativeSessionDrawer.kt`）：工作区树、会话菜单、搜索、视图筛选/排序占位、归档/取消归档（活动会话停止确认 + 6s 撤销）、归档置灰不可打开；与 web 对齐只保留 `…` 行操作。
+- 终端（`NativeTerminalScreens.kt`/`NativeTerminalState.kt` + Termux `terminal-emulator` 0.118.1 Apache-2.0）：多 tab、shell 选择、创建/挂载/attach 双工流、输入/键盘/附加键栏、VT 渲染、断线重连；`libtermux.so` 已排除；许可证见 `assets/licenses/Termux-terminal-emulator-Apache-2.0.txt`。
+- Jobs/自动化任务（`NativeJobsAutomation.kt`）：后台任务实时列表/两击停止/展开 follow 输出；自动化任务列表/筛选/搜索/详情编辑/暂停恢复/立即运行/删除/运行记录/错误映射。
+- Rust：`DshStream::send_item`、`DshClient::rpc_envelope`、`DshClient::download_file`（401/403 保留、302 一次、.part+rename）；绑定重新生成；`cargo test -p dsh-core --locked` 通过。
+
+**尚未做 / 已知缺口**
+
+- **会话删除**：现网 dsh 没有删除会话 RPC，当前只有归档/取消归档（可逆软隐藏）；删除需 Host 新 API，待用户确认。
+- 终端：`terminal/retain`/`watch`、Agent 终端 handBack/徽标/沙箱提示、光标闪烁、文本选择复制、鼠标上报/括号粘贴未做；自动重连 3 次后需手动；窄屏模型标签会省略、终端 strip 暂无「文件」tab。
+- 设置：完整 provider CRUD/baseURL/协议、远程连接、快捷键、AnySearch 路由切换未做；次要通用项裁剪；OAuth 回调依赖 loopback origin。
+- 文件：Markdown 纯文本、PDF/Office 不内嵌渲染、无新建/重命名/删除/自动刷新、图片无缩放；未接 `/api/changes.summary|diff`。
+- Jobs/自动化：无外部改动实时推送（进入/返回/重试重拉）；运行记录只取首 20 条；复杂 RRULE/Cron 本地仅基础校验；target cwd/agentPreset 不暴露。
+- UI 裁剪：语音输入未显示（用户未选）；插件市场/更多为占位说明；官方字标仍用鲸鱼+文字；聊天工具行未按 web 过程分组折叠。
+- 测试：审批/提问卡有 Roborazzi golden 与交互单测并已重录浅色基线；其它新页面尚无 Robolectric 回归；真机（尤其终端 IME/旋转/重连）待全面回归。
+- 模拟器验证约束：未发送新 prompt、未改归档/重命名/设置写回等真实数据（保护用户会话与配置）；归档确认/撤销、设置写入、终端重连等写路径需在隔离环境或真机补测。
+
+
+---
+
+## WebView 降级壳移除（2026-12-18）与历史说明
+
+> ⛔ **WebView 降级壳已整体移除，App 只保留原生 Compose UI。** 目标与分期见
+> [`native-mobile-web-parity-plan.md`](native-mobile-web-parity-plan.md)；连接生命周期/令牌/回前台
+> nudge 的收口见 [`connection-lifecycle-audit.md`](connection-lifecycle-audit.md)「第六步已落地」。
+
+**删除清单（本轮）**
+
+- `MainActivity` 的 WebView 字段/创建/设置、`WebViewClient`/`WebChromeClient`/`DownloadListener`、
+  cookie/431 清空、`connectWeb`、401 令牌页 `showTokenPromptPage`/`reFetchTokenAndReload`、
+  错误覆盖页 `showOverlay`/`showErrorPage`、页面加载重试 `scheduleLoadRetry`、网页断线横幅、
+  外链、文件选择/拍照 capture/麦克风权限/下载/BasicAuth、网页 BACK 阶梯、`EXTRA_OPEN_WEB`
+  `onNewIntent`、`onPause` 的 `pauseTimers`；`WebZoom.kt`、`TunnelOrigin.kt` 及
+  `HostChipPosTest`/`TunnelOriginTest`。
+- `DshApp` 的保活 WebView/ContextWrapper（`obtainWebView`/`releaseWebViewContext`/`retainedWebView`）
+  与 `pageBusy`；`HostSwitcher` 的网页胶囊、拖拽位置记忆 `HostChipPos`、`onWebScreen`/`onPageLoaded`
+  （方案 A：保留底部弹层/健康记录/延迟探针/失败「换一台」/进度层）。
+- Manifest 的 `RECORD_AUDIO`/`MODIFY_AUDIO_SETTINGS` 与语音注释；连接屏「原生（实验）」入口、
+  「连接后直接使用原生界面（实验）」开关、`preferNativeShell()`/`PREF_OPEN_NATIVE` 分支。
+- **保留**：FileProvider + `res/xml/file_paths.xml`（改给原生文件分享用；`cache/capture` 兼容项由
+  文件任务清理）、`INTERNET`/`ACCESS_NETWORK_STATE`/`POST_NOTIFICATIONS`/`networkSecurityConfig`、
+  连接屏全部原生视图、`DshApp` 隧道/自动重试/事件流/通知/观察者、`lucide_ic_globe`（旧原生页死代码
+  仍引用，待 root 清理）、`PREF_OPEN_NATIVE`/`EXTRA_OPEN_WEB` 常量（旧 `NativeClientActivity` 死代码
+  仍引用，待 root 清理）。
+
+**行为变化 / 回归修复**
+
+1. **冷启动自动连接不再依赖 WebView**：新增持久标记 `DshApp.PREF_AUTO_CONNECT` 与纯逻辑
+   `StartupDecision`（`ConnectDecisions.kt`，`StartupDecisionTest`）。连接成功（手动/冷启动/自动重试
+   统一走 `finishConnectedUi`）置 true；显式「断开连接」/取消连接/删除主机清 false。冷启动：
+   `liveTunnel()!=null` → 直接打开原生；否则 auto-connect 或旧 `prefs["url"]` 非空且 SSH 配置可用 →
+   `autoConnectSsh()`；否则停留连接屏。旧 `url` 键在迁移/显式清理时删除，避免断开后自动连接「复活」。
+2. **连接成功固定原生**：移除「网页」实验分支；主按钮/引导文案改为「连上并打开原生界面 / 打开原生界面 /
+   ③ 打开原生界面」；`ConnectDecisions` 的 `OPEN_WEB`→`OPEN_NATIVE`，删除 `pageAlive` 与
+   `TUNNEL_LOST_HINT`。
+3. **令牌失败 UX**：网页 401 令牌页/错误页删除；`connectViaSsh`/`finishConnectedUi` 在 token 为空时
+   仍打开原生界面，由原生页在 401/重连时经 `DshApp.refreshLaunchToken` 自动换票（原生侧改动）。
+4. **诊断页**：`showDiagPage()` 改挂 `root`（不再 `webView.parent`）；删 WebView/`prefs[url]` 行、
+   删 WebView 远程调试开关（`PREF_WEBVIEW_DEBUG`）；新增「自动连接」状态行；复制/关闭保留。
+5. **回前台 nudge**：`MainActivity.onResume` 保留 `nudgeTunnelOnForeground()`（Rust `nudgeNow` +
+   `syncEventsClient()`）；原生页的回前台 nudge 由原生页接入。
+6. **HostSwitcher 方案 A**：网页胶囊与 `HostChipPos` 删除；底部弹层仍可从失败「换一台」与进度层
+   「换一台」打开；进度层第 ③ 步改为「打开原生界面」，由 `onNativeOpened()` 收尾。
+7. **已知未清残留（root 收尾）**：旧 `NativeClientActivity` 内「网页」按钮/`onWeb` 死代码及
+   `DshApp.EXTRA_OPEN_WEB`/`PREF_OPEN_NATIVE` 常量引用、`lucide_ic_globe`、`HarnessEventsClient` KDoc
+   里的 `pageBusy` 链接、`DiagLog`/`SshTunnel` 注释中的 WebView 措辞、`res/xml/file_paths.xml` 的
+   `capture` 兼容项。
+
+**历史记录索引**：下面 §一「App 重新打开时的判定逻辑（现状）」、§二「断开连接后重开白屏」、
+§三 及更早的真机记录描述的是 WebView 壳时代；其中启动判定与页面/同 origin/断线横幅等行为已按上面
+第 1–7 条改写，保留作历史取证与根因记录。
+
 ---
 
 ## 真机验证记录（2026-09-12，SM-G7810 / Android 13）
@@ -71,6 +152,10 @@
 ---
 
 ## 一、App 重新打开时的判定逻辑（现状）
+
+> ⛔ **已过时（2026-12-18）**：WebView 壳移除后，启动判定改为 `StartupDecision` +
+> `DshApp.PREF_AUTO_CONNECT`（见顶部「WebView 降级壳移除」第 1 条），不再读保活 WebView 的
+> `currentUrl`/`baseMatch`。本节保留为历史记录。
 
 `MainActivity.onCreate`（实测 `178-337` 行，三分支判定块 `312-336`）三分支，状态源只有两个 SharedPreferences 键：
 

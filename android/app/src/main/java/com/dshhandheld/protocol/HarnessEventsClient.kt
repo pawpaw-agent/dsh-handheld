@@ -11,7 +11,7 @@ import uniffi.dsh_core.DshStreamEvent
  *
  * 该订阅通过 Rust 核心 [DshClient] 打开 `/api/remote.mux` 的 `$events` 流：
  * - `ready` 帧拿到 `clientId`
- * - `api-session/status` 驱动 [onStatus]（决定 [com.dshhandheld.app.DshApp.pageBusy] 与通知）
+ * - `api-session/status` 驱动 [onStatus]（驱动通知与原生页会话状态刷新）
  * - `api-session/added` 提取会话名交给 [onSessionNamed]
  * - 其他 `waterfall` 明确回 `next`，避免审批/提问卡在这条连接上
  *
