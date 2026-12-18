@@ -24,6 +24,7 @@
 - 抽屉/归档/搜索（`NativeSessionDrawer.kt`）：工作区树、会话菜单、搜索、视图筛选/排序占位、归档/取消归档（活动会话停止确认 + 6s 撤销）、归档置灰不可打开；与 web 对齐只保留 `…` 行操作。
 - 终端（`NativeTerminalScreens.kt`/`NativeTerminalState.kt` + Termux `terminal-emulator` 0.118.1 Apache-2.0）：多 tab、shell 选择、创建/挂载/attach 双工流、输入/键盘/附加键栏、VT 渲染、断线重连；`libtermux.so` 已排除；许可证见 `assets/licenses/Termux-terminal-emulator-Apache-2.0.txt`。**Termux 参考增强**：根 Tab 含「文件」/终端 tabs；长按选词 + 拖动扩展 + 高亮 + 复制/粘贴/全选/取消操作条；光标闪烁；Alt 粘滞键；惯性滚动；双指捏合字号（9–22sp，prefs 持久化）；`terminal/retain` 保活 + `terminal/watch` 同步；隐藏输入框改差异缓冲（修复快速输入重复前缀与粘贴后软键盘退格失效）；`NativeTerminalSelectionTest`(6)/`NativeTerminalInputTest`(7) 通过，模拟器验证长按选区/拖动/复制 20 字符/粘贴/退格、Alt+b 编辑、光标闪烁、滚动、`echo ok` 执行。
 - Jobs/自动化任务（`NativeJobsAutomation.kt`）：后台任务实时列表/两击停止/展开 follow 输出；自动化任务列表/筛选/搜索/详情编辑/暂停恢复/立即运行/删除/运行记录/错误映射。
+- **会话页对齐手机 web（2026-12-18，`NativeMobileChat.kt`/`NativeChatModel.kt`）**：视图 tabs（对话/轨迹/…）、后台任务 pill、Turn 头（已完成+用时/已停止/处理失败）、上下文注入（source kind，可展开）、折叠思考（摘要+展开全文）、工具根行（活动/描述标题、`×N`、运行/失败态、默认展开「源代码」+「结果」子行）、PTC 子调用嵌套（`tool/ptc-dispatch-start|dispatch` 与根 `tool/call|tool/result` 合并）、助手 Markdown + 操作行（复制/点赞/点踩占位/分支/用量/时间）、运行中「深度求索中，用时 …」实时计时、底部统计条（轮/步/tok/s、总 token/缓存命中、上下文占比，来源 snapshot `projections` 并随事件增量）、composer 对齐（模型名+effort、聊天页隐藏 badge、麦克风占位、紧凑尺寸）、自动贴底跟随（上翻不强拉）、`NativeChatModelTest`(7 项)。真机验证：会话页底部跟随/运行中计时/统计条（66 轮 … tok/s、…M tok、缓存命中 %、上下文 %）、PTC 嵌套过程行、后台任务 pill、模型标签 `DeepSeek V4.1 Flash (latest) High`、轨迹 tab（轮次/调用/子调用开关、搜索、着色图标与 `→` 结果）。
 - Rust：`DshStream::send_item`、`DshClient::rpc_envelope`、`DshClient::download_file`（401/403 保留、302 一次、.part+rename）；绑定重新生成；`cargo test -p dsh-core --locked` 通过。
 
 **尚未做 / 已知缺口**
@@ -33,7 +34,8 @@
 - 设置：完整 provider CRUD/baseURL/协议、远程连接、快捷键、AnySearch 路由切换未做；次要通用项裁剪；OAuth 回调依赖 loopback origin。
 - 文件：Markdown 纯文本、PDF/Office 不内嵌渲染、无新建/重命名/删除/自动刷新、图片无缩放；未接 `/api/changes.summary|diff`。
 - Jobs/自动化：无外部改动实时推送（进入/返回/重试重拉）；运行记录只取首 20 条；复杂 RRULE/Cron 本地仅基础校验；target cwd/agentPreset 不暴露。
-- UI 裁剪：语音输入未显示（用户未选）；插件市场/更多为占位说明；官方字标仍用鲸鱼+文字；聊天工具行未按 web 过程分组折叠。
+- UI 裁剪：语音输入未实现（用户未选，composer 仅显示麦克风占位并提示暂未支持）；插件市场/更多为占位说明；官方字标仍用鲸鱼+文字；会话页仍缺：消息反馈（点赞/点踩仅提示未接入）、空会话显示 tabs+鲸鱼空态而非 Hero、分支为会话级 fork（非按消息 seq）、轨迹为简化版（无时长/token 条带与滚动定位）、旧窗口缺 `turn/start` 时 Turn 头无用时。
+- **会话页对齐手机 web（2026-12-18 追加）**：`NativeChatModel.kt` 纯解析/格式化由 `NativeChatModelTest`(7) 覆盖（行顺序、Turn 头、上下文、reasoning、PTC 子调用/结果合并、provenance 统计基线、实事件增量、无 projections 回退、job 计数、token/时长/时钟格式）；真机（Galaxy S23 Ultra，覆盖安装）验证：当前长期运行会话的底部跟随（约 2000 步窗口）、`深度求索中，用时 …`、统计条 `66 轮 2011 步 · 107 tok/s | 951M tok · 缓存命中 98% | 50%`、PTC `工具调用 ×2 / 运行命令 / 编辑文件 / 读取图片 / 源代码 / 结果` 行、后台任务 pill `1`、模型 `DeepSeek V4.1 Flash (latest) High`（无 1214 badge）、轨迹 tab 的轮次分隔/着色图标/`→` 结果预览/搜索框与开关；未在真机点验：分支/点赞（避免真实分叉或未接入）、加载更早、用户气泡旧消息、旋转/深浅主题切换、轨迹搜索过滤输入；`NativeChatModelTest` 之外未加 Compose 交互测试。
 - 测试：审批/提问卡有 Roborazzi golden 与交互单测并已重录浅色基线；其它新页面尚无 Robolectric 回归；真机（尤其终端 IME/旋转/重连）待全面回归。
 - 模拟器验证约束：未发送新 prompt、未改归档/重命名/设置写回等真实数据（保护用户会话与配置）；归档确认/撤销、设置写入、终端重连等写路径需在隔离环境或真机补测。
 

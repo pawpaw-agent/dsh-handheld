@@ -84,6 +84,7 @@ internal data class MobileModelOption(
     val efforts: List<String> = emptyList(),
     val defaultEffort: String = "",
     val badge: String = "",
+    val effortNames: Map<String, String> = emptyMap(),
 )
 
 internal data class MobileModelGroup(val id: String, val name: String, val models: List<MobileModelOption>)
@@ -102,7 +103,17 @@ private fun parseModelBadge(model: JSONObject): String {
     return if (raw.startsWith("{") || raw == "null") "" else raw
 }
 
-internal data class MobileModelChoice(val provider: String, val model: String, val name: String, val effort: String = "", val badge: String = "")
+internal data class MobileModelChoice(
+    val provider: String,
+    val model: String,
+    val name: String,
+    val effort: String = "",
+    val badge: String = "",
+    val effortLabel: String = "",
+)
+
+internal fun mobileModelChoice(provider: String, option: MobileModelOption, effort: String = "", badge: String = option.badge): MobileModelChoice =
+    MobileModelChoice(provider, option.id, option.name, effort, badge, option.effortNames[effort] ?: effort)
 
 internal data class MobilePermissionOption(val value: String, val name: String, val description: String = "")
 
@@ -165,8 +176,24 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
                 val m = modelsArr.optJSONObject(j) ?: continue
                 val reasoning = m.optJSONObject("reasoning")
                 val efforts = ArrayList<String>()
+                val effortNames = LinkedHashMap<String, String>()
                 reasoning?.optJSONArray("efforts")?.let { list ->
-                    for (k in 0 until list.length()) list.optString(k).takeIf { it.isNotBlank() }?.let { efforts += it }
+                    for (k in 0 until list.length()) {
+                        val item = list.opt(k)
+                        if (item is JSONObject) {
+                            val id = item.optString("id").trim()
+                            if (id.isNotEmpty()) {
+                                efforts += id
+                                effortNames[id] = item.optString("name").trim().ifEmpty { id }
+                            }
+                        } else {
+                            val id = item?.toString()?.trim().orEmpty()
+                            if (id.isNotEmpty() && id != "null") {
+                                efforts += id
+                                effortNames[id] = id
+                            }
+                        }
+                    }
                 }
                 models += MobileModelOption(
                     provider = gid,
@@ -175,6 +202,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
                     efforts = efforts,
                     defaultEffort = reasoning?.optString("defaultEffort", "").orEmpty(),
                     badge = parseModelBadge(m),
+                    effortNames = effortNames,
                 )
             }
             if (models.isNotEmpty()) parsed += MobileModelGroup(gid, g.optString("name").ifBlank { gid }, models)
@@ -184,13 +212,14 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
         if (d != null) {
             val provider = d.optString("provider")
             val model = d.optString("model")
-            val name = parsed.flatMap { it.models }.firstOrNull { it.provider == provider && it.id == model }?.name ?: model
+            val option = parsed.flatMap { it.models }.firstOrNull { it.provider == provider && it.id == model }
             defaultModel = MobileModelChoice(
                 provider,
                 model,
-                name,
+                option?.name ?: model,
                 d.optString("reasoningEffort", ""),
-                parsed.flatMap { it.models }.firstOrNull { it.provider == provider && it.id == model }?.badge.orEmpty(),
+                option?.badge.orEmpty(),
+                option?.effortNames?.get(d.optString("reasoningEffort", "")).orEmpty(),
             )
         }
     }
@@ -326,7 +355,10 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         val groups = bootstrap.modelGroups
         if (session.model.isNotBlank() && groups.isNotEmpty()) {
             val found = groups.flatMap { g -> g.models.map { g to it } }.firstOrNull { (g, m) -> m.id == session.model && (session.modelProvider.isBlank() || g.id == session.modelProvider) }
-            if (found != null) modelChoice = MobileModelChoice(found.first.id, found.second.id, found.second.name, session.reasoningEffort, found.second.badge)
+            if (found != null) {
+                val effort = session.reasoningEffort.ifBlank { found.second.defaultEffort }
+                modelChoice = mobileModelChoice(found.first.id, found.second, effort)
+            }
         }
         if (session.permission.isNotBlank()) permissionChoice = session.permission
         if (session.agentPreset.isNotBlank()) presetChoice = session.agentPreset
@@ -351,7 +383,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                     .put("model", choice.model)
                 if (choice.effort.isNotBlank()) req.put("reasoningEffort", choice.effort)
                 withContext(Dispatchers.IO) { activity.rpcRaw("session/selectModel", JSONObject().put("request", req).toString()) }
-                showToast("已切换模型：${choice.name}${if (choice.effort.isNotBlank()) " · ${choice.effort}" else ""}")
+                showToast("已切换模型：${choice.name}${if (choice.effortLabel.isNotBlank() || choice.effort.isNotBlank()) " · ${choice.effortLabel.ifBlank { choice.effort }}" else ""}")
                 refresh()
             } catch (t: Throwable) {
                 showToast("切换模型失败：${t.message ?: "未知错误"}")
@@ -433,6 +465,12 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                             onOpenJobs = { jobsOpen = true },
                             onSessionsRefresh = { refresh() },
                             onToast = { showToast(it) },
+                            onSessionModel = { provider, model, effort ->
+                                val resolved = resolveMobileModelChoice(bootstrap.modelGroups, provider, model, effort)
+                                if (resolved != null && (modelChoice?.provider != resolved.provider || modelChoice?.model != resolved.model || modelChoice?.effort != resolved.effort)) {
+                                    modelChoice = resolved
+                                }
+                            },
                             onBackHome = { selectedSession = null },
                         )
                     } else {
@@ -534,7 +572,18 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
 
 internal fun mobileModelLabel(choice: MobileModelChoice?): String {
     val c = choice ?: return "选择模型"
-    return c.name + if (c.effort.isNotBlank()) " ${c.effort}" else ""
+    val effort = c.effortLabel.ifBlank { c.effort }
+    return c.name + if (effort.isNotBlank()) " ${effort}" else ""
+}
+
+/** 按 provider/model/effort 在 catalog 中解析显示用模型选择（effort 用目录展示名，RPC 仍用 id）。 */
+internal fun resolveMobileModelChoice(groups: List<MobileModelGroup>, provider: String, model: String, effort: String): MobileModelChoice? {
+    if (model.isBlank()) return null
+    val found = groups.flatMap { g -> g.models.map { g to it } }
+        .firstOrNull { (g, m) -> m.id == model && (provider.isBlank() || g.id == provider) }
+        ?: return null
+    val id = effort.ifBlank { found.second.defaultEffort }
+    return mobileModelChoice(found.first.id, found.second, id)
 }
 
 internal fun mobileModelBadge(choice: MobileModelChoice?): String = choice?.badge.orEmpty()
@@ -848,6 +897,7 @@ private fun MobileHeroScreen(
                 sending = sending,
                 onSend = { send() },
                 onStop = {},
+                onVoice = { onToast("语音输入暂未支持") },
             )
             if (error != null) {
                 Spacer(Modifier.height(8.dp))
@@ -907,13 +957,13 @@ private fun RightGuideCard(iconRes: Int, title: String, subtitle: String, enable
 }
 
 @Composable
-private fun MobileModelChip(label: String, badge: String, onClick: () -> Unit) {
+private fun MobileModelChip(label: String, badge: String, onClick: () -> Unit, showBadge: Boolean = true) {
     val p = LocalDshPalette.current
     Row(
-        modifier = Modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = 4.dp),
+        modifier = Modifier.heightIn(min = 30.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 2.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (badge.isNotBlank()) {
+        if (showBadge && badge.isNotBlank()) {
             Text(
                 badge,
                 color = p.accent,
@@ -926,8 +976,8 @@ private fun MobileModelChip(label: String, badge: String, onClick: () -> Unit) {
         }
         Text(
             label,
-            color = p.textPrimary,
-            fontSize = 12.5.sp,
+            color = if (showBadge) p.textPrimary else p.textSecondary,
+            fontSize = if (showBadge) 12.5.sp else 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -958,14 +1008,16 @@ internal fun MobileComposer(
     sending: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    onVoice: () -> Unit = {},
+    showModelBadge: Boolean = true,
     modifier: Modifier = Modifier,
     placeholder: String = "描述你想要构建的内容, / 调用指令, @ 文件或对话",
 ) {
     val p = LocalDshPalette.current
     var attachMenu by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(28.dp)
+    val shape = RoundedCornerShape(24.dp)
     val hasDraft = text.isNotBlank() || pickedImage != null || pickedFile != null
-    Column(modifier.fillMaxWidth().clip(shape).background(p.inputMajor).border(1.dp, p.borderL2, shape).padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 8.dp)) {
+    Column(modifier.fillMaxWidth().clip(shape).background(p.inputMajor).border(1.dp, p.borderL2, shape).padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)) {
         if (pickedImage != null || pickedFile != null) {
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pickedImage?.let { img ->
@@ -992,24 +1044,26 @@ internal fun MobileComposer(
             value = text,
             onValueChange = onTextChange,
             placeholder = placeholder,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 168.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 168.dp),
             singleLine = false,
             maxLines = 8,
             textSize = 16,
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            MobIconButton(R.drawable.lucide_ic_plus, "添加文件或调用指令", { attachMenu = true }, size = 36.dp, iconSize = 18.dp, tint = p.textPrimary, background = p.selector)
-            Spacer(Modifier.width(4.dp))
+            MobIconButton(R.drawable.lucide_ic_plus, "添加文件或调用指令", { attachMenu = true }, size = 32.dp, iconSize = 16.dp, tint = p.textPrimary, background = p.selector)
+            Spacer(Modifier.width(2.dp))
             MobChip(permissionLabel, onPermissionClick, iconRes = R.drawable.lucide_ic_shield_alert, trailingChevron = true, showText = false)
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(2.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                MobileModelChip(modelLabel, modelBadge, onModelClick)
+                MobileModelChip(modelLabel, modelBadge, onModelClick, showBadge = showModelBadge)
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
+            MobIconButton(R.drawable.lucide_ic_mic, "语音输入", onVoice, size = 30.dp, iconSize = 16.dp, tint = p.textSecondary)
+            Spacer(Modifier.width(3.dp))
             val stopMode = running && !hasDraft
             Box(
-                Modifier.size(36.dp).clip(CircleShape)
+                Modifier.size(32.dp).clip(CircleShape)
                     .background(if (stopMode || hasDraft) p.infoFill else p.infoFill.copy(alpha = 0.38f))
                     .clickable(enabled = !sending && (stopMode || hasDraft), onClick = { if (stopMode) onStop() else onSend() }),
                 contentAlignment = Alignment.Center,
@@ -1017,7 +1071,7 @@ internal fun MobileComposer(
                 if (sending && !stopMode) {
                     CircularProgressIndicator(color = p.onAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                 } else {
-                    Icon(painterResource(if (stopMode) R.drawable.lucide_ic_square else R.drawable.lucide_ic_arrow_up), if (stopMode) "停止" else "发送", tint = p.onAccent, modifier = Modifier.size(18.dp))
+                    Icon(painterResource(if (stopMode) R.drawable.lucide_ic_square else R.drawable.lucide_ic_arrow_up), if (stopMode) "停止" else "发送", tint = p.onAccent, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -1159,7 +1213,7 @@ private fun MobilePickerDialog(
                                         models.forEach { m ->
                                             val selected = selectedModel?.provider == group.id && selectedModel.model == m.id
                                             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) p.active else Color.Transparent).clickable {
-                                                if (m.efforts.size > 1) chosenModel = m else onPickModel(MobileModelChoice(group.id, m.id, m.name, m.defaultEffort.ifBlank { m.efforts.firstOrNull().orEmpty() }, m.badge))
+                                                if (m.efforts.size > 1) chosenModel = m else onPickModel(mobileModelChoice(group.id, m, m.defaultEffort.ifBlank { m.efforts.firstOrNull().orEmpty() }))
                                             }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
                                                     Text(m.name, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1178,8 +1232,8 @@ private fun MobilePickerDialog(
                                 Text(chosen.name, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 6.dp))
                                 efforts.forEach { effort ->
                                     val selected = (selectedModel?.provider == provider && selectedModel.model == chosen.id && selectedModel.effort == effort)
-                                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) p.active else Color.Transparent).clickable { onPickModel(MobileModelChoice(provider, chosen.id, chosen.name, effort, chosen.badge)) }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(effort.ifBlank { "默认" }, color = p.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) p.active else Color.Transparent).clickable { onPickModel(mobileModelChoice(provider, chosen, effort)) }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (effort.isBlank()) "默认" else chosen.effortNames[effort] ?: effort, color = p.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
                                         if (selected) Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.accent, modifier = Modifier.size(16.dp))
                                     }
                                 }

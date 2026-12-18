@@ -1,0 +1,699 @@
+package com.dshhandheld.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+// 会话页（对话 / 轨迹）的纯数据模型与事件解析：把 session/follow 的 snapshot 记录、
+// 实时事件与 projections 折叠成可直接渲染的行、Turn 汇总、统计和轨迹条目。
+// 与手机 web 对齐（顺序：用户气泡 → Turn 头 → 上下文/思考/工具 → 助手回答 → 操作行）。
+
+internal enum class ChatRowKind { TurnHeader, User, Context, Reasoning, Tool, Assistant, Deliverables }
+
+internal data class ChatSubCall(
+    val callId: String,
+    val parentCallId: String = "",
+    val name: String,
+    val argsJson: String = "",
+    val result: String = "",
+    val images: List<NativeImageRef> = emptyList(),
+    val isError: Boolean = false,
+    val done: Boolean = false,
+)
+
+internal data class ChatRow(
+    val key: String,
+    val seq: Long,
+    val kind: ChatRowKind,
+    val time: Long = 0L,
+    val turn: Int = 0,
+    val step: Int = 0,
+    // 用户 / 助手文本与图片
+    val text: String = "",
+    val images: List<NativeImageRef> = emptyList(),
+    val deliverables: List<NativeDeliverable> = emptyList(),
+    // Turn 头（已完成 / 已停止 / 处理失败；运行中不渲染）
+    val turnClosed: Boolean = false,
+    val turnStartTime: Long = 0L,
+    val turnEndTime: Long = 0L,
+    val turnReason: String = "",
+    // 工具根调用（run_code / bash / read 等）与 PTC 子调用
+    val toolName: String = "",
+    val toolArgs: String = "",
+    val toolCallId: String = "",
+    val toolTitle: String = "",
+    val toolSummary: String = "",
+    val toolResult: String = "",
+    val toolImages: List<NativeImageRef> = emptyList(),
+    val toolError: Boolean = false,
+    val toolDone: Boolean = false,
+    val subCalls: List<ChatSubCall> = emptyList(),
+    // 上下文注入（用户角色、非 user source；默认折叠）
+    val contextSource: String = "",
+    val contextSummary: String = "",
+    val contextBody: String = "",
+    // 助手消息尾部的用量（Turn 尾操作行显示「用量 N tok」）
+    val usageTotal: Long? = null,
+    val usageOutput: Long? = null,
+)
+
+internal enum class ChatTrajectoryKind { Reasoning, Tool, SubCall, Context }
+
+internal data class ChatTrajectoryItem(
+    val key: String,
+    val seq: Long,
+    val time: Long,
+    val turn: Int,
+    val kind: ChatTrajectoryKind,
+    val title: String,
+    val detail: String = "",
+    val result: String = "",
+    val isError: Boolean = false,
+)
+
+internal data class ChatStats(
+    val turns: Int = 0,
+    val steps: Int = 0,
+    val decodeTokens: Long = 0L,
+    val decodeMs: Long = 0L,
+    val uncachedInputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cacheReadTokens: Long = 0L,
+    val cacheWriteTokens: Long = 0L,
+    val pressureTokens: Long = 0L,
+    val contextWindow: Long = 0L,
+) {
+    val totalTokens: Long get() = uncachedInputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+    val hasContent: Boolean get() = turns > 0 || steps > 0 || totalTokens > 0L
+    val tokensPerSecond: String? get() = if (decodeMs > 0L && decodeTokens > 0L) formatTokensPerSecond(decodeTokens * 1000.0 / decodeMs.toDouble()) else null
+    val totalLabel: String get() = formatTokenCount(totalTokens)
+    val cacheHitPercent: Int?
+        get() {
+            val prompt = uncachedInputTokens + cacheReadTokens + cacheWriteTokens
+            if (prompt <= 0L) return null
+            return ((cacheReadTokens * 100.0) / prompt.toDouble()).roundToInt().coerceIn(0, 100)
+        }
+    val contextPercent: Int?
+        get() {
+            if (contextWindow <= 0L) return null
+            return ((pressureTokens * 100.0) / contextWindow.toDouble()).roundToInt().coerceIn(0, 100)
+        }
+}
+
+internal data class ChatState(
+    val rows: List<ChatRow> = emptyList(),
+    val trajectory: List<ChatTrajectoryItem> = emptyList(),
+    val stats: ChatStats = ChatStats(),
+    val runningTurnStart: Long = 0L,
+    val lastPromptAt: Long = 0L,
+    val modelProvider: String = "",
+    val modelId: String = "",
+    val modelEffort: String = "",
+    val backgroundJobs: Int = 0,
+)
+
+internal fun formatRunDuration(ms: Long): String {
+    val total = max(0L, ms / 1000L)
+    val hours = total / 3600L
+    val minutes = (total / 60L) % 60L
+    val seconds = total % 60L
+    val parts = ArrayList<String>(3)
+    if (hours > 0L) parts += "${hours}小时"
+    if (total >= 60L) parts += "${minutes}分"
+    parts += "${seconds}秒"
+    return parts.joinToString("")
+}
+
+/** 紧凑 token：517 / 12.2K / 121K / 1.2M（与 web token-format 一致）。 */
+internal fun formatTokenCount(value: Long): String {
+    if (value < 1000L) return value.toString()
+    if (value < 1_000_000L) return formatScaledToken(value / 1000.0) + "K"
+    return formatScaledToken(value / 1_000_000.0) + "M"
+}
+
+private fun formatScaledToken(value: Double): String {
+    if (value >= 100.0) return value.roundToInt().toString()
+    val oneDecimal = String.format(Locale.US, "%.1f", value)
+    return oneDecimal.trimEnd('0').trimEnd('.')
+}
+
+internal fun formatTokensPerSecond(tps: Double): String {
+    val clamped = max(0.0, tps)
+    return if (clamped >= 10.0) clamped.roundToInt().toString() else {
+        val one = String.format(Locale.US, "%.1f", clamped)
+        one.trimEnd('0').trimEnd('.')
+    }
+}
+
+/** 消息操作行时间：当天 HH:mm；同年 M月d日 HH:mm；跨年再加年份。 */
+internal fun formatMessageClock(time: Long, now: Long = System.currentTimeMillis()): String {
+    if (time <= 0L) return ""
+    val zone = ZoneId.systemDefault()
+    val d = Instant.ofEpochMilli(time).atZone(zone)
+    val n = Instant.ofEpochMilli(now).atZone(zone)
+    val clock = String.format(Locale.US, "%02d:%02d", d.hour, d.minute)
+    if (d.year == n.year && d.monthValue == n.monthValue && d.dayOfMonth == n.dayOfMonth) return clock
+    val md = "${d.monthValue}月${d.dayOfMonth}日"
+    return if (d.year == n.year) "$md $clock" else "${d.year}年$md $clock"
+}
+
+/** Turn 头文案：已完成 + 用时 / 已停止 / 处理失败；起点缺失时仅「已完成」。 */
+internal fun turnHeaderLabel(row: ChatRow): String {
+    if (!row.turnClosed) return ""
+    val reason = row.turnReason
+    if (reason == "aborted" || reason == "interrupted") return "已停止"
+    if (reason == "error") return "处理失败"
+    return if (row.turnStartTime > 0L && row.turnEndTime >= row.turnStartTime) {
+        "已完成，用时 " + formatRunDuration(max(1000L, row.turnEndTime - row.turnStartTime))
+    } else {
+        "已完成"
+    }
+}
+
+/** 上下文行折叠摘要：source kind（time-context / runtime-context / skill-catalog…）。 */
+internal fun contextProducerLabel(sourceKind: String): String = when {
+    sourceKind.isBlank() -> "context"
+    sourceKind == "runtime-context" -> "runtime-context"
+    else -> sourceKind
+}
+
+internal fun toolArgsObject(argsJson: String): JSONObject? = runCatching { JSONObject(argsJson) }.getOrNull()
+
+internal fun toolFirstLine(text: String, limit: Int = 120): String =
+    text.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(limit).orEmpty()
+
+internal fun toolActivityLabel(toolName: String): String? = when (toolName) {
+    "bash", "shell", "run_command", "run_command_in_terminal", "terminal_exec", "terminal_write" -> "运行命令"
+    "read", "read_file", "read_text", "list_dir", "ls" -> "读取文件"
+    "read_image" -> "读取图片"
+    "write", "write_file", "edit", "edit_file", "apply_patch", "create_file", "delete_file", "move_file" -> "编辑文件"
+    "search", "grep", "glob", "find", "search_files" -> "搜索文件"
+    "web_search" -> "联网搜索"
+    "web_fetch" -> "读取网页"
+    "todo_write" -> "更新待办"
+    "ask_user_question", "ask_user_questions" -> "询问用户"
+    "subagent", "agent", "task" -> "子代理"
+    "job_run", "job_list", "job_kill" -> "后台任务"
+    else -> null
+}
+
+internal fun toolDisplayLabel(toolName: String): String = when {
+    toolName.isBlank() -> "工具"
+    toolName == "run_code" -> "运行代码"
+    toolName == "present" || toolName == "deliverables" -> "交付物"
+    toolName.startsWith("terminal_") -> "终端"
+    toolName.startsWith("job_") -> "后台任务"
+    toolName.startsWith("schedule_") -> "自动化任务"
+    else -> toolActivityLabel(toolName) ?: toolName
+}
+
+/** 从工具参数提取一行摘要（description 优先；否则按工具取 path / command / query / url）。 */
+internal fun describeToolArgs(toolName: String, argsJson: String): String {
+    val obj = toolArgsObject(argsJson) ?: return ""
+    val description = jsonText(obj, "description").ifBlank { jsonText(obj, "summary") }
+    if (description.isNotBlank()) return description.take(200)
+    val raw = when (toolName) {
+        "bash", "shell", "run_command", "terminal_exec" -> jsonText(obj, "command")
+        "read", "read_file", "read_text", "list_dir", "read_image", "write", "write_file", "edit", "edit_file", "apply_patch", "create_file", "delete_file" -> jsonText(obj, "path").ifBlank { jsonText(obj, "file_path") }
+        "search", "grep", "glob", "find", "search_files" -> jsonText(obj, "query").ifBlank { jsonText(obj, "pattern") }.ifBlank { jsonText(obj, "path") }
+        "web_search" -> jsonText(obj, "query")
+        "web_fetch" -> jsonText(obj, "url")
+        "ask_user_question", "ask_user_questions" -> jsonText(obj, "question")
+        else -> ""
+    }
+    if (raw.isNotBlank()) return toolFirstLine(raw)
+    val keys = obj.keys()
+    val visible = ArrayList<String>()
+    while (keys.hasNext()) {
+        val k = keys.next()
+        if (k == "code" || k == "command") continue
+        val v = jsonText(obj, k)
+        if (v.isNotBlank()) visible += "$k: ${v.take(60)}"
+        if (visible.size >= 2) break
+    }
+    return visible.joinToString(", ").take(140)
+}
+
+/** run_code 的根标题：全部子调用同活动取活动名，混合则「工具调用」；无子调用用描述。 */
+internal fun chatToolTitle(toolName: String, argsJson: String, subCalls: List<ChatSubCall>): String {
+    val description = jsonText(toolArgsObject(argsJson), "description")
+    if (toolName == "run_code" || subCalls.isNotEmpty()) {
+        if (subCalls.isEmpty()) return description.ifBlank { "运行代码" }
+        val labels = subCalls.mapNotNull { toolActivityLabel(it.name) }.distinct()
+        return if (labels.size == 1) labels.first() else "工具调用"
+    }
+    return toolDisplayLabel(toolName)
+}
+
+internal fun chatToolSummary(toolName: String, argsJson: String, subCalls: List<ChatSubCall>): String {
+    val description = jsonText(toolArgsObject(argsJson), "description")
+    return if (toolName == "run_code" || subCalls.isNotEmpty()) {
+        if (subCalls.isEmpty()) "" else description.take(200)
+    } else {
+        description.ifBlank { describeToolArgs(toolName, argsJson) }.take(200)
+    }
+}
+
+internal fun subCallSummary(name: String, argsJson: String): String = describeToolArgs(name, argsJson)
+
+/** 子调用结果/调用参数用于轨迹与展开详情的紧凑预览。 */
+internal fun compactPreview(text: String, limit: Int = 140): String {
+    val cleaned = text.replace(Regex("\\s+"), " ").trim()
+    return if (cleaned.length > limit) cleaned.take(limit) + "…" else cleaned
+}
+
+/** 把 snapshot 记录与 projections 折叠成状态；支持增量 applyLive。 */
+internal class ChatAccumulator {
+    private val rows = ArrayList<ChatRow>()
+    private val trajectory = ArrayList<ChatTrajectoryItem>()
+    private val toolIndex = HashMap<String, Int>()
+    private val subIndex = HashMap<String, Pair<Int, Int>>()
+    private val headerIndex = HashMap<Int, Int>()
+    private val rootTrajIndex = HashMap<String, Int>()
+    private val subTrajIndex = HashMap<String, Int>()
+    private val turnStartTimes = HashMap<Int, Long>()
+    private val stepStartTimes = HashMap<Pair<Int, Int>, Long>()
+    private val activeJobs = LinkedHashSet<String>()
+    private var openTurn = 0
+    private var stats = ChatStats()
+    private var hasProjectionTurns = false
+    private var hasProjectionTokens = false
+    private var lastPromptAt = 0L
+    private var modelProvider = ""
+    private var modelId = ""
+    private var modelEffort = ""
+
+    fun seed(records: JSONArray?, projections: JSONObject?) {
+        applyProjections(projections)
+        if (records == null) return
+        for (i in 0 until records.length()) {
+            val record = records.optJSONObject(i) ?: continue
+            applyRecord(record, live = false)
+        }
+    }
+
+    fun applyLive(record: JSONObject) {
+        applyRecord(record, live = true)
+    }
+
+    fun state(): ChatState {
+        val runningStart = if (openTurn != 0) {
+            turnStartTimes[openTurn]?.takeIf { it > 0L } ?: lastPromptAt
+        } else {
+            lastPromptAt
+        }
+        return ChatState(
+            rows = rows.toList(),
+            trajectory = trajectory.toList(),
+            stats = stats,
+            runningTurnStart = runningStart,
+            lastPromptAt = lastPromptAt,
+            modelProvider = modelProvider,
+            modelId = modelId,
+            modelEffort = modelEffort,
+            backgroundJobs = activeJobs.size,
+        )
+    }
+
+    private fun applyProjections(projections: JSONObject?) {
+        if (projections == null) return
+        val values = projections.optJSONObject("values") ?: projections
+        values.optJSONObject("sessionStats")?.let { s ->
+            hasProjectionTurns = true
+            stats = stats.copy(
+                turns = s.optInt("turns", stats.turns),
+                steps = s.optInt("steps", stats.steps),
+                decodeMs = s.optLong("decodeMs", stats.decodeMs),
+                decodeTokens = s.optLong("decodeTokens", stats.decodeTokens),
+            )
+        }
+        values.optJSONObject("tokenUsage")?.let { u ->
+            hasProjectionTokens = true
+            stats = stats.copy(
+                uncachedInputTokens = u.optLong("uncachedInputTokens", stats.uncachedInputTokens),
+                outputTokens = u.optLong("outputTokens", stats.outputTokens),
+                cacheReadTokens = u.optLong("cacheReadTokens", stats.cacheReadTokens),
+                cacheWriteTokens = u.optLong("cacheWriteTokens", stats.cacheWriteTokens),
+            )
+        }
+        values.optJSONObject("contextPressure")?.let { c ->
+            stats = stats.copy(
+                pressureTokens = c.optLong("pressureTokens", stats.pressureTokens),
+                contextWindow = c.optLong("contextWindow", stats.contextWindow),
+            )
+        }
+        val selection = values.optJSONObject("modelSelection")
+        val next = selection?.optJSONObject("next") ?: selection?.optJSONObject("lastUsed")
+        if (next != null) {
+            if (modelProvider.isBlank()) modelProvider = jsonText(next, "provider")
+            if (modelId.isBlank()) modelId = jsonText(next, "model")
+        }
+        values.optJSONObject("sessionListMetadata")?.let { meta ->
+            val t = meta.optLong("lastPromptAt", 0L)
+            if (t > 0L) lastPromptAt = max(lastPromptAt, t)
+        }
+    }
+
+    private fun appendRow(row: ChatRow) {
+        rows.add(row)
+        val idx = rows.size - 1
+        when (row.kind) {
+            ChatRowKind.Tool -> {
+                if (row.toolCallId.isNotEmpty()) toolIndex[row.toolCallId] = idx
+                row.subCalls.forEachIndexed { j, sc -> if (sc.callId.isNotEmpty()) subIndex[sc.callId] = idx to j }
+            }
+            ChatRowKind.TurnHeader -> headerIndex[row.turn] = idx
+            else -> {}
+        }
+    }
+
+    private fun reindex() {
+        toolIndex.clear()
+        subIndex.clear()
+        headerIndex.clear()
+        rows.forEachIndexed { i, row ->
+            when (row.kind) {
+                ChatRowKind.Tool -> {
+                    if (row.toolCallId.isNotEmpty()) toolIndex[row.toolCallId] = i
+                    row.subCalls.forEachIndexed { j, sc -> if (sc.callId.isNotEmpty()) subIndex[sc.callId] = i to j }
+                }
+                ChatRowKind.TurnHeader -> headerIndex[row.turn] = i
+                else -> {}
+            }
+        }
+    }
+
+    // 用户消息之后、该 Turn 第一条过程/回答之前插入 Turn 头；运行中隐藏，结束后显示。
+    private fun ensureTurnHeader(turn: Int, seq: Long, time: Long) {
+        if (turn <= 0 || headerIndex.containsKey(turn)) return
+        val header = ChatRow(
+            key = "turn:$turn",
+            seq = seq,
+            kind = ChatRowKind.TurnHeader,
+            time = time,
+            turn = turn,
+            turnClosed = false,
+            turnStartTime = turnStartTimes[turn] ?: 0L,
+        )
+        var idx = rows.size
+        for (i in rows.indices.reversed()) {
+            val r = rows[i]
+            if (r.turn == turn && r.kind == ChatRowKind.User) { idx = i + 1; break }
+        }
+        if (idx >= rows.size) {
+            rows.add(header)
+            headerIndex[turn] = rows.size - 1
+        } else {
+            rows.add(idx, header)
+            reindex()
+        }
+    }
+
+    private fun closeTurnHeader(turn: Int, seq: Long, time: Long, reason: String) {
+        ensureTurnHeader(turn, seq, time)
+        val idx = headerIndex[turn] ?: return
+        val row = rows[idx]
+        rows[idx] = row.copy(
+            turnClosed = true,
+            turnEndTime = time,
+            turnReason = reason,
+            turnStartTime = if (row.turnStartTime > 0L) row.turnStartTime else (turnStartTimes[turn] ?: 0L),
+        )
+    }
+
+    private fun addTrajectory(item: ChatTrajectoryItem) {
+        trajectory.add(item)
+    }
+
+    private fun updateTrajectoryResult(indexMap: HashMap<String, Int>, id: String, text: String, isError: Boolean) {
+        val ti = indexMap[id] ?: return
+        if (ti !in trajectory.indices) return
+        trajectory[ti] = trajectory[ti].copy(result = compactPreview(text, 120), isError = isError)
+    }
+
+    private fun applyRecord(record: JSONObject, live: Boolean) {
+        val event = record.optJSONObject("event") ?: record
+        val seq = event.optLong("seq")
+        val time = event.optLong("time")
+        val type = event.optString("type")
+        val data = event.optJSONObject("data") ?: JSONObject()
+        when (type) {
+            "turn/start" -> {
+                val turn = data.optInt("turn", 0)
+                if (turn > 0) {
+                    turnStartTimes[turn] = time
+                    openTurn = turn
+                    if (live || !hasProjectionTurns) stats = stats.copy(turns = max(stats.turns, turn))
+                }
+            }
+            "turn/end" -> {
+                val turn = data.optInt("turn", openTurn)
+                val reason = jsonText(data.optJSONObject("reason"), "kind")
+                if (turn > 0) {
+                    closeTurnHeader(turn, seq, time, reason)
+                    if (live || !hasProjectionTurns) stats = stats.copy(turns = max(stats.turns, turn))
+                    if (openTurn == turn) openTurn = 0
+                }
+            }
+            "step/start" -> {
+                val turn = data.optInt("turn", 0)
+                val step = data.optInt("step", 0)
+                if (turn > 0 && step > 0) stepStartTimes[turn to step] = time
+            }
+            "request/header" -> {
+                val config = data.optJSONObject("header")?.optJSONObject("config") ?: return
+                val provider = jsonText(config, "provider")
+                val model = jsonText(config, "model")
+                if (provider.isNotBlank()) modelProvider = provider
+                if (model.isNotBlank()) modelId = model
+                val effort = jsonText(config, "reasoningEffort")
+                if (effort.isNotBlank()) modelEffort = effort
+            }
+            "request/context" -> {
+                val window = data.optLong("contextWindow", 0L)
+                if (window > 0L) stats = stats.copy(contextWindow = window)
+            }
+            "user/message" -> applyUserMessage(data, seq, time)
+            "assistant/message" -> applyAssistantMessage(data, seq, time, live)
+            "job/registered" -> {
+                val id = jsonText(data, "jobId")
+                if (id.isNotBlank()) activeJobs += id
+            }
+            "job/settled" -> {
+                val id = jsonText(data, "jobId")
+                if (id.isNotBlank()) activeJobs -= id
+            }
+            "tool/call" -> applyToolCall(data, seq, time)
+            "tool/result" -> applyToolResult(data, seq, time)
+            "tool/ptc-dispatch-start" -> applyPtcDispatchStart(data, seq, time)
+            "tool/ptc-dispatch" -> applyPtcDispatch(data, seq, time)
+            "deliverables/presented" -> applyDeliverables(data, seq, time)
+            "compaction/end" -> {
+                // 压缩期间的过程事件在 web 中折叠为分隔行；这里仅保留一条上下文行避免信息丢失。
+                val turn = currentTurnFor(data)
+                if (turn > 0) ensureTurnHeader(turn, seq, time)
+                val existing = rows.indexOfLast { it.kind == ChatRowKind.Context && it.contextSource == "compaction" && it.turn == turn }
+                if (existing < 0) {
+                    appendRow(ChatRow(key = "compaction:${seq}", seq = seq, kind = ChatRowKind.Context, time = time, turn = turn, contextSource = "compaction", contextSummary = "上下文已压缩", contextBody = "对话历史已压缩以释放上下文。"))
+                }
+            }
+            else -> {}
+        }
+    }
+
+    private fun currentTurnFor(data: JSONObject): Int {
+        val t = data.optInt("turn", 0)
+        return if (t > 0) t else openTurn
+    }
+
+    private fun applyUserMessage(data: JSONObject, seq: Long, time: Long) {
+        val source = data.optJSONObject("source")
+        val kind = jsonText(source, "kind")
+        val parsed = parseContent(data)
+        val turn = currentTurnFor(data)
+        if (kind == "user" || kind == "user-question-reply") {
+            if (parsed.text.isEmpty() && parsed.images.isEmpty()) return
+            appendRow(ChatRow(key = "$seq:u", seq = seq, kind = ChatRowKind.User, time = time, turn = turn, text = parsed.text, images = parsed.images))
+            lastPromptAt = max(lastPromptAt, time)
+            return
+        }
+        val label = contextProducerLabel(kind)
+        val summary = if (kind == "runtime-context") label else jsonText(source, "summary").ifBlank { label }
+        val sections = source?.optJSONArray("sections")
+        val body = buildString {
+            if (parsed.text.isNotEmpty()) append(parsed.text)
+            if (sections != null) {
+                for (i in 0 until sections.length()) {
+                    val s = sections.optJSONObject(i) ?: continue
+                    val name = s.optString("name")
+                    val text = s.optString("text")
+                    if (text.isBlank()) continue
+                    if (isNotEmpty()) append("\n\n")
+                    if (name.isNotBlank()) append("[").append(name).append("]\n")
+                    append(text)
+                }
+            }
+        }.take(12000)
+        ensureTurnHeader(turn, seq, time)
+        appendRow(ChatRow(key = "$seq:c", seq = seq, kind = ChatRowKind.Context, time = time, turn = turn, contextSource = label, contextSummary = summary, contextBody = body))
+        addTrajectory(ChatTrajectoryItem(key = "ctx:$seq", seq = seq, time = time, turn = turn, kind = ChatTrajectoryKind.Context, title = "上下文注入", detail = summary))
+    }
+
+    private fun applyAssistantMessage(data: JSONObject, seq: Long, time: Long, live: Boolean) {
+        val turn = data.optInt("turn", openTurn)
+        val step = data.optInt("step", 0)
+        val parsed = parseContent(data.optJSONObject("message"))
+        val usage = data.optJSONObject("usage")
+        val usageInput = usage?.optLong("inputTokens", 0L) ?: 0L
+        val usageOutput = usage?.optLong("outputTokens", 0L) ?: 0L
+        val usageCacheRead = usage?.optLong("cacheReadTokens", 0L) ?: 0L
+        val usageCacheWrite = usage?.optLong("cacheWriteTokens", 0L) ?: 0L
+        val usageTotal = usage?.optLong("totalTokens", usageInput + usageOutput + usageCacheRead + usageCacheWrite) ?: (usageInput + usageOutput + usageCacheRead + usageCacheWrite)
+        val counts = live || !hasProjectionTurns
+        val countsTokens = live || !hasProjectionTokens
+        if (counts) stats = stats.copy(steps = stats.steps + 1)
+        if (countsTokens) stats = stats.copy(
+            uncachedInputTokens = stats.uncachedInputTokens + usageInput,
+            outputTokens = stats.outputTokens + usageOutput,
+            cacheReadTokens = stats.cacheReadTokens + usageCacheRead,
+            cacheWriteTokens = stats.cacheWriteTokens + usageCacheWrite,
+        )
+        val promptTokens = usageTotal - usageOutput
+        if (promptTokens > 0L && (live || !hasProjectionTurns)) stats = stats.copy(pressureTokens = max(stats.pressureTokens, promptTokens))
+        val stepStart = stepStartTimes[turn to step]
+        if ((live || !hasProjectionTurns) && stepStart != null && time > stepStart && usageOutput > 0L) {
+            stats = stats.copy(decodeTokens = stats.decodeTokens + usageOutput, decodeMs = stats.decodeMs + (time - stepStart))
+        }
+        if (turn > 0) ensureTurnHeader(turn, seq, time)
+        if (parsed.reasoning.isNotBlank()) {
+            appendRow(ChatRow(key = "$seq:r", seq = seq, kind = ChatRowKind.Reasoning, time = time, turn = turn, step = step, text = parsed.reasoning))
+            addTrajectory(ChatTrajectoryItem(key = "reason:$seq", seq = seq, time = time, turn = turn, kind = ChatTrajectoryKind.Reasoning, title = "思考", detail = compactPreview(parsed.reasoning, 160)))
+        }
+        if (parsed.text.isNotEmpty() || parsed.images.isNotEmpty()) {
+            appendRow(ChatRow(key = "$seq:a", seq = seq, kind = ChatRowKind.Assistant, time = time, turn = turn, step = step, text = parsed.text, images = parsed.images, usageTotal = usageTotal, usageOutput = usageOutput))
+        }
+    }
+
+    private fun applyToolCall(data: JSONObject, seq: Long, time: Long) {
+        val name = jsonText(data, "name")
+        if (name.isEmpty()) return
+        val callId = jsonText(data, "callId")
+        val turn = currentTurnFor(data)
+        val step = data.optInt("step", 0)
+        val args = jsonText(data, "arguments")
+        if (turn > 0) ensureTurnHeader(turn, seq, time)
+        val row = ChatRow(
+            key = "tool:$callId",
+            seq = seq,
+            kind = ChatRowKind.Tool,
+            time = time,
+            turn = turn,
+            step = step,
+            toolName = name,
+            toolArgs = args,
+            toolCallId = callId,
+            toolDone = false,
+            toolTitle = chatToolTitle(name, args, emptyList()),
+            toolSummary = chatToolSummary(name, args, emptyList()),
+        )
+        appendRow(row)
+        if (callId.isNotEmpty()) {
+            rootTrajIndex[callId] = trajectory.size
+            addTrajectory(ChatTrajectoryItem(key = "root:$callId", seq = seq, time = time, turn = turn, kind = ChatTrajectoryKind.Tool, title = "# $name", detail = compactPreview(chatToolSummary(name, args, emptyList()), 120).ifBlank { describeToolArgs(name, args) }))
+        }
+    }
+
+    private fun applyToolResult(data: JSONObject, seq: Long, time: Long) {
+        val message = data.optJSONObject("message")
+        val callId = jsonText(message, "toolCallId").ifEmpty { jsonText(message?.optJSONObject("source"), "callId") }
+        if (callId.isEmpty()) return
+        val parsed = parseContent(message)
+        val isError = message?.optBoolean("isError") == true || data.optJSONObject("error") != null
+        val idx = toolIndex[callId] ?: return
+        val row = rows[idx]
+        rows[idx] = row.copy(toolResult = parsed.text, toolImages = parsed.images, toolError = row.toolError || isError, toolDone = true)
+        updateTrajectoryResult(rootTrajIndex, callId, parsed.text.ifBlank { if (isError) "失败" else "" }, isError)
+    }
+
+    private fun applyPtcDispatchStart(data: JSONObject, seq: Long, time: Long) {
+        val rootCallId = jsonText(data, "rootCallId")
+        val subId = jsonText(data, "subCallId")
+        val name = jsonText(data, "name")
+        if (rootCallId.isEmpty() || subId.isEmpty() || name.isEmpty()) return
+        val rootIdx = toolIndex[rootCallId] ?: return
+        val argsObj = data.optJSONObject("arguments")
+        val args = argsObj?.toString() ?: jsonText(data, "arguments")
+        val root = rows[rootIdx]
+        val existing = root.subCalls.indexOfFirst { it.callId == subId }
+        val sub = ChatSubCall(callId = subId, parentCallId = jsonText(data, "parentCallId"), name = name, argsJson = args, done = false)
+        val nextSubs = if (existing >= 0) root.subCalls.toMutableList().also { it[existing] = sub } else root.subCalls + sub
+        rows[rootIdx] = root.copy(
+            subCalls = nextSubs,
+            toolTitle = chatToolTitle(root.toolName, root.toolArgs, nextSubs),
+            toolSummary = chatToolSummary(root.toolName, root.toolArgs, nextSubs),
+        )
+        subIndex[subId] = rootIdx to nextSubs.indexOfFirst { it.callId == subId }
+        val fullArgs = argsObj?.toString() ?: args
+        val summary = subCallSummary(name, fullArgs).ifBlank { compactPreview(fullArgs, 100) }
+        subTrajIndex[subId] = trajectory.size
+        addTrajectory(ChatTrajectoryItem(key = "sub:$subId", seq = seq, time = time, turn = root.turn, kind = ChatTrajectoryKind.SubCall, title = name, detail = summary, result = ""))
+    }
+
+    private fun applyPtcDispatch(data: JSONObject, seq: Long, time: Long) {
+        val rootCallId = jsonText(data, "rootCallId")
+        val subId = jsonText(data, "subCallId")
+        val name = jsonText(data, "name")
+        if (rootCallId.isEmpty() || subId.isEmpty() || name.isEmpty()) return
+        val rootIdx = toolIndex[rootCallId] ?: return
+        val root = rows[rootIdx]
+        val argsObj = data.optJSONObject("arguments")
+        val args = argsObj?.toString() ?: jsonText(data, "arguments")
+        val content = parseContent(JSONObject().put("content", data.optJSONArray("content") ?: JSONArray()))
+        val isError = data.optBoolean("isError")
+        val existing = root.subCalls.indexOfFirst { it.callId == subId }
+        val sub = ChatSubCall(
+            callId = subId,
+            parentCallId = jsonText(data, "parentCallId"),
+            name = name,
+            argsJson = args.ifEmpty { root.subCalls.getOrNull(existing)?.argsJson.orEmpty() },
+            result = content.text,
+            images = content.images,
+            isError = isError,
+            done = true,
+        )
+        val nextSubs = if (existing >= 0) root.subCalls.toMutableList().also { it[existing] = sub } else root.subCalls + sub
+        rows[rootIdx] = root.copy(subCalls = nextSubs, toolTitle = chatToolTitle(root.toolName, root.toolArgs, nextSubs), toolSummary = chatToolSummary(root.toolName, root.toolArgs, nextSubs))
+        subIndex[subId] = rootIdx to nextSubs.indexOfFirst { it.callId == subId }
+        if (!subTrajIndex.containsKey(subId)) {
+            val fullArgs = argsObj?.toString() ?: args
+            val summary = subCallSummary(name, fullArgs).ifBlank { compactPreview(fullArgs, 100) }
+            subTrajIndex[subId] = trajectory.size
+            addTrajectory(ChatTrajectoryItem(key = "sub:$subId", seq = seq, time = time, turn = root.turn, kind = ChatTrajectoryKind.SubCall, title = name, detail = summary, result = ""))
+        }
+        updateTrajectoryResult(subTrajIndex, subId, content.text.ifBlank { if (isError) "失败" else "" }, isError)
+    }
+
+    private fun applyDeliverables(data: JSONObject, seq: Long, time: Long) {
+        val files = data.optJSONArray("files") ?: return
+        val deliverables = ArrayList<NativeDeliverable>()
+        for (i in 0 until files.length()) {
+            val f = files.optJSONObject(i) ?: continue
+            val path = f.optString("path", "")
+            if (path.isNotEmpty()) deliverables += NativeDeliverable(path, f.optString("description", ""))
+        }
+        if (deliverables.isEmpty()) return
+        val turn = currentTurnFor(data)
+        if (turn > 0) ensureTurnHeader(turn, seq, time)
+        appendRow(ChatRow(key = "$seq:d", seq = seq, kind = ChatRowKind.Deliverables, time = time, turn = turn, deliverables = deliverables))
+    }
+}
+
+internal fun parseChatSnapshot(records: JSONArray?, projections: JSONObject?): ChatAccumulator {
+    val acc = ChatAccumulator()
+    acc.seed(records, projections)
+    return acc
+}
