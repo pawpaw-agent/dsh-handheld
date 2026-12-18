@@ -140,3 +140,29 @@
 - `terminal/watch` 不自动打开外部新建终端；外部重命名/关闭的同步已实现但未做自动化测试；
 - 文本选择无独立手柄/放大镜；URL 长按打开、鼠标上报、括号粘贴、光标形状/闪烁偏好、Termux 会话抽屉（改为保留 web 多 tab + 抽屉由全局左栏承担）；
 - 双指缩放/惯性滚动仅编译与单指回归；`retain` 的空闲回收（默认 2h）未实测；watch/retain 失败仅静默重试。
+
+## 落地记录：会话页对齐手机 web（2026-12-18，feat/chat-page-web-parity）
+
+> 用户反馈真机「会话页面还是不一样」。对照当前 dsh web 移动端（含运行中会话）逐项对齐会话页；保留既有右侧面板/抽屉/审批提问卡。
+
+### 已完成
+- **结构**：顶栏（后台任务 pill 显示活动 job 数）、视图 tabs「对话 / 轨迹 / …」+ 蓝色下划线 + 分隔线。
+- **数据模型**（新增 `NativeChatModel.kt`）：把 `session/follow` snapshot 记录、实时 `event` 与 `projections` 折叠为行/统计/轨迹；Turn 头、用户气泡、上下文注入、折叠思考、工具根（`run_code` 根标题按子调用活动或 description；直连工具按工具标签；`×N`）、PTC 子调用（`tool/ptc-dispatch-start` / `tool/ptc-dispatch` 关联根调用，成功/失败/输出合并）、`tool/call|result` 合并、deliverables、compaction 占位、job 计数；不再把 `tool-call` 块拼进助手正文（原 `[调用 run_code]` 泄漏消除）。
+- **渲染**（重写 `NativeMobileChat.kt`）：
+  - Turn 头「已完成，用时 1分2秒」/「已停止」/「处理失败」，仅结束后显示并位于用户消息之后、过程行之前；
+  - 过程行单行 24–28dp：图标 + 标题 + 点分隔 + 摘要省略 + 计数/运行 spinner/失败；根工具默认展开「# 源代码」（run_code 直接显示代码）+「结果/读取」及 PTC 子调用；子调用点击展开参数/输出；嵌套行有左侧引导线与 22/34dp 缩进；
+  - 助手 Markdown + 操作行（复制、点赞/点踩图标（提示「消息反馈暂未接入」）、仅已完成 Turn 最后一条回答显示分支、`用量 N tok`、时间）；用户气泡右侧 + 时间/复制；
+  - 运行中「深度求索中，用时 1小时23分10秒 …」实时计时（`runningTurnStart` 优先 turn/start，回退 `sessionListMetadata.lastPromptAt`）；
+  - 底部统计条来自 snapshot `projections`：sessionStats（轮/步/decode token/ms 算 tok/s）、tokenUsage（总 token/缓存命中）、contextPressure（占比），实时事件增量；格式与 web 一致（517 / 41.7K / 121K / 923M；时长 1分2秒）；
+  - **轨迹 tab（简化版）**：轮次分隔、上下文/思考/工具根/子调用行（紫 sparkle / 琥珀 wrench 着色图标、`# run_code`/子调用名、摘要、`→` 结果预览、展开详情）、轮次/调用/子调用开关、带图标搜索框、加载更早历史；不含 web 的时长/token 条带与滚动定位；
+  - 自动贴底：初次打开等 LazyColumn 布局后跳到底部；新事件到达且用户贴底时即时跟随；上翻时不强拉；加载更早不跳底；
+  - composer 对齐：模型名+effort（修复 catalog `reasoning.efforts` 为对象数组的解析，默认/会话 effort 显示名；聊天页隐藏 badge；Hero 保留 badge）、紧凑尺寸（24dp 圆角、32dp /发送、30dp 麦克风占位、点按提示语音暂未支持）、会话页每 6dp 边距；模型标签 13→12sp 后完整显示 `DeepSeek V4.1 Flash (latest) High`。
+- **模型元数据**：snapshot `modelSelection` + 最新 `request/header` config（provider/model/reasoningEffort）回调根壳更新 `MobileModelChoice`，修复真机之前显示错误模型（1214 badge / 无 effort）。
+- **测试**：`NativeChatModelTest` 7 项；`:app:testDebugUnitTest` / `:app:verifyRoborazziDebug` / `:app:assembleDebug` 通过。真机覆盖安装验证见 known-issues。
+
+### 仍缺 / 后续
+- 消息反馈（点赞/点踩）未接 `messageFeedback/*`，仅占位提示；
+- 空会话仍渲染 tabs + 鲸鱼空态，未做成 web Hero；分支仍为会话级 fork（不按消息 seq 精确切）；
+- 轨迹缺少时长/token 条带、滚动定位与 web 的完整筛选维度；未记录本地消息级展开状态持久化；
+- 旧窗口不含 `turn/start` 时 Turn 头只有「已完成」无用时（可考虑自动加载前一页或请求带 turnWindow）；
+- 未对用户真实会话执行归档/重命名/分叉/设置写回；未测试旋转、深浅主题、加载更早后的统计一致性、轨迹搜索输入中文。

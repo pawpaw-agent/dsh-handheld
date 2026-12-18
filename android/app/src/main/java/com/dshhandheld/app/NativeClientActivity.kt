@@ -438,15 +438,6 @@ data class NativeImageRef(val attachmentJson: String, val name: String)
 
 data class NativeDeliverable(val path: String, val description: String)
 
-data class NativeMessage(
-    val seq: Long,
-    val role: String,
-    val text: String,
-    val images: List<NativeImageRef> = emptyList(),
-    val reasoning: String = "",
-    val deliverables: List<NativeDeliverable> = emptyList(),
-)
-
 data class NativeInteraction(val eventId: String, val kind: String, val request: JSONObject)
 
 private sealed interface NativeListState {
@@ -544,57 +535,11 @@ internal fun parseContent(message: JSONObject?): ParsedContent {
                 val reasoning = jsonText(block, "text")
                 if (reasoning.isNotEmpty()) reasoningOut.append(reasoning).append("\n")
             }
-            "tool-call" -> out.append("[调用 ").append(jsonText(block, "name")).append("]")
         }
     }
     return ParsedContent(out.toString().trim(), images, reasoningOut.toString().trim())
 }
 
-/** Parse one `{type:'event', event:...}` durable record into a displayable message. */
-internal fun parseEventRecord(record: JSONObject): NativeMessage? {
-    val event = record.optJSONObject("event") ?: record
-    val seq = event.optLong("seq")
-    val type = event.optString("type")
-    val data = event.optJSONObject("data")
-    return when (type) {
-        "user/message" -> {
-            val sourceKind = jsonText(data?.optJSONObject("source"), "kind")
-            if (sourceKind != "user" && sourceKind != "user-question-reply") {
-                null
-            } else {
-                val parsed = parseContent(data)
-                if (parsed.text.isEmpty() && parsed.images.isEmpty()) null
-                else NativeMessage(seq, "你", parsed.text, parsed.images)
-            }
-        }
-        "assistant/message" -> {
-            val parsed = parseContent(data?.optJSONObject("message"))
-            if (parsed.text.isEmpty() && parsed.images.isEmpty() && parsed.reasoning.isEmpty()) null
-            else NativeMessage(seq, "助手", parsed.text, parsed.images, reasoning = parsed.reasoning)
-        }
-        "tool/call" -> {
-            val name = jsonText(data, "name")
-            val args = jsonText(data, "arguments")
-            if (name.isEmpty()) null else NativeMessage(seq, "工具", "调用 $name  $args".trim().take(400))
-        }
-        "tool/result" -> {
-            val parsed = parseContent(data?.optJSONObject("message"))
-            if (parsed.text.isEmpty() && parsed.images.isEmpty()) null
-            else NativeMessage(seq, "工具", parsed.text, parsed.images)
-        }
-        "deliverables/presented" -> {
-            val files = data?.optJSONArray("files") ?: return null
-            val deliverables = ArrayList<NativeDeliverable>()
-            for (i in 0 until files.length()) {
-                val f = files.optJSONObject(i) ?: continue
-                val path = f.optString("path", "")
-                if (path.isNotEmpty()) deliverables += NativeDeliverable(path, f.optString("description", ""))
-            }
-            if (deliverables.isEmpty()) null else NativeMessage(seq, "交付物", "", deliverables = deliverables)
-        }
-        else -> null
-    }
-}
 internal fun titleFromRecord(record: JSONObject): String? {
     val event = record.optJSONObject("event") ?: return null
     if (event.optString("type") != "session/title") return null
@@ -623,14 +568,4 @@ internal fun runningAfter(records: JSONArray?, initial: Boolean): Boolean {
         }
     }
     return running
-}
-
-internal fun parseRecords(records: JSONArray?): List<NativeMessage> {
-    if (records == null) return emptyList()
-    val result = ArrayList<NativeMessage>(records.length())
-    for (i in 0 until records.length()) {
-        val record = records.optJSONObject(i) ?: continue
-        parseEventRecord(record)?.let { result += it }
-    }
-    return result
 }
