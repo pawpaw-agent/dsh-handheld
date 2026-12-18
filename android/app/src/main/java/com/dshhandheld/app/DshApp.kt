@@ -286,6 +286,28 @@ class DshApp : Application() {
         DiagLog.i(TAG, "事件流：订阅 $base（权威回合状态）")
     }
 
+    private val tokenGeneration = java.util.concurrent.atomic.AtomicLong(0)
+
+    /**
+     * 刷新 dsh launch token 的唯一入口（**后台线程**调用）：
+     * 串行抓取（[TokenFetcher.fetch] 自身同步）→ 写 SecurePrefs → 递增 tokenGeneration →
+     * 同步/唤醒 App 级事件流。Activity 与原生页不再直接调 TokenFetcher，避免多条刷新路径
+     * 各自为政、刷新后事件流仍连旧 token/旧长退避。
+     */
+    fun refreshLaunchToken(
+        tunnel: SshTunnel? = liveTunnel() ?: sshTunnel,
+        remotePortOverride: Int? = null,
+    ): String? {
+        val t = tunnel ?: return null
+        val token = TokenFetcher.fetch(t, prefs, remotePortOverride)
+        if (token != null) {
+            val generation = tokenGeneration.incrementAndGet()
+            DiagLog.i(TAG, "token: 刷新成功（generation=$generation），同步事件流")
+            syncEventsClient()
+        }
+        return token
+    }
+
     private fun stopEventsClient() {
         eventsClient?.stop()
         eventsClient = null

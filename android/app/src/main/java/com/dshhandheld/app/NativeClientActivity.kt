@@ -131,7 +131,7 @@ class NativeClientActivity : ComponentActivity() {
         val base = tunnel?.localBaseUrl ?: throw IllegalStateException("连接已断开，请回到连接屏重新连接")
         val prefs = getSharedPreferences(DshApp.PREFS, Context.MODE_PRIVATE)
         if (forceReconnect) {
-            runCatching { TokenFetcher.fetch(tunnel, prefs) }
+            runCatching { app.refreshLaunchToken(tunnel) }
                 .onFailure { DiagLog.w(NATIVE_TAG, "native: 刷新 launch token 失败：${it.message}") }
         }
         val token = SecurePrefs.getString(prefs, TokenFetcher.PREF_SERVER_TOKEN)?.trim().orEmpty()

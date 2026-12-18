@@ -46,6 +46,11 @@
 - 原生会话列表（空闲态）新增 `listStreamDown` 自动恢复：列表 `$events` 流断开后等 `DshApp.liveTunnel()` 恢复（每 3s，最多约 75s），再按 1.5→8s 退避 `reconnectClient()` 并 `refreshKey++` 重载会话列表；同时补齐断线期间漏掉的 `api-session/*` 事件。
 - 模拟器验证：杀 SSH 会话 → ≈38s 后 Rust 隧道恢复、`Base` 更新唤醒处于 24s 退避中的 `HarnessEventsClient`（8ms 内重新 ready）→ ≈3s 后原生列表自动刷新 token/重建 client 并重载 21 条会话；全程未手动点刷新。
 
+## 第五步已落地（`fix/token-coordinator`）
+
+- 新增 `DshApp.refreshLaunchToken(tunnel, remotePortOverride)` 作为 launch token 刷新唯一入口：串行抓取（`TokenFetcher.fetch` 同步）→ 写 SecurePrefs → 递增 `tokenGeneration` → `syncEventsClient()`；所有 `TokenFetcher.fetch` 调用（冷启动/手动连接/自动重试收尾/401 重取/原生页 401 自动换票）改走该入口。
+- 模拟器验证：冷启动 token 刷新日志 `token: 刷新成功（generation=1），同步事件流`，事件流仅订阅一次并正常就绪，原生界面打开。
+
 ### 仍未完成（后续所有权收口）
 
 - 删除 Kotlin `DshApp` 初始退避引擎（`RETRY_*`/`retryTask`/`retryExecutor`），改由 Rust `TunnelPolicy`/`Retry` 事件统一驱动倒计时与上限。
@@ -54,7 +59,7 @@
 - 原生页自动恢复目前是错误后自轮询；可改为观察 DshApp 连接/Token 世代，消除 3s 级延迟。
 - 原生页尚未观察 `DshApp` 连接世代（当前靠错误后的自轮询；首次列表加载失败仍靠手动重试）。
 - `DshApp` 统一 `PendingConnect`/`completeConnect`（当前只补了自动重试成功的收尾路径）。
-- `TokenFetcher` 区分 API cookie 过期（用当前 token 重新 `/connect`）与 launch token 轮换（才重抓）；未验证候选不覆盖有效 token；`SshSession` 长锁优化。
+- 刷新入口已收口至 `DshApp.refreshLaunchToken`，但尚未区分 API cookie 过期（用当前 token 重新 `/connect` 即可）与 launch token 轮换（才需重抓）；未验证候选不覆盖有效 token；`SshSession` 长锁优化。
 
 ## 已知边界
 
