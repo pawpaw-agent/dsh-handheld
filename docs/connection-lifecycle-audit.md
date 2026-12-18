@@ -41,12 +41,18 @@
 - **F8（部分）**：`onTunnelBaseChanged` 改为 `connectWeb(base, switchScreen = (screen == Screen.WEB))`，连接屏/原生页不再被抢屏；`onTunnelAliveChanged(true)` 且当前在网页屏时推送 `offline→online` 唤醒页面自身重连（同 origin 不整页重载）。
 - **模拟器验证**：杀测试 sshd 会话 → 回前台（resume + nudge）→ ≈0.5s 内 `reconnecting → connecting → connected`、`tunnel base updated`、事件流重新订阅/就绪、`refreshConnectState` 回到 tunneled=true。
 
+## 第四步已落地（`fix/native-list-recovery`）
+
+- 原生会话列表（空闲态）新增 `listStreamDown` 自动恢复：列表 `$events` 流断开后等 `DshApp.liveTunnel()` 恢复（每 3s，最多约 75s），再按 1.5→8s 退避 `reconnectClient()` 并 `refreshKey++` 重载会话列表；同时补齐断线期间漏掉的 `api-session/*` 事件。
+- 模拟器验证：杀 SSH 会话 → ≈38s 后 Rust 隧道恢复、`Base` 更新唤醒处于 24s 退避中的 `HarnessEventsClient`（8ms 内重新 ready）→ ≈3s 后原生列表自动刷新 token/重建 client 并重载 21 条会话；全程未手动点刷新。
+
 ### 仍未完成（后续所有权收口）
 
 - 删除 Kotlin `DshApp` 初始退避引擎（`RETRY_*`/`retryTask`/`retryExecutor`），改由 Rust `TunnelPolicy`/`Retry` 事件统一驱动倒计时与上限。
 - 初始失败后的 Kotlin 退避引擎仍未迁移：Rust 尚无 `TunnelPolicy`/`Retry` 事件与 40 次上限/6 档退避，删除 `DshApp` 引擎前需先补齐并验证倒计时/自动开屏/取消语义。
-- 原生页待审批卡片在断开期间仍显示但提交会报错；可进一步做禁用态与重连后按 eventId 去重强化。
-- 原生页尚未观察 `DshApp` 连接世代（当前靠错误后的自轮询；空闲列表页断线仍不自动重开 events）。
+- 原生页待审批卡片在断开期间仍显示但提交会报错；可进一步做禁用态与重连后按 eventId 去重强化（Host 重投已按 eventId 去重）。
+- 原生页自动恢复目前是错误后自轮询；可改为观察 DshApp 连接/Token 世代，消除 3s 级延迟。
+- 原生页尚未观察 `DshApp` 连接世代（当前靠错误后的自轮询；首次列表加载失败仍靠手动重试）。
 - `DshApp` 统一 `PendingConnect`/`completeConnect`（当前只补了自动重试成功的收尾路径）。
 - `TokenFetcher` 区分 API cookie 过期（用当前 token 重新 `/connect`）与 launch token 轮换（才重抓）；未验证候选不覆盖有效 token；`SshSession` 长锁优化。
 
