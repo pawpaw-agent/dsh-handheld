@@ -1198,7 +1198,7 @@ class MainActivity : Activity() {
                 return@Thread
             }
             // 自动获取最新 token（服务重启后旧 token 失效；失败静默回退）
-            TokenFetcher.fetch(tunnel, prefs, savedSsh.remotePort)
+            app.refreshLaunchToken(tunnel, savedSsh.remotePort)
             onUi {
                 if (connectAttempt != attempt) {
                     DiagLog.i(TAG, "autoConnectSsh: 这次尝试已被取消/取代，不切屏")
@@ -2440,7 +2440,7 @@ class MainActivity : Activity() {
                 guideLine(1, "① 检查电脑 ✓ 已连上电脑", state = false)
             }
             // 自动获取最新 token（服务重启后旧 token 失效；失败静默回退）
-            val token = TokenFetcher.fetch(tunnel, prefs, remotePort)
+            val token = app.refreshLaunchToken(tunnel, remotePort)
             onUi {
                 if (connectAttempt != attempt) {
                     DiagLog.i(TAG, "connectViaSsh: 这次尝试已被取消/取代（attempt=$attempt " +
@@ -2519,7 +2519,7 @@ class MainActivity : Activity() {
         val app = application as DshApp
         val tunnel = app.liveTunnel() ?: app.sshTunnel?.takeIf { it.localBaseUrl == base } ?: return
         Thread {
-            val token = TokenFetcher.fetch(tunnel, prefs, cfg.remotePort)
+            val token = app.refreshLaunchToken(tunnel, cfg.remotePort)
             onUi {
                 if (app.liveTunnel()?.localBaseUrl != base) {
                     DiagLog.i(TAG, "autoRetry: 隧道已变化（base=$base），丢弃迟到的成功收尾")
@@ -2934,7 +2934,7 @@ class MainActivity : Activity() {
         // 但他不需要知道 dsh 内部把它叫 token（全文见 README「连接屏刻意去术语」）。
         status("正在重新确认网页访问权限…")
         Thread {
-            val token = TokenFetcher.fetch(tunnel, prefs, SshConfig.load(prefs)?.remotePort)
+            val token = (application as DshApp).refreshLaunchToken(tunnel, SshConfig.load(prefs)?.remotePort)
             onUi {
                 // autoFetchToken 只在拿到 ≥40 字符的 token 时返回非 null，所以这里
                 // 只需判空（原先还重判了一次 length < 40，那半段不可达）。

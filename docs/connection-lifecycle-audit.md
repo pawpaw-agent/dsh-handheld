@@ -46,15 +46,31 @@
 - 原生会话列表（空闲态）新增 `listStreamDown` 自动恢复：列表 `$events` 流断开后等 `DshApp.liveTunnel()` 恢复（每 3s，最多约 75s），再按 1.5→8s 退避 `reconnectClient()` 并 `refreshKey++` 重载会话列表；同时补齐断线期间漏掉的 `api-session/*` 事件。
 - 模拟器验证：杀 SSH 会话 → ≈38s 后 Rust 隧道恢复、`Base` 更新唤醒处于 24s 退避中的 `HarnessEventsClient`（8ms 内重新 ready）→ ≈3s 后原生列表自动刷新 token/重建 client 并重载 21 条会话；全程未手动点刷新。
 
-### 仍未完成（后续所有权收口）
+## 第五步已落地（`fix/token-coordinator`）
 
-- 删除 Kotlin `DshApp` 初始退避引擎（`RETRY_*`/`retryTask`/`retryExecutor`），改由 Rust `TunnelPolicy`/`Retry` 事件统一驱动倒计时与上限。
-- 初始失败后的 Kotlin 退避引擎仍未迁移：Rust 尚无 `TunnelPolicy`/`Retry` 事件与 40 次上限/6 档退避，删除 `DshApp` 引擎前需先补齐并验证倒计时/自动开屏/取消语义。
-- 原生页待审批卡片在断开期间仍显示但提交会报错；可进一步做禁用态与重连后按 eventId 去重强化（Host 重投已按 eventId 去重）。
-- 原生页自动恢复目前是错误后自轮询；可改为观察 DshApp 连接/Token 世代，消除 3s 级延迟。
-- 原生页尚未观察 `DshApp` 连接世代（当前靠错误后的自轮询；首次列表加载失败仍靠手动重试）。
-- `DshApp` 统一 `PendingConnect`/`completeConnect`（当前只补了自动重试成功的收尾路径）。
-- `TokenFetcher` 区分 API cookie 过期（用当前 token 重新 `/connect`）与 launch token 轮换（才重抓）；未验证候选不覆盖有效 token；`SshSession` 长锁优化。
+- 新增 `DshApp.refreshLaunchToken(tunnel, remotePortOverride)` 作为 launch token 刷新唯一入口：串行抓取（`TokenFetcher.fetch` 同步）→ 写 SecurePrefs → 递增 `tokenGeneration` → `syncEventsClient()`；所有 `TokenFetcher.fetch` 调用（冷启动/手动连接/自动重试收尾/401 重取/原生页 401 自动换票）改走该入口。
+- 模拟器验证：冷启动 token 刷新日志 `token: 刷新成功（generation=1），同步事件流`，事件流仅订阅一次并正常就绪，原生界面打开。
+
+## 当前所有权（2026-12-18 收口后）
+
+| 职责 | 唯一所有者 | 说明 |
+|---|---|---|
+| SSH 建连 / 转发 / 真流量探针 / 稳态重连与退避 / nudge / 基址事件 | Rust `TunnelManager` | 每次拨号最多 3 次；稳态 5/15/45s 退避；`Base.changed` 跨清除记住上次基址 |
+| 初始失败后的自动重试序列（6 档 / 40 次 / 倒计时 / 取消） | Kotlin `DshApp` | 失败 manager 已关闭，此阶段不与 Rust supervisor 并发；后续可迁入 Rust |
+| 回前台 / 网络恢复触发 | Rust nudge（`DshApp` 转发） | `MainActivity` 不再自跑探针/强制重建；`Base` 更新即同步/唤醒事件流 |
+| Token 刷新 | `DshApp.refreshLaunchToken` | 唯一入口；`TokenFetcher` 同步串行 + 真实 `remotePort` |
+| App 级事件流订阅 | `DshApp.syncEventsClient` | 加锁防重复；同基址 nudge 长退避，异基址重建订阅 |
+| 连接屏 / WebView / 401 / 页面加载重试 | `MainActivity`（观察者） | 不自行重建隧道；同 origin 推 `offline→online`，异 origin 由 `Base.changed` 重载且不抢屏 |
+| `session/follow` / `$events` / 列表自动恢复 | `NativeClientActivity` | 断线后等隧道恢复，再重建 client/重开流；待审批提交在通道未就绪时提示 |
+| 审批 / 提问卡片 | `NativeClientActivity` | 真实 waterfall 渲染 + `$events/result` 回执；Host 重投 pending 按 eventId 去重 |
+
+## 后续设计债（非阻塞，按需推进）
+
+- 初始失败退避序列迁入 Rust（`TunnelPolicy` / `Retry` 事件 + 快照）后删除 Kotlin `RETRY_*`/`retryTask`/`retryExecutor`；需保持倒计时、40 次上限、自动开屏与取消语义等价。
+- `DshApp` 统一 `PendingConnect`/`completeConnect`（当前仅自动重试成功路径统一走 `finishConnectedUi`）。
+- Token：区分 API cookie 过期（用当前 token 重新 `/connect`）与 launch token 轮换（才重抓）；未验证候选不覆盖有效 token；`SshSession` 长锁优化。
+- 原生页：观察 `DshApp` 连接/Token 世代替代错误后 3s 自轮询；待审批卡片断开期间禁用态；首次列表加载失败自动重试。
+- 真机回归矩阵（当前为模拟器 + JVM CI 验证）。
 
 ## 已知边界
 

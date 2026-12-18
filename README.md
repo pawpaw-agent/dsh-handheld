@@ -62,6 +62,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - **发送与停止** — 输入框调用 `session/prompt(queue/steer)`；按 `turn/start` / `turn/end` 跟踪生成状态，运行中可「停止」调用 `session/cancel`。
 - **会话失效自愈** — dsh API cookie 失效导致 RPC 401 时，原生页自动刷新 launch token、重建 Rust `DshClient`，并让列表 / `session/follow` / `$events` 流按客户端世代重启；流错误时显示可点「重试」的错误横幅（模拟器验证：杀 SSH 会话 → 错误横幅 → Rust 隧道自动重连 → 重试刷新 token 后恢复）。
 - **连接恢复（所有权收口第一步）** — 初始失败自动重试成功后统一走 token / 配置落盘 / 开屏收尾（不再停在「连接中…」）；Rust `TunnelManager` 跨 `BaseCleared` 记住上次基址（端口漂移仍触发 `Base.changed`）、成功重连清错误与失败计数、`nudgeNow` 跳过 4 次 miss 立即重连；每次 `Base` 更新即同步/唤醒 `HarnessEventsClient`；原生页计入 `visibleActivities`（原生页在前台时不再弹「任务完成」通知）；`TokenFetcher` 串行化并使用本次连接的真实远端端口。
+- **Token 刷新单一入口** — `DshApp.refreshLaunchToken(tunnel, remotePortOverride)` 统一串行抓取、写 SecurePrefs、递增 tokenGeneration 并同步事件流；冷启动/手动连接/自动重试/401 与原生页（401 自动换票/手动重试）不再直接调用 `TokenFetcher`。
 - **回前台/网络恢复单一入口** — `MainActivity` 不再自行跑探针与强制重建（`revalidateTunnel`/`rebuildTunnel` 已删除）；回前台统一调用 Rust `SshTunnel.nudgeNow()`（打断退避、探针不健康则跳过 4 次 miss 直接重连）并 `syncEventsClient()`；WebView 同 origin 恢复时推 `offline→online` 唤醒页面，异 origin 由 `Base.changed` 重载且不抢屏（模拟器验证：杀 SSH 会话后回前台 ≈0.5s 内 `reconnecting → connected`，事件流随即恢复）。
 - **断线自愈（原生页）** — `session/follow` 或 `$events` 任一流断开后，页面显示「会话流断开，正在自动重试…」并等待 Rust 隧道恢复；隧道可用后自动刷新 token、重建 `DshClient` 并重启两个流（模拟器验证：杀 SSH 会话 ≈18s 后隧道恢复，随后自动重连/刷新会话，无需点「重试」；错误横幅与「重试」仍保留为兜底）。pending 审批/提问在新 `$events` 流上由 Host 重投；断开期间提交会提示「事件通道尚未就绪」。会话列表页（空闲态）的 `$events` 也走同样的自动恢复：隧道恢复后自动刷新 token/重建 client 并重载列表，补齐断线期间漏掉的会话（模拟器验证：杀 SSH 会话 ≈38s 后隧道恢复、`DshEvents` 被 Base 更新立即唤醒，≈3s 后列表自动重载）。
 - **历史分页** — 按 snapshot 的 `hasMore` / `cursor`，顶部「加载更早」通过 `session/events(beforeSeq)` 前插旧消息。
@@ -71,7 +72,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - **搜索** — `session/search` 内容搜索；服务端未启用索引时回退本地标题/路径匹配并提示。
 - **附件** — `+` 菜单选择图片（base64 `image` part，发送后在消息中通过 `session/attachment` 拉取并渲染）与文件（`fileUploads/upload` 取 `receiptId` 后用 `file` part）。模拟器端到端验证：图片 + 文本文件同时发送，模型可看到图片与文件内容；PhotoPicker 只暴露数字媒体 id 时附件名会规范为 `image.<ext>`。
 
-已知限制：原生模式仍需先在连接屏建立隧道与 token；语音、终端、设置页等仍依赖 WebView 降级；初始失败后的自动退避重试仍由 Kotlin `DshApp` 引擎驱动（尚未迁入 Rust `TunnelPolicy`/`Retry` 事件，连接所有权收口进行中，见 `docs/connection-lifecycle-audit.md`）；尚未在真机全面回归。
+已知限制：原生模式仍需先在连接屏建立隧道与 token；语音、终端、设置页等仍依赖 WebView 降级；初始失败后的自动退避重试仍由 Kotlin `DshApp` 引擎驱动（已明确为该阶段唯一所有者；后续可迁入 Rust `TunnelPolicy`/`Retry` 事件，见 `docs/connection-lifecycle-audit.md` 的「当前所有权」与「后续设计债」）；尚未在真机全面回归。
 
 ## Rust 核心
 
