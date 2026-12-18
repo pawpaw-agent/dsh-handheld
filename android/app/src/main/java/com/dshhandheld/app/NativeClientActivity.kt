@@ -534,10 +534,13 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<NativeSearchItem>?>(null) }
     var searching by remember { mutableStateOf(false) }
+    // 会话列表的实时事件流断开后置 true；自动重连成功会重建客户端并重载列表。
+    var listStreamDown by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(refreshKey, selected == null, activity.clientGeneration) {
         if (selected != null) return@LaunchedEffect
+        listStreamDown = false
         listState = NativeListState.Loading
         listState = try {
             withContext(Dispatchers.IO) { NativeListState.Ready(activity.loadSessions()) }
@@ -573,16 +576,48 @@ private fun NativeClientScreen(activity: NativeClientActivity) {
                             }
                         }
                     }
-                    is DshStreamEvent.Error -> break
-                    DshStreamEvent.End -> break
+                    is DshStreamEvent.Error -> {
+                        listStreamDown = true
+                        break
+                    }
+                    DshStreamEvent.End -> {
+                        listStreamDown = true
+                        break
+                    }
                 }
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
             // Keep the loaded list visible when the live-refresh carrier ends.
+            listStreamDown = true
         } finally {
             runCatching { stream?.shutdown() }
+        }
+    }
+
+    // 列表页空闲时的自愈：事件流断了就等 Rust 隧道恢复，再刷新 token/重建 client 并重载列表
+    // （重载同时补齐断线期间漏掉的会话事件）。聊天页有自己的 follow/$events 恢复循环。
+    LaunchedEffect(selected == null, listStreamDown, activity.clientGeneration) {
+        if (selected != null || !listStreamDown) return@LaunchedEffect
+        val app = activity.application as? DshApp
+        var retries = 0
+        var tunnelWaits = 0
+        while (isActive && listStreamDown && retries < 5 && tunnelWaits < 25) {
+            if (app?.liveTunnel() == null) {
+                tunnelWaits++
+                delay(3_000)
+                continue
+            }
+            delay(minOf(1_500L shl minOf(retries, 3), 8_000L))
+            retries++
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { activity.reconnectClient() }.isSuccess
+            }
+            if (ok) {
+                refreshKey++
+                break
+            }
         }
     }
 
