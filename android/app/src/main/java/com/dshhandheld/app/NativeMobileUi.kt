@@ -455,7 +455,12 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                         }
                         MobileRightTab.Terminal -> {
                             val s = session
-                            if (s != null) NativeTerminalPanel(activity, s.sessionId, onClose = { rightTab = null })
+                            if (s != null) NativeTerminalPanel(
+                                activity = activity,
+                                sessionId = s.sessionId,
+                                onClose = { rightTab = null },
+                                onOpenFiles = { rightTab = MobileRightTab.Files },
+                            )
                         }
                         null -> Unit
                     }

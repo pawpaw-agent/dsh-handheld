@@ -112,9 +112,31 @@
 
 ### 已知缺口 / 后续
 - 会话删除：用户已确认**不做**；仅保留归档/取消归档（可逆）。
-- 终端：未做 `terminal/retain`/`watch`、Agent 终端 handBack/徽标/沙箱提示、光标闪烁、文本选择复制、鼠标上报/括号粘贴；自动重连 3 次后需手动；顶层 strip 暂无「文件」tab（可经关闭面板→开始页进入文件，后续可加）。
+- 终端：见下方「Termux 参考增强」；已补 retain/watch、文件 tab、选区复制粘贴、光标闪烁、Alt、惯性滚动、捏合字号；仍缺 Agent 终端 handBack/徽标/沙箱提示、watch 自动打开外部终端、选择手柄/URL 打开/鼠标上报/括号粘贴；自动重连 3 次后需手动；双指缩放/惯性滚动待真机多点触控验证。
 - 设置：provider 完整 CRUD/baseURL/协议、远程连接、快捷键、AnySearch 路由切换未做；次要通用项裁剪；OAuth 回调依赖 loopback 隧道 origin。
 - 文件：Markdown 纯文本、PDF/Office 不内嵌渲染、无新建/重命名/删除/自动刷新、图片无缩放；交付物/改动文件仅支持 presented 文件，未接 `/api/changes.summary|diff`。
 - Jobs/自动化：外部改动的实时推送未接（进入/返回/重试时重拉）；运行记录只取首 20 条；复杂 RRULE/Cron 本地只做基础结构校验；编辑时 target 的 cwd/agentPreset 不暴露。
 - UI：语音输入按钮未显示（按用户多选未选语音）；插件市场/更多为占位说明；官方字标未替换（仍鲸鱼+文字）；部分窄屏 360dp 模型标签会省略；聊天工具行未按 web 过程分组折叠（transcriptView=完全展开时接近）。
 - 测试：仅审批/提问卡有 Roborazzi golden 与交互单测；设置/文件/终端/抽屉/自动化/壳层尚无 Robolectric 截图/交互测试；真机全面回归（尤其终端 IME、旋转、断线重连、滚动性能）待做。
+
+## 落地记录：终端参考 Termux 增强（2026-12-18，feat/terminal-termux-reference）
+
+> 用户指示「终端参考 termux」：保留 web 对齐的多 tab/右栏结构，按 Termux 的终端交互与可靠性补齐。
+
+### 已完成
+- **选区/复制粘贴（Termux 式）**：长按终端先选整词（空白/符号格单格），拖动扩展（左拖固定词尾、右拖固定词头；跨行；宽字符整格）；蓝色选区高亮；顶部操作条「复制 / 粘贴 / 全选 / 取消」；复制后提示「已复制 N 个字符」并清选区；轻点有选区时先取消选区。纯逻辑抽出 `NativeTerminalSelection.kt`（rowCells/selectedText/wordSelectionAt/selectAll/adjustSelection）并用 JVM 单测覆盖宽字符/换行/反向选区。
+- **隐藏输入修复（重要）**：原 sentinel 每次输入后重置，快速键入（IME/ADB）产生前缀重复（`echo ok` 变 `echhoho ook`），且清空后软键盘退格无法删除粘贴文本。改为「哨兵 + 持久缓冲 + 差异计算」：`NativeTerminalInput.kt` 的 `terminalInputDelta`/`terminalInputAction` 只发送与上一缓冲的差异；删除哨兵（空输入框退格）时额外发一个 DEL 并恢复哨兵；输入法替换/清空自动补哨兵；回车/功能键/粘贴后重置/压缩缓冲。`NativeTerminalInputTest` 7 项通过；模拟器验证 `echo ok`→`ok`、软键盘退格 `abc`→`a`、粘贴后软键盘退格可删。
+- **附加键栏参考 Termux**：`Esc / Ctrl / Alt / Tab / ^C / ←↑↓→ / Home / End / PgUp / PgDn / 粘贴`；Alt 粘滞（下一输入字符前加 ESC；硬件 Alt+字符同样支持），`Alt+b` 在 bash 中移动光标并插入验证 (`foo bar`→`foo Xbar`)。
+- **光标闪烁**：约 530ms 翻转；选区激活时隐藏；图像差分验证交替出现。
+- **惯性滚动**：拖拽结束按平滑速度衰减滚动（16ms 步进，遇边界停止；新拖动取消）。
+- **双指捏合字号**：`fontSizeSp` 9–22sp（`terminal_font_size_sp` 持久化），TerminalMetrics/网格随之重算并 fit；单指手势已回归，多点触控未做自动化验证。
+- **「文件」tab**：终端 strip 左侧常驻「文件」入口（`onOpenFiles`），开始页保留「工作区文件」卡。
+- **会话可靠性**：`terminal/retain` 流在终端运行期间持有（防 Host 无人值守回收；失败退避重试、卸载/关闭释放）；`terminal/watch` 流同步 Host 端终端集合（更新现有 tab 标题/状态/退出；外部关闭的 tab 进入 MissingTerminal；watch 失败静默退避，不影响 attach）。修复/验证期间关闭 4 个测试终端 tab 成功（会走 watch/closing 协同）。
+- **测试**：`NativeTerminalSelectionTest` 6 项、`NativeTerminalInputTest` 7 项通过；`:app:testDebugUnitTest` / `:app:verifyRoborazziDebug` 通过。模拟器走查：新建/恢复终端、长按选词、拖动跨行选区、复制 20 字符、粘贴、粘贴后软键盘退格、Alt+b、光标闪烁、`seq 1 80` 滚动、文件 tab、关闭全部 tab。
+- 文档：README / known-issues / 本计划更新；保留既有许可证（Termux terminal-emulator Apache-2.0）。
+
+### 仍缺 / 后续
+- Agent 终端交还（`terminal/handBack`、`Agent`/`沙箱` 徽标、`agentReleased`）；
+- `terminal/watch` 不自动打开外部新建终端；外部重命名/关闭的同步已实现但未做自动化测试；
+- 文本选择无独立手柄/放大镜；URL 长按打开、鼠标上报、括号粘贴、光标形状/闪烁偏好、Termux 会话抽屉（改为保留 web 多 tab + 抽屉由全局左栏承担）；
+- 双指缩放/惯性滚动仅编译与单指回归；`retain` 的空闲回收（默认 2h）未实测；watch/retain 失败仅静默重试。

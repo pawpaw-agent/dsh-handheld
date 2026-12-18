@@ -22,14 +22,14 @@
 - 设置/模型（`NativeSettingsScreens.kt`）：账号余额/OAuth 登录/退出、通用设置写回、模型 provider 与 API Key 编辑/清除/自定义删除、Agent 预设设默认/帮助/配置、AnySearch 状态/Key/verify。
 - 文件/交付物（`NativeFilesScreens.kt`/`NativeFileStore.kt`）：列目录（根传绝对路径）、搜索、文本/图片预览、二进制保存/分享/打开方式；保存到 Downloads/DSH Handheld 与交付物卡片；FileProvider 仅暴露 `cache/shared/`。
 - 抽屉/归档/搜索（`NativeSessionDrawer.kt`）：工作区树、会话菜单、搜索、视图筛选/排序占位、归档/取消归档（活动会话停止确认 + 6s 撤销）、归档置灰不可打开；与 web 对齐只保留 `…` 行操作。
-- 终端（`NativeTerminalScreens.kt`/`NativeTerminalState.kt` + Termux `terminal-emulator` 0.118.1 Apache-2.0）：多 tab、shell 选择、创建/挂载/attach 双工流、输入/键盘/附加键栏、VT 渲染、断线重连；`libtermux.so` 已排除；许可证见 `assets/licenses/Termux-terminal-emulator-Apache-2.0.txt`。
+- 终端（`NativeTerminalScreens.kt`/`NativeTerminalState.kt` + Termux `terminal-emulator` 0.118.1 Apache-2.0）：多 tab、shell 选择、创建/挂载/attach 双工流、输入/键盘/附加键栏、VT 渲染、断线重连；`libtermux.so` 已排除；许可证见 `assets/licenses/Termux-terminal-emulator-Apache-2.0.txt`。**Termux 参考增强**：根 Tab 含「文件」/终端 tabs；长按选词 + 拖动扩展 + 高亮 + 复制/粘贴/全选/取消操作条；光标闪烁；Alt 粘滞键；惯性滚动；双指捏合字号（9–22sp，prefs 持久化）；`terminal/retain` 保活 + `terminal/watch` 同步；隐藏输入框改差异缓冲（修复快速输入重复前缀与粘贴后软键盘退格失效）；`NativeTerminalSelectionTest`(6)/`NativeTerminalInputTest`(7) 通过，模拟器验证长按选区/拖动/复制 20 字符/粘贴/退格、Alt+b 编辑、光标闪烁、滚动、`echo ok` 执行。
 - Jobs/自动化任务（`NativeJobsAutomation.kt`）：后台任务实时列表/两击停止/展开 follow 输出；自动化任务列表/筛选/搜索/详情编辑/暂停恢复/立即运行/删除/运行记录/错误映射。
 - Rust：`DshStream::send_item`、`DshClient::rpc_envelope`、`DshClient::download_file`（401/403 保留、302 一次、.part+rename）；绑定重新生成；`cargo test -p dsh-core --locked` 通过。
 
 **尚未做 / 已知缺口**
 
 - **会话删除（已拍板不做）**：现网 dsh 没有删除会话 RPC；**2026-12-18 用户确认不做会话删除**，归档/取消归档（可逆软隐藏、6s 撤销、筛选三态）作为最终能力。
-- 终端：`terminal/retain`/`watch`、Agent 终端 handBack/徽标/沙箱提示、光标闪烁、文本选择复制、鼠标上报/括号粘贴未做；自动重连 3 次后需手动；窄屏模型标签会省略、终端 strip 暂无「文件」tab。
+- 终端（Termux 参考增强后仍缺）：Agent 终端交还 `handBack`/`Agent`/`沙箱` 徽标、`watch` 自动打开外部新建终端、文本选择手柄（当前为长按选词+拖动，无独立手柄）、URL 长按打开、鼠标上报/括号粘贴；自动重连 3 次后需手动；双指捏合/惯性滚动仅编译与单指手势回归，未做多点触控自动化验证；`retain`/`watch` 的断开重试静默（不阻塞主流程），未做 Host 空闲回收（默认 2h）实测；窄屏模型标签会省略。
 - 设置：完整 provider CRUD/baseURL/协议、远程连接、快捷键、AnySearch 路由切换未做；次要通用项裁剪；OAuth 回调依赖 loopback origin。
 - 文件：Markdown 纯文本、PDF/Office 不内嵌渲染、无新建/重命名/删除/自动刷新、图片无缩放；未接 `/api/changes.summary|diff`。
 - Jobs/自动化：无外部改动实时推送（进入/返回/重试重拉）；运行记录只取首 20 条；复杂 RRULE/Cron 本地仅基础校验；target cwd/agentPreset 不暴露。

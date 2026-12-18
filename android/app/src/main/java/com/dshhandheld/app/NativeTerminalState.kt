@@ -678,6 +678,8 @@ internal class TerminalEngine(
     @Volatile private var closing = false
     @Volatile private var desiredGrid: Pair<Int, Int>? = null
     @Volatile private var streamRef: DshStream? = null
+    @Volatile private var retainStreamRef: DshStream? = null
+    private var retainJob: Job? = null
     @Volatile private var fatalIssue: TerminalIssue? = null
     @Volatile private var fatalMessage: String? = null
     private var runJob: Job? = null
@@ -710,6 +712,7 @@ internal class TerminalEngine(
 
     fun start() {
         if (detached || closing) return
+        ensureRetain()
         if (runJob?.isActive == true) return
         launchRun()
     }
@@ -717,12 +720,14 @@ internal class TerminalEngine(
     /** 手动重连/重试：新 attach + 新 snapshot；不重放旧输入；若尚未创建则重新 create。 */
     fun reconnect() {
         if (detached || closing) return
+        ensureRetain()
         launchRun()
     }
 
     fun retry() = reconnect()
 
     private fun launchRun() {
+        ensureRetain()
         val token = runToken.incrementAndGet()
         val previous = runJob
         runJob = scope.launch { run(token) }
@@ -733,6 +738,7 @@ internal class TerminalEngine(
     fun detach() {
         if (detached) return
         detached = true
+        releaseRetain()
         runToken.incrementAndGet()
         runJob?.cancel()
         runJob = null
@@ -746,6 +752,7 @@ internal class TerminalEngine(
     suspend fun closeForTab(): String? {
         if (detached) return null
         closing = true
+        releaseRetain()
         runToken.incrementAndGet()
         val job = runJob
         runJob = null
@@ -797,6 +804,100 @@ internal class TerminalEngine(
                 info = state.info?.copy(title = trimmed),
             )
         }
+    }
+
+    /** watch 帧合并：外部改名/状态变化同步到本地，不打断 attach 流。 */
+    fun applyHostInfo(info: TerminalInfo) {
+        if (info.id != terminalId || detached || closing) return
+        val current = _ui.value
+        if (current.phase == TerminalPhase.Closing || current.phase == TerminalPhase.Closed || current.phase == TerminalPhase.Failed) return
+        _ui.update {
+            it.copy(
+                title = info.title.ifBlank { it.title },
+                shellName = info.shell.name.ifBlank { it.shellName },
+                info = info,
+                writable = it.writable && info.state == "running",
+            )
+        }
+        if (info.state == "running") ensureRetain()
+    }
+
+    /** terminal/watch 显示该终端已不在 Host 保留集合里：停止重连并进入缺失态。 */
+    fun markMissingFromWatch() {
+        if (detached || closing) return
+        val current = _ui.value
+        if (current.phase == TerminalPhase.Closing || current.phase == TerminalPhase.Closed || current.phase == TerminalPhase.Failed) return
+        fatalIssue = TerminalIssue.MissingTerminal
+        fatalMessage = "terminal/unavailable"
+        releaseRetain()
+        _ui.update {
+            it.copy(
+                phase = TerminalPhase.Failed,
+                issue = TerminalIssue.MissingTerminal,
+                error = "terminal/unavailable",
+                writable = false,
+            )
+        }
+    }
+
+    // ── termux 式保活：持有 terminal/retain 流，避免 Host 的无人值守回收 ──────
+
+    private fun ensureRetain() {
+        if (detached || closing) return
+        val info = _ui.value.info ?: return
+        if (info.state != "running") return
+        if (retainJob?.isActive == true) return
+        retainJob = scope.launch { runRetainLoop() }
+    }
+
+    private suspend fun CoroutineScope.runRetainLoop() {
+        var attempt = 0
+        while (isActive && !detached && !closing) {
+            val info = _ui.value.info
+            if (info == null || info.state != "running") return
+            var stream: DshStream? = null
+            var unavailable = false
+            try {
+                stream = activity.openRawStream(
+                    "terminal/retain",
+                    JSONObject().put("sessionId", sessionId).put("id", terminalId).toString(),
+                )
+                retainStreamRef = stream
+                while (isActive && !detached && !closing) {
+                    val event = stream.next(500) ?: continue
+                    when (event) {
+                        is DshStreamEvent.Item -> Unit
+                        is DshStreamEvent.Error -> {
+                            val message = event.code + " " + event.message
+                            unavailable = message.contains("terminal/unavailable") || message.contains("session/not-found")
+                            break
+                        }
+                        DshStreamEvent.End -> break
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // 保活流失败不应影响终端主流程；若终端仍在运行则稍后重试。
+            } finally {
+                if (retainStreamRef === stream) retainStreamRef = null
+                runCatching { stream?.shutdown() }
+            }
+            if (!isActive || detached || closing || unavailable) return
+            val latest = _ui.value.info
+            if (latest == null || latest.state != "running") return
+            attempt++
+            if (attempt > 12) return
+            delay(minOf(500L shl minOf(attempt, 4), 8_000L))
+        }
+    }
+
+    private fun releaseRetain() {
+        retainJob?.cancel()
+        retainJob = null
+        val stream = retainStreamRef
+        retainStreamRef = null
+        runCatching { stream?.shutdown() }
     }
 
     // ── 输入/输出接口（UI 主线程调用）───────────────────────────────────────
@@ -1086,6 +1187,7 @@ internal class TerminalEngine(
                     )
                 }
                 state = _ui.value
+                ensureRetain()
             }
             var attempt = 0
             while (current(token)) {
@@ -1233,6 +1335,7 @@ internal class TerminalEngine(
                                     replySink,
                                     screen.toByteArray(StandardCharsets.UTF_8),
                                 )
+                                if (info.state == "running") ensureRetain()
                                 _renderVersion.update { it + 1 }
                             }
                             "output" -> {
