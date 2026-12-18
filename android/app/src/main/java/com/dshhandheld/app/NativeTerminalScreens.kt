@@ -1,7 +1,9 @@
 package com.dshhandheld.app
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.activity.compose.BackHandler
@@ -9,6 +11,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -46,11 +52,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,12 +66,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -74,6 +84,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -81,20 +92,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.termux.terminal.TerminalEmulator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import uniffi.dsh_core.DshStream
+import uniffi.dsh_core.DshStreamEvent
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 
@@ -109,6 +127,7 @@ import kotlin.math.min
  */
 
 private const val TERM_SHELL_PREF_KEY = "terminal_shell_path"
+private const val TERM_FONT_SIZE_PREF_KEY = "terminal_font_size_sp"
 private const val TERM_INPUT_SENTINEL = " "
 
 private data class TerminalPanelBootstrap(
@@ -145,6 +164,26 @@ private suspend fun loadTerminalPanelBootstrap(activity: NativeClientActivity, s
     )
 }
 
+/** 解析 terminal/watch 帧：Host 每次推完整 WebTerminalInfo 数组（兼容 {items:[...]}）。 */
+private fun parseWatchFrame(raw: String): List<TerminalInfo>? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    return runCatching {
+        if (trimmed.startsWith("[")) parseTerminalInfos(trimmed)
+        else {
+            val obj = JSONObject(trimmed)
+            val arr = obj.optJSONArray("items") ?: obj.optJSONArray("terminals")
+            if (arr == null) null else {
+                val out = ArrayList<TerminalInfo>(arr.length())
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { parseTerminalInfo(it)?.let { info -> out += info } }
+                }
+                out
+            }
+        }
+    }.getOrNull()
+}
+
 @Composable
 internal fun NativeTerminalPanel(
     activity: NativeClientActivity,
@@ -157,12 +196,13 @@ internal fun NativeTerminalPanel(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
-    val metrics = remember(density.density, density.fontScale) {
-        val textPx = with(density) { 13.sp.toPx() }
+    val prefs = remember { activity.getSharedPreferences(DshApp.PREFS, Context.MODE_PRIVATE) }
+    var fontSizeSp by remember { mutableFloatStateOf(prefs.getFloat(TERM_FONT_SIZE_PREF_KEY, 13f).coerceIn(9f, 22f)) }
+    val metrics = remember(density.density, density.fontScale, fontSizeSp) {
+        val textPx = with(density) { fontSizeSp.sp.toPx() }
         val padPx = with(density) { 8.dp.toPx() }
         createTerminalMetrics(context, textPx, padPx)
     }
-    val prefs = remember { activity.getSharedPreferences(DshApp.PREFS, Context.MODE_PRIVATE) }
     var rememberedShellPath by remember { mutableStateOf(prefs.getString(TERM_SHELL_PREF_KEY, null)) }
     var bootstrap by remember { mutableStateOf(TerminalPanelBootstrap()) }
     var loadNonce by remember { mutableIntStateOf(0) }
@@ -174,7 +214,10 @@ internal fun NativeTerminalPanel(
     var renameTarget by remember { mutableStateOf<TerminalEngine?>(null) }
     var closingIds by remember { mutableStateOf(setOf<String>()) }
     var ctrlArmed by remember { mutableStateOf(false) }
+    var altArmed by remember { mutableStateOf(false) }
     var fieldValue by remember { mutableStateOf(TextFieldValue(TERM_INPUT_SENTINEL, TextRange(TERM_INPUT_SENTINEL.length))) }
+    // 隐藏输入框保留哨兵 + 已接收文本的缓冲：每次只发送与上一缓冲的差异，避免输入法/ADB 连续键入时重置竞态导致前缀重复。
+    var committedInput by remember { mutableStateOf(TERM_INPUT_SENTINEL) }
     var keyboardRequest by remember { mutableIntStateOf(0) }
     val focusRequester = remember { FocusRequester() }
     val tabScroll = rememberScrollState()
@@ -211,6 +254,55 @@ internal fun NativeTerminalPanel(
         }
     }
 
+    // terminal/watch：Host 端终端集合变化（外部关闭/改名/退出/新建）时同步当前 tabs；只做辅助同步，失败退避重试。
+    LaunchedEffect(sessionId, activity.clientGeneration, bootstrap.loading) {
+        if (bootstrap.loading) return@LaunchedEffect
+        var seen: Set<String>? = null
+        var attempt = 0
+        while (isActive) {
+            var stream: DshStream? = null
+            try {
+                stream = withContext(Dispatchers.IO) {
+                    activity.openRawStream("terminal/watch", JSONObject().put("sessionId", sessionId).toString())
+                }
+                while (isActive) {
+                    val event = withContext(Dispatchers.IO) { stream.next(500) } ?: continue
+                    when (event) {
+                        is DshStreamEvent.Item -> {
+                            val infos = parseWatchFrame(event.valueJson) ?: continue
+                            val ids = infos.map { it.id }.toSet()
+                            for (info in infos) {
+                                tabs.firstOrNull { it.terminalId == info.id }?.applyHostInfo(info)
+                            }
+                            val previous = seen
+                            if (previous != null) {
+                                for (engine in tabs.toList()) {
+                                    if (engine.terminalId in previous && engine.terminalId !in ids && engine.terminalId !in closingIds) {
+                                        runCatching { engine.markMissingFromWatch() }
+                                    }
+                                }
+                            }
+                            seen = ids
+                            attempt = 0
+                        }
+                        is DshStreamEvent.Error -> break
+                        DshStreamEvent.End -> break
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // watch 仅用于同步；失败不影响终端使用。
+            } finally {
+                runCatching { stream?.shutdown() }
+            }
+            if (!isActive) break
+            attempt++
+            if (attempt > 6) break
+            delay(minOf(1000L shl minOf(attempt, 3), 8_000L))
+        }
+    }
+
     LaunchedEffect(tabs.size, activeId) {
         if (activeId != null && tabs.none { it.terminalId == activeId }) activeId = tabs.firstOrNull()?.terminalId
     }
@@ -230,6 +322,16 @@ internal fun NativeTerminalPanel(
         else renameTarget = null
     }
 
+    // 输入缓冲在空闲后压缩回哨兵，避免长会话中隐藏输入框无界增长；只在无 IME 组合时压缩。
+    LaunchedEffect(committedInput) {
+        if (committedInput == TERM_INPUT_SENTINEL) return@LaunchedEffect
+        delay(1_500)
+        if (fieldValue.composition == null && committedInput != TERM_INPUT_SENTINEL) {
+            committedInput = TERM_INPUT_SENTINEL
+            fieldValue = TextFieldValue(TERM_INPUT_SENTINEL, TextRange(TERM_INPUT_SENTINEL.length))
+        }
+    }
+
     LaunchedEffect(keyboardRequest) {
         if (keyboardRequest <= 0) return@LaunchedEffect
         // 先让隐藏输入框拿到焦点，再显式弹软键盘（仅 requestFocus 在部分 ROM 上不会弹键盘）。
@@ -246,6 +348,7 @@ internal fun NativeTerminalPanel(
         ?: bootstrap.shells.firstOrNull()?.path
 
     fun resetHiddenField() {
+        committedInput = TERM_INPUT_SENTINEL
         fieldValue = TextFieldValue(TERM_INPUT_SENTINEL, TextRange(TERM_INPUT_SENTINEL.length))
     }
 
@@ -259,7 +362,10 @@ internal fun NativeTerminalPanel(
     fun sendRaw(text: String) {
         val engine = activeEngine ?: return
         ctrlArmed = false
+        altArmed = false
         engine.write(text, typed = true)
+        // 方向键/功能键等直接写到终端后清空隐藏缓冲，避免下一条软键盘输入的差异基线错位。
+        resetHiddenField()
     }
 
     fun sendTyped(rawText: String) {
@@ -285,6 +391,10 @@ internal fun NativeTerminalPanel(
                 if (mapped != null) text = mapped
             }
         }
+        if (altArmed) {
+            altArmed = false
+            text = "\u001b$text"
+        }
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
         val parts = normalized.split('\n')
         for ((index, part) in parts.withIndex()) {
@@ -307,6 +417,7 @@ internal fun NativeTerminalPanel(
             engine.write(normalized.substring(index, end), typed = true)
             index = end
         }
+        resetHiddenField()
     }
 
     fun gridFromContent(): Pair<Int, Int> {
@@ -340,6 +451,7 @@ internal fun NativeTerminalPanel(
         tabs.add(engine)
         activeId = id
         ctrlArmed = false
+        altArmed = false
         resetHiddenField()
         engine.start()
         if (!effectivePath.isNullOrBlank()) {
@@ -376,6 +488,7 @@ internal fun NativeTerminalPanel(
                     activeId = if (tabs.isEmpty()) null else tabs[index.coerceIn(0, tabs.size - 1)].terminalId
                 }
                 ctrlArmed = false
+                altArmed = false
                 resetHiddenField()
             }
         }
@@ -400,21 +513,28 @@ internal fun NativeTerminalPanel(
     fun onHiddenFieldChange(tv: TextFieldValue) {
         val engine = activeEngine
         if (tv.composition != null) {
-            // IME 组合中：只更新隐藏输入框，不发送；等提交后再发。
+            // IME 组合中：只更新隐藏输入框，不发送/不改提交基线；提交后再做差异比较。
             fieldValue = tv
             return
         }
-        val raw = tv.text
-        fieldValue = TextFieldValue(TERM_INPUT_SENTINEL, TextRange(TERM_INPUT_SENTINEL.length))
-        if (engine == null) return
-        if (raw.startsWith(TERM_INPUT_SENTINEL)) {
-            val committed = raw.substring(TERM_INPUT_SENTINEL.length)
-            if (committed.isNotEmpty()) sendTyped(committed)
-        } else if (raw.isEmpty()) {
-            ctrlArmed = false
-            engine.write("\u007f", typed = true)
+        if (engine == null) {
+            fieldValue = tv
+            return
+        }
+        // 追加 / IME 退格 / 输入法纠错替换统一走差异计算；DEL 按码点计数，哨兵处理见 terminalInputAction。
+        val action = terminalInputAction(committedInput, tv.text, TERM_INPUT_SENTINEL)
+        repeat(action.deletions) { engine.write("\u007f", typed = true) }
+        if (action.text.isNotEmpty()) sendTyped(action.text)
+        if (action.text.any { it == '\n' || it == '\r' }) {
+            // IME 回车提交后压缩回哨兵；下一行输入从干净缓冲开始。
+            resetHiddenField()
         } else {
-            sendTyped(raw)
+            committedInput = action.nextBuffer
+            fieldValue = if (action.resetField) {
+                TextFieldValue(action.nextBuffer, TextRange(action.nextBuffer.length))
+            } else {
+                tv
+            }
         }
     }
 
@@ -426,12 +546,13 @@ internal fun NativeTerminalPanel(
                 closingIds = closingIds,
                 tabScroll = tabScroll,
                 canCreate = canCreate,
-                onSelect = { engine -> activeId = engine.terminalId; ctrlArmed = false; resetHiddenField() },
+                onSelect = { engine -> activeId = engine.terminalId; ctrlArmed = false; altArmed = false; resetHiddenField() },
                 onCloseTab = { engine -> closeTab(engine) },
                 onRenameTab = { engine -> renameTarget = engine },
                 onAdd = { if (canCreate) createTerminal(defaultShellPath) else shellMenuOpen = true },
                 onAddLongPress = { if (canCreate) shellMenuOpen = true },
                 onClosePanel = onClose,
+                onOpenFiles = onOpenFiles,
             )
             Box(
                 Modifier.fillMaxWidth().weight(1f).onSizeChanged { size ->
@@ -449,6 +570,15 @@ internal fun NativeTerminalPanel(
                             metrics = metrics,
                             ctrlArmed = ctrlArmed,
                             onToggleCtrl = { ctrlArmed = !ctrlArmed },
+                            altArmed = altArmed,
+                            onToggleAlt = { altArmed = !altArmed },
+                            onFontZoom = { zoom ->
+                                val next = (fontSizeSp * zoom).coerceIn(9f, 22f)
+                                if (abs(next - fontSizeSp) > 0.05f) {
+                                    fontSizeSp = next
+                                    prefs.edit().putFloat(TERM_FONT_SIZE_PREF_KEY, next).apply()
+                                }
+                            },
                             onRequestKeyboard = { requestKeyboard() },
                             onSendRaw = { text -> sendRaw(text) },
                             onPaste = { pasteFromClipboard() },
@@ -499,8 +629,8 @@ internal fun NativeTerminalPanel(
                                 Key.PageUp -> { sendRaw("\u001b[5~"); true }
                                 Key.PageDown -> { sendRaw("\u001b[6~"); true }
                                 else -> {
+                                    val cp = event.utf16CodePoint
                                     if (event.isCtrlPressed) {
-                                        val cp = event.utf16CodePoint
                                         if (cp in 0..127) {
                                             val c = cp.toChar().uppercaseChar()
                                             if (c in 'A'..'Z') {
@@ -508,6 +638,10 @@ internal fun NativeTerminalPanel(
                                                 return@onPreviewKeyEvent true
                                             }
                                         }
+                                    }
+                                    if (event.isAltPressed && cp in 1..127) {
+                                        sendRaw("\u001b" + cp.toChar())
+                                        return@onPreviewKeyEvent true
                                     }
                                     false
                                 }
@@ -571,6 +705,7 @@ private fun TerminalTopBar(
     onAdd: () -> Unit,
     onAddLongPress: () -> Unit,
     onClosePanel: () -> Unit,
+    onOpenFiles: (() -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
     Column(Modifier.fillMaxWidth().background(p.bgBase)) {
@@ -578,6 +713,24 @@ private fun TerminalTopBar(
             Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onOpenFiles != null) {
+                // 对齐 Termux/web 终端 strip：左侧常驻「文件」入口。
+                Row(
+                    Modifier.height(44.dp).clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenFiles).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painterResource(R.drawable.lucide_ic_folder),
+                        contentDescription = "工作区文件",
+                        tint = p.accent,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text("文件", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.width(2.dp))
+            }
             if (tabs.isEmpty()) {
                 Row(Modifier.weight(1f).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(painterResource(R.drawable.lucide_ic_terminal), null, tint = p.textSecondary, modifier = Modifier.size(17.dp))
@@ -866,6 +1019,9 @@ private fun TerminalTabBody(
     metrics: TerminalMetrics,
     ctrlArmed: Boolean,
     onToggleCtrl: () -> Unit,
+    altArmed: Boolean,
+    onToggleAlt: () -> Unit,
+    onFontZoom: (Float) -> Unit,
     onRequestKeyboard: () -> Unit,
     onSendRaw: (String) -> Unit,
     onPaste: () -> Unit,
@@ -877,7 +1033,15 @@ private fun TerminalTabBody(
     val info = ui.info
     val missing = ui.issue == TerminalIssue.MissingTerminal
     val status = terminalStatus(ui)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var scroll by remember(engine.terminalId) { mutableIntStateOf(0) }
+    var selection by remember(engine.terminalId) { mutableStateOf<TerminalSelection?>(null) }
+    var selectionBase by remember(engine.terminalId) { mutableStateOf<TerminalSelection?>(null) }
+    var selectionVersion by remember(engine.terminalId) { mutableIntStateOf(-1) }
+    var copyHint by remember(engine.terminalId) { mutableStateOf<String?>(null) }
+    var flingJob by remember(engine.terminalId) { mutableStateOf<Job?>(null) }
+    val renderVersion by engine.renderVersion.collectAsState()
     var gridSize by remember(engine.terminalId) { mutableStateOf(IntSize.Zero) }
     val renderPalette = remember(p.dark) {
         TerminalRenderPalette(
@@ -891,12 +1055,97 @@ private fun TerminalTabBody(
     val grid = remember(gridSize, metrics, env.maxCols, env.maxRows) {
         computeTerminalGrid(gridSize.width, gridSize.height, metrics, env.maxCols, env.maxRows)
     }
-    LaunchedEffect(ui.screenEpoch) { scroll = 0 }
-    LaunchedEffect(ui.phase) { if (ui.phase != TerminalPhase.Connected) scroll = 0 }
+    LaunchedEffect(ui.screenEpoch) { scroll = 0; selection = null; selectionBase = null }
+    LaunchedEffect(ui.phase) { if (ui.phase != TerminalPhase.Connected) { scroll = 0; selection = null; selectionBase = null } }
+    LaunchedEffect(renderVersion) {
+        if (selection != null && selectionVersion >= 0 && renderVersion != selectionVersion) {
+            selection = null
+            selectionBase = null
+        }
+    }
+    LaunchedEffect(copyHint) {
+        if (copyHint != null) {
+            delay(1500)
+            copyHint = null
+        }
+    }
     LaunchedEffect(grid, ui.phase, ui.writable) {
         if (ui.phase == TerminalPhase.Connected && ui.writable && grid.first >= 2 && grid.second >= 1) {
             delay(120)
             engine.fit(grid.first, grid.second)
+        }
+    }
+
+    fun beginSelection(row: Int, col: Int) {
+        // Termux 式：长按先选中整个词（空白/符号格只选单格），随后拖动扩展。
+        val word = engine.snapshot(renderPalette, scroll).wordSelectionAt(row, col)
+        selection = word
+        selectionBase = word
+        selectionVersion = renderVersion
+        copyHint = null
+    }
+
+    fun extendSelection(row: Int, col: Int) {
+        val base = selectionBase ?: run {
+            val word = engine.snapshot(renderPalette, scroll).wordSelectionAt(row, col)
+            selectionBase = word
+            selectionVersion = renderVersion
+            word
+        }
+        val pointer = TerminalCellPos(row, col)
+        fun before(a: TerminalCellPos, b: TerminalCellPos): Boolean =
+            a.row < b.row || (a.row == b.row && a.col < b.col)
+        selection = when {
+            // 向左拖：固定词尾为终点，把起点挪到手指；向右拖：固定词头为起点。
+            before(pointer, base.anchor) -> TerminalSelection(base.focus, pointer)
+            before(base.focus, pointer) -> TerminalSelection(base.anchor, pointer)
+            else -> base
+        }
+    }
+
+    fun copySelection(sel: TerminalSelection) {
+        val snapshot = engine.snapshot(renderPalette, scroll)
+        val text = snapshot.selectedText(sel)
+        if (text.isEmpty()) {
+            selection = null
+            copyHint = "未选中文本"
+            return
+        }
+        val copied = runCatching {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            manager.setPrimaryClip(ClipData.newPlainText("DSH 终端", text))
+            true
+        }.getOrDefault(false)
+        selection = null
+        selectionBase = null
+        copyHint = if (copied) "已复制 ${text.length} 个字符" else "复制失败"
+    }
+
+    // Termux 式惯性滚动：手指抬起后按速度衰减，遇边界停止；任何新拖动/选区会取消它。
+    fun flingScroll(velocityY: Float) {
+        if (abs(velocityY) < 450f || engine.maxScroll() <= 0) return
+        selection = null
+        selectionBase = null
+        flingJob?.cancel()
+        flingJob = scope.launch {
+            var velocity = velocityY
+            var remainder = 0f
+            var last = SystemClock.uptimeMillis()
+            while (isActive && abs(velocity) > 80f) {
+                delay(16)
+                val now = SystemClock.uptimeMillis()
+                val dt = ((now - last).coerceAtLeast(1L) / 1000f).coerceIn(0.001f, 0.05f)
+                last = now
+                remainder += velocity * dt
+                velocity *= exp(-4.2f * dt)
+                val lines = (remainder / metrics.lineHeightPx).toInt()
+                if (lines != 0) {
+                    remainder -= lines * metrics.lineHeightPx
+                    val next = (scroll + lines).coerceIn(0, engine.maxScroll())
+                    if (next == scroll) break
+                    scroll = next
+                }
+            }
         }
     }
 
@@ -965,13 +1214,58 @@ private fun TerminalTabBody(
                         metrics = metrics,
                         palette = renderPalette,
                         scroll = scroll,
+                        selection = selection,
+                        onTapTerminal = {
+                            if (selection != null) {
+                                selection = null
+                                selectionBase = null
+                            } else onRequestKeyboard()
+                        },
+                        onSelectionStart = { row, col -> beginSelection(row, col) },
+                        onSelectionExtend = { row, col -> extendSelection(row, col) },
                         onScrollByLines = { delta ->
+                            if (delta != 0) {
+                                flingJob?.cancel()
+                                flingJob = null
+                                selection = null
+                                selectionBase = null
+                            }
                             scroll = (scroll + delta).coerceIn(0, engine.maxScroll())
                         },
-                        onRequestKeyboard = onRequestKeyboard,
-                        onPaste = onPaste,
+                        onFling = { velocity -> flingScroll(velocity) },
+                        onFontZoom = onFontZoom,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    selection?.let { current ->
+                        TerminalSelectionBar(
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                            onCopy = { copySelection(current) },
+                            onPaste = {
+                                selection = null
+                                selectionBase = null
+                                onPaste()
+                            },
+                            onSelectAll = {
+                                val all = engine.snapshot(renderPalette, scroll).selectAll()
+                                selection = all
+                                selectionBase = all
+                                selectionVersion = renderVersion
+                            },
+                            onCancel = {
+                                selection = null
+                                selectionBase = null
+                            },
+                        )
+                    }
+                    if (copyHint != null) {
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                                .clip(RoundedCornerShape(10.dp)).background(p.primaryButton)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(copyHint ?: "", color = p.primaryButtonText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
                     if (scroll > 0) {
                         Box(
                             Modifier.align(Alignment.BottomEnd).padding(10.dp)
@@ -991,6 +1285,8 @@ private fun TerminalTabBody(
                 enabled = ui.writable && ui.phase == TerminalPhase.Connected && !ui.closing,
                 ctrlArmed = ctrlArmed,
                 onToggleCtrl = onToggleCtrl,
+                altArmed = altArmed,
+                onToggleAlt = onToggleAlt,
                 onSendRaw = { seq -> onSendRaw(seq) },
                 appCursorMode = { engine.cursorKeysApplicationMode() },
                 onPaste = onPaste,
@@ -1079,12 +1375,17 @@ private fun TerminalSurface(
     metrics: TerminalMetrics,
     palette: TerminalRenderPalette,
     scroll: Int,
+    selection: TerminalSelection?,
+    onTapTerminal: () -> Unit,
+    onSelectionStart: (Int, Int) -> Unit,
+    onSelectionExtend: (Int, Int) -> Unit,
     onScrollByLines: (Int) -> Unit,
-    onRequestKeyboard: () -> Unit,
-    onPaste: () -> Unit,
+    onFling: (Float) -> Unit,
+    onFontZoom: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
+    val currentFontZoom by rememberUpdatedState(onFontZoom)
     val version by engine.renderVersion.collectAsState()
     val textPaint = remember(metrics) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1094,22 +1395,84 @@ private fun TerminalSurface(
     }
     val rectPaint = remember { Paint().apply { style = Paint.Style.FILL } }
     val dragState = remember(engine) { FloatArray(1) }
+    // Termux 式光标闪烁：约 530ms 翻转；选中文本或离屏时隐藏。
+    var cursorOn by remember(engine.terminalId) { mutableStateOf(true) }
+    LaunchedEffect(engine.terminalId, ui.phase, selection != null) {
+        cursorOn = true
+        while (isActive) {
+            delay(530)
+            cursorOn = false
+            delay(530)
+            cursorOn = true
+        }
+    }
+    fun cellAt(offset: Offset): Pair<Int, Int>? {
+        val snap = engine.snapshot(palette, scroll)
+        if (snap.cols <= 0 || snap.rows <= 0 || snap.viewportRows.isEmpty()) return null
+        val row = ((offset.y - metrics.padPx) / metrics.lineHeightPx).toInt().coerceIn(0, snap.rows - 1)
+        val col = ((offset.x - metrics.padPx) / metrics.cellWidthPx).toInt().coerceIn(0, snap.cols - 1)
+        return row to col
+    }
     Canvas(
         modifier = modifier.background(p.bgBase)
-            .pointerInput(engine, metrics) {
+            .pointerInput(engine, metrics, scroll) {
                 detectTapGestures(
-                    onTap = { onRequestKeyboard() },
-                    onLongPress = { onPaste() },
+                    onTap = {
+                        // Termux 行为：有选区时轻点先取消选区，否则唤起键盘。
+                        onTapTerminal()
+                    },
                 )
             }
-            .pointerInput(engine, metrics) {
+            // 双指捏合调整终端字号（Termux 的 pinch-to-zoom）；单指事件不消费，不妨碍滚动/选区。
+            .pointerInput(engine) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.none { it.pressed }) break
+                        if (event.changes.count { it.pressed } >= 2) {
+                            val zoom = event.calculateZoom()
+                            if (!zoom.isNaN() && zoom != 1f) {
+                                currentFontZoom(zoom)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            }
+            .pointerInput(engine, metrics, scroll, palette) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                        cellAt(offset)?.let { (row, col) -> onSelectionStart(row, col) }
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        cellAt(change.position)?.let { (row, col) -> onSelectionExtend(row, col) }
+                    },
+                    onDragEnd = {},
+                    onDragCancel = {},
+                )
+            }
+            .pointerInput(engine, metrics, scroll) {
                 dragState[0] = 0f
+                var lastDragTime = 0L
+                var smoothVelocity = 0f
                 detectVerticalDragGestures(
-                    onDragStart = { dragState[0] = 0f },
-                    onDragEnd = { dragState[0] = 0f },
-                    onDragCancel = { dragState[0] = 0f },
+                    onDragStart = { dragState[0] = 0f; lastDragTime = 0L; smoothVelocity = 0f },
+                    onDragEnd = {
+                        dragState[0] = 0f
+                        if (abs(smoothVelocity) > 450f) onFling(smoothVelocity)
+                        smoothVelocity = 0f
+                    },
+                    onDragCancel = { dragState[0] = 0f; smoothVelocity = 0f },
                 ) { change, dragAmount ->
                     change.consume()
+                    val now = change.uptimeMillis
+                    if (lastDragTime > 0L && now > lastDragTime) {
+                        val instant = dragAmount / ((now - lastDragTime).coerceAtLeast(1L) / 1000f)
+                        smoothVelocity = if (smoothVelocity == 0f) instant else smoothVelocity * 0.25f + instant * 0.75f
+                    }
+                    lastDragTime = now
                     val maxScroll = engine.maxScroll()
                     if (maxScroll <= 0) {
                         onScrollByLines(0)
@@ -1131,9 +1494,11 @@ private fun TerminalSurface(
         val lineH = metrics.lineHeightPx
         val pad = metrics.padPx
         val cursorStyle = snapshot.cursorStyle
+        val adjustedSelection = selection?.let { snapshot.adjustSelection(it) }
+        val selColor = p.accent.copy(alpha = 0.28f).toArgb()
         canvas.save()
         canvas.clipRect(0f, 0f, size.width, size.height)
-        // 1) 先画非默认背景（含反显/彩色底）与文本
+        // 1) 背景（含反显/彩色底）、选区高亮、文本
         for ((rowIndex, row) in snapshot.viewportRows.withIndex()) {
             val top = pad + rowIndex * lineH
             val baseline = top + metrics.baselineOffsetPx
@@ -1144,6 +1509,17 @@ private fun TerminalSurface(
                     val right = pad + (run.col + run.span) * cellW
                     canvas.drawRect(left, top, right, top + lineH, rectPaint)
                 }
+            }
+            val range = adjustedSelection?.let { snapshot.selectionColumnRange(rowIndex, it) }
+            if (range != null && range.first <= range.last) {
+                rectPaint.color = selColor
+                canvas.drawRect(
+                    pad + range.first * cellW,
+                    top,
+                    pad + (range.last + 1) * cellW,
+                    top + lineH,
+                    rectPaint,
+                )
             }
             for (run in row.runs) {
                 if ((run.flags and TERM_FLAG_INVISIBLE) != 0) continue
@@ -1156,8 +1532,8 @@ private fun TerminalSurface(
                 if (run.text.isNotEmpty()) canvas.drawText(run.text, x, baseline, textPaint)
             }
         }
-        // 2) 光标
-        if (snapshot.cursorVisible && snapshot.cursorRow in 0 until snapshot.rows && snapshot.cursorCol in 0 until snapshot.cols) {
+        // 2) 光标（选区激活或闪烁熄灭时不画）
+        if (cursorOn && selection == null && snapshot.cursorVisible && snapshot.cursorRow in 0 until snapshot.rows && snapshot.cursorCol in 0 until snapshot.cols) {
             val left = pad + snapshot.cursorCol * cellW
             val top = pad + snapshot.cursorRow * lineH
             when (cursorStyle) {
@@ -1185,7 +1561,6 @@ private fun TerminalSurface(
                 }
             }
         }
-        // 3) 滚出历史时顶部淡出提示（可选视觉锚点）：不额外绘制，保持干净。
         canvas.restore()
     }
 }
@@ -1206,6 +1581,42 @@ private fun cursorGlyph(snapshot: TerminalRenderSnapshot, row: Int, col: Int): S
     return " "
 }
 
+// ── Termux 式选区操作条 ─────────────────────────────────────────────────
+
+@Composable
+private fun TerminalSelectionBar(
+    onCopy: () -> Unit,
+    onPaste: () -> Unit,
+    onSelectAll: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalDshPalette.current
+    Row(
+        modifier = modifier.clip(RoundedCornerShape(14.dp))
+            .background(p.layer2).border(1.dp, p.borderL3, RoundedCornerShape(14.dp))
+            .padding(horizontal = 2.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SelectionAction("复制", "terminal-copy", onCopy)
+        SelectionAction("粘贴", "terminal-paste", onPaste)
+        SelectionAction("全选", "terminal-select-all", onSelectAll)
+        SelectionAction("取消", "terminal-cancel-selection", onCancel)
+    }
+}
+
+@Composable
+private fun SelectionAction(label: String, tag: String, onClick: () -> Unit) {
+    val p = LocalDshPalette.current
+    Box(
+        Modifier.heightIn(min = 44.dp).testTag(tag).clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
 // ── 附加键栏 ─────────────────────────────────────────────────────────────
 
 @Composable
@@ -1214,6 +1625,8 @@ private fun TerminalKeyBar(
     enabled: Boolean,
     ctrlArmed: Boolean,
     onToggleCtrl: () -> Unit,
+    altArmed: Boolean,
+    onToggleAlt: () -> Unit,
     onSendRaw: (String) -> Unit,
     appCursorMode: () -> Boolean,
     onPaste: () -> Unit,
@@ -1227,9 +1640,11 @@ private fun TerminalKeyBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            // 参考 Termux 附加键栏：Esc / Ctrl / Alt / Tab，再接方向与编辑键。
             TermKeyPill("Esc", enabled, onClick = { onSendRaw("\u001b") })
-            TermKeyPill("Tab", enabled, onClick = { onSendRaw("\t") })
             TermKeyPill("Ctrl", enabled, selected = ctrlArmed, onClick = onToggleCtrl)
+            TermKeyPill("Alt", enabled, selected = altArmed, onClick = onToggleAlt)
+            TermKeyPill("Tab", enabled, onClick = { onSendRaw("\t") })
             TermKeyPill("^C", enabled, onClick = { onSendRaw("\u0003") })
             TermKeyPill("←", enabled, onClick = { onSendRaw(if (appCursorMode()) "\u001bOD" else "\u001b[D") })
             TermKeyPill("↑", enabled, onClick = { onSendRaw(if (appCursorMode()) "\u001bOA" else "\u001b[A") })

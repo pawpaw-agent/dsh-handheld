@@ -1,0 +1,59 @@
+package com.dshhandheld.app
+
+/**
+ * 隐藏输入框的差异：`deletions` 为需要发送的 DEL 数（按 Unicode 码点计），`text` 为要发送的新增/替换文本。
+ *
+ * 终端没有把输入框重置为空，而是保留缓冲并只发送差异，避免输入法/ADB 连续键入时基于旧文本产生重复前缀。
+ */
+internal data class TerminalInputDelta(val deletions: Int, val text: String)
+
+internal fun terminalInputDelta(previous: String, current: String): TerminalInputDelta {
+    if (current == previous) return TerminalInputDelta(0, "")
+    if (current.startsWith(previous)) {
+        return TerminalInputDelta(0, current.substring(previous.length))
+    }
+    if (previous.startsWith(current)) {
+        return TerminalInputDelta(codePointCount(previous.substring(current.length)), "")
+    }
+    val common = previous.commonPrefixWith(current).length
+    val removed = previous.substring(common)
+    val added = current.substring(common)
+    return TerminalInputDelta(codePointCount(removed), added)
+}
+
+/** 隐藏输入框一次 onValueChange 对应的终端动作与下一缓冲状态。 */
+internal data class TerminalInputAction(
+    val deletions: Int,
+    val text: String,
+    val nextBuffer: String,
+    val resetField: Boolean,
+)
+
+/**
+ * 把隐藏输入框的原始文本变化转换为终端动作。
+ *
+ * 输入框始终保留一个前导哨兵（默认空格）：
+ * - 正常追加/删除只发送与上一缓冲的差异；
+ * - 用户把哨兵也删掉（输入框变空）时，额外发送一个 DEL 并恢复哨兵，
+ *   这样粘贴/快捷键写入终端的内容也能用软键盘退格删除；
+ * - 输入法替换掉整个缓冲（不再以哨兵开头）时补回哨兵，仍按差异计算，避免重复前缀。
+ */
+internal fun terminalInputAction(previous: String, current: String, sentinel: String = " "): TerminalInputAction {
+    if (current == previous) return TerminalInputAction(0, "", previous, false)
+    val rawEmpty = current.isEmpty()
+    val normalized = when {
+        rawEmpty -> sentinel
+        !current.startsWith(sentinel) -> sentinel + current
+        else -> current
+    }
+    val resetField = normalized != current
+    val delta = when {
+        rawEmpty && previous == sentinel -> TerminalInputDelta(1, "")
+        rawEmpty -> TerminalInputDelta(codePointCount(previous.removePrefix(sentinel)) + 1, "")
+        else -> terminalInputDelta(previous, normalized)
+    }
+    return TerminalInputAction(delta.deletions, delta.text, normalized, resetField)
+}
+
+private fun codePointCount(text: String): Int =
+    if (text.isEmpty()) 0 else text.codePointCount(0, text.length)
