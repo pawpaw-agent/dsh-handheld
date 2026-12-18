@@ -1,0 +1,1514 @@
+package com.dshhandheld.app
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.termux.terminal.TerminalEmulator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.util.UUID
+import kotlin.math.max
+import kotlin.math.min
+
+/*
+ * 右栏终端面板（对齐手机 web 的 sidebar terminal）：
+ *  - 顶部终端多 tab（>_ shell 名、关闭 X、+ 新终端、右侧关闭面板）。
+ *  - 无终端时显示终端开始页（新建终端卡 + Shell 下拉；可选工作区文件入口）。
+ *  - 终端屏幕用 Compose Canvas 绘制 Termux 状态机输出的带色单元格（JetBrains Mono 13sp）。
+ *  - 隐藏 BasicTextField 承担 IME 输入；附加键栏提供 Esc/Tab/Ctrl/^C/方向/Home/End/PgUp/PgDn/粘贴；
+ *    长按终端也可粘贴。
+ *  - 浅/深色跟随 LocalDshPalette.current；不使用旧 DshColors。
+ */
+
+private const val TERM_SHELL_PREF_KEY = "terminal_shell_path"
+private const val TERM_INPUT_SENTINEL = " "
+
+private data class TerminalPanelBootstrap(
+    val loading: Boolean = true,
+    val environment: TerminalEnvironment? = null,
+    val environmentError: String? = null,
+    val shells: List<TerminalShell> = emptyList(),
+    val shellsError: String? = null,
+    val retained: List<TerminalInfo> = emptyList(),
+    val retainedError: String? = null,
+)
+
+private suspend fun loadTerminalPanelBootstrap(activity: NativeClientActivity, sessionId: String): TerminalPanelBootstrap {
+    val envResult = runCatching {
+        val root = JSONObject(
+            activity.rpcRaw("terminal/environment", JSONObject().put("agentId", sessionId).toString()),
+        )
+        parseTerminalEnvironment(root)
+    }
+    val shellsResult = runCatching {
+        parseTerminalShells(activity.rpcRaw("terminal/shells", JSONObject().put("agentId", sessionId).toString()))
+    }
+    val retainedResult = runCatching {
+        parseTerminalInfos(activity.rpcRaw("terminal/list", JSONObject().put("sessionId", sessionId).toString()))
+    }
+    return TerminalPanelBootstrap(
+        loading = false,
+        environment = envResult.getOrNull(),
+        environmentError = envResult.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName },
+        shells = shellsResult.getOrDefault(emptyList()),
+        shellsError = shellsResult.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName },
+        retained = retainedResult.getOrDefault(emptyList()),
+        retainedError = retainedResult.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName },
+    )
+}
+
+@Composable
+internal fun NativeTerminalPanel(
+    activity: NativeClientActivity,
+    sessionId: String,
+    onClose: () -> Unit,
+    onOpenFiles: (() -> Unit)? = null,
+) {
+    val p = LocalDshPalette.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val metrics = remember(density.density, density.fontScale) {
+        val textPx = with(density) { 13.sp.toPx() }
+        val padPx = with(density) { 8.dp.toPx() }
+        createTerminalMetrics(context, textPx, padPx)
+    }
+    val prefs = remember { activity.getSharedPreferences(DshApp.PREFS, Context.MODE_PRIVATE) }
+    var rememberedShellPath by remember { mutableStateOf(prefs.getString(TERM_SHELL_PREF_KEY, null)) }
+    var bootstrap by remember { mutableStateOf(TerminalPanelBootstrap()) }
+    var loadNonce by remember { mutableIntStateOf(0) }
+    val tabs = remember { mutableStateListOf<TerminalEngine>() }
+    var activeId by remember { mutableStateOf<String?>(null) }
+    var contentSize by remember { mutableStateOf(IntSize.Zero) }
+    var shellMenuOpen by remember { mutableStateOf(false) }
+    var shellMenuLoading by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<TerminalEngine?>(null) }
+    var closingIds by remember { mutableStateOf(setOf<String>()) }
+    var ctrlArmed by remember { mutableStateOf(false) }
+    var fieldValue by remember { mutableStateOf(TextFieldValue(TERM_INPUT_SENTINEL, TextRange(TERM_INPUT_SENTINEL.length))) }
+    var keyboardRequest by remember { mutableIntStateOf(0) }
+    val focusRequester = remember { FocusRequester() }
+    val tabScroll = rememberScrollState()
+    var contentHeightPx by remember { mutableStateOf(0) }
+
+    LaunchedEffect(sessionId, loadNonce) {
+        bootstrap = bootstrap.copy(loading = true)
+        val loaded = withContext(Dispatchers.IO) { loadTerminalPanelBootstrap(activity, sessionId) }
+        bootstrap = loaded
+    }
+
+    // 恢复 Host 上仍保留的终端（web 的 terminal/list → 重新打开 tab + attach 拿 snapshot）
+    LaunchedEffect(bootstrap.loading, bootstrap.retained) {
+        if (bootstrap.loading) return@LaunchedEffect
+        val existing = tabs.map { it.terminalId }.toSet()
+        var firstAdded: TerminalEngine? = null
+        for (info in bootstrap.retained) {
+            if (info.id in existing) continue
+            val engine = TerminalEngine(
+                activity = activity,
+                sessionId = sessionId,
+                terminalId = info.id,
+                shellPath = info.shell.path.takeIf { it.isNotBlank() },
+                shellName = info.shellName,
+                initialInfo = info,
+                initialEnvironment = bootstrap.environment,
+            )
+            tabs.add(engine)
+            if (firstAdded == null) firstAdded = engine
+            engine.start()
+        }
+        if (activeId == null || tabs.none { it.terminalId == activeId }) {
+            activeId = firstAdded?.terminalId ?: tabs.firstOrNull()?.terminalId
+        }
+    }
+
+    LaunchedEffect(tabs.size, activeId) {
+        if (activeId != null && tabs.none { it.terminalId == activeId }) activeId = tabs.firstOrNull()?.terminalId
+    }
+    LaunchedEffect(tabs.size) {
+        if (tabs.isNotEmpty()) runCatching { tabScroll.animateScrollTo(tabScroll.maxValue) }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            // 面板离开组合：断开 attach 流但不关闭 Host 进程；下次打开靠 terminal/list 恢复。
+            tabs.forEach { runCatching { it.detach() } }
+        }
+    }
+
+    BackHandler(enabled = shellMenuOpen || renameTarget != null) {
+        if (shellMenuOpen) shellMenuOpen = false
+        else renameTarget = null
+    }
+
+    LaunchedEffect(keyboardRequest) {
+        if (keyboardRequest <= 0) return@LaunchedEffect
+        // 先让隐藏输入框拿到焦点，再显式弹软键盘（仅 requestFocus 在部分 ROM 上不会弹键盘）。
+        delay(40)
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    val activeEngine = tabs.firstOrNull { it.terminalId == activeId }
+    val env = bootstrap.environment
+    val shellsAvailable = bootstrap.shells.isNotEmpty() || bootstrap.shellsError != null
+    val canCreate = env != null && shellsAvailable && !(bootstrap.shells.isEmpty() && bootstrap.shellsError == null)
+    val defaultShellPath: String? = bootstrap.shells.firstOrNull { it.path == rememberedShellPath }?.path
+        ?: bootstrap.shells.firstOrNull()?.path
+
+    fun resetHiddenField() {
+        fieldValue = TextFieldValue(TERM_INPUT_SENTINEL, TextRange(TERM_INPUT_SENTINEL.length))
+    }
+
+    fun requestKeyboard() {
+        keyboardRequest++
+    }
+
+    fun arrowSequence(letter: String): String =
+        if (activeEngine?.cursorKeysApplicationMode() == true) "\u001bO$letter" else "\u001b[$letter"
+
+    fun sendRaw(text: String) {
+        val engine = activeEngine ?: return
+        ctrlArmed = false
+        engine.write(text, typed = true)
+    }
+
+    fun sendTyped(rawText: String) {
+        val engine = activeEngine ?: return
+        if (rawText.isEmpty()) return
+        var text = rawText
+        if (ctrlArmed) {
+            ctrlArmed = false
+            if (text.length == 1) {
+                val c = text[0]
+                val upper = c.uppercaseChar()
+                val mapped: String? = when {
+                    upper in 'A'..'Z' -> ((upper.code - 'A'.code + 1).toChar()).toString()
+                    c == '@' -> "\u0000"
+                    c == '[' -> "\u001b"
+                    c == '\\' -> "\u001c"
+                    c == ']' -> "\u001d"
+                    c == '^' -> "\u001e"
+                    c == '_' -> "\u001f"
+                    c == '?' -> "\u007f"
+                    else -> null
+                }
+                if (mapped != null) text = mapped
+            }
+        }
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val parts = normalized.split('\n')
+        for ((index, part) in parts.withIndex()) {
+            if (part.isNotEmpty()) engine.write(part, typed = true)
+            if (index < parts.lastIndex) engine.write("\r", typed = true)
+        }
+    }
+
+    fun pasteFromClipboard() {
+        val engine = activeEngine ?: return
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = manager.primaryClip ?: return
+        if (clip.itemCount <= 0) return
+        val raw = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+        if (raw.isEmpty()) return
+        val normalized = raw.replace("\r\n", "\r").replace('\n', '\r')
+        var index = 0
+        while (index < normalized.length) {
+            val end = min(normalized.length, index + 2048)
+            engine.write(normalized.substring(index, end), typed = true)
+            index = end
+        }
+    }
+
+    fun gridFromContent(): Pair<Int, Int> {
+        val maxCols = env?.maxCols ?: TerminalEnvironment.DEFAULT.maxCols
+        val maxRows = env?.maxRows ?: TerminalEnvironment.DEFAULT.maxRows
+        val keyBarPx = with(density) { 44.dp.toPx() }.toInt()
+        val width = contentSize.width
+        val height = (contentSize.height - keyBarPx).coerceAtLeast(0)
+        return computeTerminalGrid(width, height, metrics, maxCols, maxRows)
+    }
+
+    fun createTerminal(shellPath: String?) {
+        if (!canCreate) return
+        val id = UUID.randomUUID().toString()
+        val grid = gridFromContent()
+        val effectivePath = shellPath ?: defaultShellPath
+        val shellName = bootstrap.shells.firstOrNull { it.path == effectivePath }?.name?.ifBlank { null }
+            ?: effectivePath?.substringAfterLast('/')?.ifBlank { null }
+            ?: "bash"
+        val engine = TerminalEngine(
+            activity = activity,
+            sessionId = sessionId,
+            terminalId = id,
+            shellPath = effectivePath,
+            shellName = shellName,
+            initialInfo = null,
+            initialEnvironment = env,
+            initialCols = grid.first,
+            initialRows = grid.second,
+        )
+        tabs.add(engine)
+        activeId = id
+        ctrlArmed = false
+        resetHiddenField()
+        engine.start()
+        if (!effectivePath.isNullOrBlank()) {
+            rememberedShellPath = effectivePath
+            prefs.edit().putString(TERM_SHELL_PREF_KEY, effectivePath).apply()
+        }
+    }
+
+    fun chooseShellAndCreate(path: String?) {
+        if (!canCreate) return
+        if (!path.isNullOrBlank()) {
+            rememberedShellPath = path
+            prefs.edit().putString(TERM_SHELL_PREF_KEY, path).apply()
+        }
+        shellMenuOpen = false
+        createTerminal(path)
+    }
+
+    fun closeTab(engine: TerminalEngine) {
+        if (engine.terminalId in closingIds) return
+        closingIds = closingIds + engine.terminalId
+        scope.launch {
+            val error = try {
+                engine.closeForTab()
+            } catch (t: Throwable) {
+                t.message ?: t.javaClass.simpleName
+            }
+            closingIds = closingIds - engine.terminalId
+            if (error == null) {
+                val index = tabs.indexOfFirst { it.terminalId == engine.terminalId }
+                val wasActive = activeId == engine.terminalId
+                tabs.remove(engine)
+                if (wasActive) {
+                    activeId = if (tabs.isEmpty()) null else tabs[index.coerceIn(0, tabs.size - 1)].terminalId
+                }
+                ctrlArmed = false
+                resetHiddenField()
+            }
+        }
+    }
+
+    fun reloadShells() {
+        if (shellMenuLoading) return
+        shellMenuLoading = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { parseTerminalShells(activity.rpcRaw("terminal/shells", JSONObject().put("agentId", sessionId).toString())) }
+            }
+            shellMenuLoading = false
+            bootstrap = if (result.isSuccess) {
+                bootstrap.copy(shells = result.getOrDefault(emptyList()), shellsError = null)
+            } else {
+                bootstrap.copy(shellsError = result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName })
+            }
+        }
+    }
+
+    fun onHiddenFieldChange(tv: TextFieldValue) {
+        val engine = activeEngine
+        if (tv.composition != null) {
+            // IME 组合中：只更新隐藏输入框，不发送；等提交后再发。
+            fieldValue = tv
+            return
+        }
+        val raw = tv.text
+        fieldValue = TextFieldValue(TERM_INPUT_SENTINEL, TextRange(TERM_INPUT_SENTINEL.length))
+        if (engine == null) return
+        if (raw.startsWith(TERM_INPUT_SENTINEL)) {
+            val committed = raw.substring(TERM_INPUT_SENTINEL.length)
+            if (committed.isNotEmpty()) sendTyped(committed)
+        } else if (raw.isEmpty()) {
+            ctrlArmed = false
+            engine.write("\u007f", typed = true)
+        } else {
+            sendTyped(raw)
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(p.bgBase)) {
+        Column(Modifier.fillMaxSize()) {
+            TerminalTopBar(
+                tabs = tabs,
+                activeId = activeId,
+                closingIds = closingIds,
+                tabScroll = tabScroll,
+                canCreate = canCreate,
+                onSelect = { engine -> activeId = engine.terminalId; ctrlArmed = false; resetHiddenField() },
+                onCloseTab = { engine -> closeTab(engine) },
+                onRenameTab = { engine -> renameTarget = engine },
+                onAdd = { if (canCreate) createTerminal(defaultShellPath) else shellMenuOpen = true },
+                onAddLongPress = { if (canCreate) shellMenuOpen = true },
+                onClosePanel = onClose,
+            )
+            Box(
+                Modifier.fillMaxWidth().weight(1f).onSizeChanged { size ->
+                    contentSize = size
+                    contentHeightPx = size.height
+                },
+            ) {
+                val engine = activeEngine
+                if (engine != null) {
+                    val ui by engine.ui.collectAsState()
+                    key(engine.terminalId) {
+                        TerminalTabBody(
+                            engine = engine,
+                            ui = ui,
+                            metrics = metrics,
+                            ctrlArmed = ctrlArmed,
+                            onToggleCtrl = { ctrlArmed = !ctrlArmed },
+                            onRequestKeyboard = { requestKeyboard() },
+                            onSendRaw = { text -> sendRaw(text) },
+                            onPaste = { pasteFromClipboard() },
+                            onNewTerminal = { createTerminal(defaultShellPath) },
+                            newTerminalEnabled = canCreate,
+                            onCloseTab = { closeTab(engine) },
+                        )
+                    }
+                } else {
+                    TerminalStartPage(
+                        bootstrap = bootstrap,
+                        canCreate = canCreate,
+                        onNewDefault = { createTerminal(defaultShellPath) },
+                        onOpenShellMenu = { shellMenuOpen = true },
+                        onOpenFiles = onOpenFiles,
+                        onRetry = { loadNonce++ },
+                        onRetryShells = { reloadShells() },
+                        onClosePanel = onClose,
+                    )
+                }
+
+                // 隐藏输入框：承接 IME 文本/组合输入与硬件按键；点击终端后请求焦点并弹键盘。
+                BasicTextField(
+                    value = fieldValue,
+                    onValueChange = { tv -> onHiddenFieldChange(tv) },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .size(1.dp)
+                        .alpha(0f)
+                        .focusRequester(focusRequester)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            val engine = activeEngine ?: return@onPreviewKeyEvent false
+                            val state = engine.ui.value
+                            if (state.phase != TerminalPhase.Connected || !state.writable || state.info?.state != "running") return@onPreviewKeyEvent false
+                            val app = engine.cursorKeysApplicationMode()
+                            when (event.key) {
+                                Key.Enter -> { sendRaw("\r"); true }
+                                Key.Backspace -> { sendRaw("\u007f"); true }
+                                Key.Tab -> { sendRaw("\t"); true }
+                                Key.Escape -> { sendRaw("\u001b"); true }
+                                Key.DirectionUp -> { sendRaw(if (app) "\u001bOA" else "\u001b[A"); true }
+                                Key.DirectionDown -> { sendRaw(if (app) "\u001bOB" else "\u001b[B"); true }
+                                Key.DirectionRight -> { sendRaw(if (app) "\u001bOC" else "\u001b[C"); true }
+                                Key.DirectionLeft -> { sendRaw(if (app) "\u001bOD" else "\u001b[D"); true }
+                                Key.MoveHome -> { sendRaw(if (app) "\u001bOH" else "\u001b[H"); true }
+                                Key.MoveEnd -> { sendRaw(if (app) "\u001bOF" else "\u001b[F"); true }
+                                Key.PageUp -> { sendRaw("\u001b[5~"); true }
+                                Key.PageDown -> { sendRaw("\u001b[6~"); true }
+                                else -> {
+                                    if (event.isCtrlPressed) {
+                                        val cp = event.utf16CodePoint
+                                        if (cp in 0..127) {
+                                            val c = cp.toChar().uppercaseChar()
+                                            if (c in 'A'..'Z') {
+                                                sendRaw(((c.code - 'A'.code + 1).toChar()).toString())
+                                                return@onPreviewKeyEvent true
+                                            }
+                                        }
+                                    }
+                                    false
+                                }
+                            }
+                        },
+                    textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+                    cursorBrush = SolidColor(Color.Transparent),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        imeAction = ImeAction.Default,
+                        autoCorrectEnabled = false,
+                        capitalization = KeyboardCapitalization.None,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { sendRaw("\r") },
+                        onGo = { sendRaw("\r") },
+                        onSend = { sendRaw("\r") },
+                        onNext = { sendRaw("\r") },
+                    ),
+                    singleLine = false,
+                    maxLines = 4,
+                    decorationBox = { inner -> inner() },
+                )
+            }
+        }
+
+        if (shellMenuOpen) {
+            TerminalShellPickerOverlay(
+                shells = bootstrap.shells,
+                selectedPath = rememberedShellPath,
+                loading = shellMenuLoading || bootstrap.loading,
+                error = bootstrap.shellsError,
+                onSelect = { path -> chooseShellAndCreate(path) },
+                onRetry = { reloadShells() },
+                onDismiss = { shellMenuOpen = false },
+            )
+        }
+        renameTarget?.let { engine ->
+            TerminalRenameOverlay(
+                activity = activity,
+                sessionId = sessionId,
+                engine = engine,
+                onDismiss = { renameTarget = null },
+            )
+        }
+    }
+}
+
+// ── 顶部 tab strip ───────────────────────────────────────────────────────
+
+@Composable
+private fun TerminalTopBar(
+    tabs: List<TerminalEngine>,
+    activeId: String?,
+    closingIds: Set<String>,
+    tabScroll: androidx.compose.foundation.ScrollState,
+    canCreate: Boolean,
+    onSelect: (TerminalEngine) -> Unit,
+    onCloseTab: (TerminalEngine) -> Unit,
+    onRenameTab: (TerminalEngine) -> Unit,
+    onAdd: () -> Unit,
+    onAddLongPress: () -> Unit,
+    onClosePanel: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().background(p.bgBase)) {
+        Row(
+            Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (tabs.isEmpty()) {
+                Row(Modifier.weight(1f).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.lucide_ic_terminal), null, tint = p.textSecondary, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("终端", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
+            } else {
+                Row(
+                    Modifier.weight(1f).horizontalScroll(tabScroll),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    tabs.forEach { engine ->
+                        val ui by engine.ui.collectAsState()
+                        key(engine.terminalId) {
+                            TerminalTabItem(
+                                engine = engine,
+                                ui = ui,
+                                active = engine.terminalId == activeId,
+                                closing = engine.terminalId in closingIds,
+                                onSelect = { onSelect(engine) },
+                                onClose = { onCloseTab(engine) },
+                                onRename = { onRenameTab(engine) },
+                            )
+                        }
+                    }
+                }
+            }
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                    .pointerInput(canCreate) {
+                        detectTapGestures(
+                            onTap = { onAdd() },
+                            onLongPress = { onAddLongPress() },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.lucide_ic_plus),
+                    contentDescription = "新建终端",
+                    tint = if (canCreate) p.textSecondary else p.textCaption,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClosePanel),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.lucide_ic_x),
+                    contentDescription = "关闭终端面板",
+                    tint = p.textSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL1))
+    }
+}
+
+@Composable
+private fun TerminalTabItem(
+    engine: TerminalEngine,
+    ui: TerminalUiState,
+    active: Boolean,
+    closing: Boolean,
+    onSelect: () -> Unit,
+    onClose: () -> Unit,
+    onRename: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val title = terminalTabTitle(ui)
+    Row(
+        Modifier.height(44.dp).clip(RoundedCornerShape(12.dp)).background(if (active) p.selector else Color.Transparent),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.height(44.dp)
+                .pointerInput(engine.terminalId) {
+                    detectTapGestures(
+                        onTap = { onSelect() },
+                        onLongPress = { onRename() },
+                    )
+                }
+                .padding(start = 10.dp, end = if (active) 2.dp else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painterResource(R.drawable.lucide_ic_terminal),
+                contentDescription = null,
+                tint = if (active) p.textSecondary else p.textTertiary,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                title,
+                color = if (active) p.textPrimary else p.textSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 132.dp),
+            )
+            if (closing) {
+                Spacer(Modifier.width(6.dp))
+                CircularProgressIndicator(color = p.textTertiary, strokeWidth = 1.5.dp, modifier = Modifier.size(12.dp))
+            }
+        }
+        if (active && !closing) {
+            Box(
+                Modifier.width(36.dp).height(44.dp).clickable(onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.lucide_ic_x),
+                    contentDescription = "关闭终端",
+                    tint = p.textTertiary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
+// ── 开始页（无终端 / 加载 / 环境失败）────────────────────────────────────
+
+@Composable
+private fun TerminalStartPage(
+    bootstrap: TerminalPanelBootstrap,
+    canCreate: Boolean,
+    onNewDefault: () -> Unit,
+    onOpenShellMenu: () -> Unit,
+    onOpenFiles: (() -> Unit)?,
+    onRetry: () -> Unit,
+    onRetryShells: () -> Unit,
+    onClosePanel: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val envError = bootstrap.environmentError
+    Box(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            bootstrap.loading -> {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                    Text("正在读取终端环境…", color = p.textTertiary, fontSize = 13.sp)
+                }
+            }
+            envError != null && bootstrap.retained.isEmpty() -> {
+                Column(
+                    Modifier.widthIn(max = 400.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(painterResource(R.drawable.lucide_ic_terminal), null, tint = p.textDimmed, modifier = Modifier.size(42.dp))
+                    Text("读取终端环境失败", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(envError, color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TermPillButton("重试", onClick = onRetry, primary = true)
+                        TermPillButton("关闭", onClick = onClosePanel)
+                    }
+                }
+            }
+            else -> {
+                Column(
+                    Modifier.fillMaxWidth().widthIn(max = 400.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.align(Alignment.CenterHorizontally), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(p.selector),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(painterResource(R.drawable.lucide_ic_terminal), null, tint = p.textSecondary, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    // 「新建终端」卡：主体点击用默认/记忆的 Shell 创建；右侧 chevron 打开 Shell 下拉。
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2)
+                            .border(1.dp, p.borderL2, RoundedCornerShape(20.dp)),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            Modifier.weight(1f)
+                                .clickable(enabled = canCreate, onClick = onNewDefault)
+                                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.lucide_ic_terminal),
+                                null,
+                                tint = if (canCreate) p.textSecondary else p.textCaption,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    "新建终端",
+                                    color = if (canCreate) p.textPrimary else p.textTertiary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = 20.sp,
+                                )
+                                val subtitle = when {
+                                    bootstrap.shells.isEmpty() && bootstrap.shellsError == null -> "没有可用的 Shell"
+                                    envError != null -> "在会话工作区运行命令"
+                                    bootstrap.shellsError != null -> "在会话工作区运行命令"
+                                    else -> "在会话工作区运行命令"
+                                }
+                                Text(subtitle, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+                            }
+                        }
+                        Box(
+                            Modifier.size(44.dp).clickable(enabled = true, onClick = onOpenShellMenu),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.lucide_ic_chevron_down),
+                                contentDescription = "选择 Shell",
+                                tint = p.textTertiary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    if (bootstrap.shellsError != null) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "读取 Shell 列表失败，将使用默认 Shell",
+                                color = p.textTertiary,
+                                fontSize = 11.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "重试",
+                                color = p.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.clickable(onClick = onRetryShells).padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    if (onOpenFiles != null) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2)
+                                .border(1.dp, p.borderL2, RoundedCornerShape(20.dp))
+                                .clickable(onClick = onOpenFiles)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(painterResource(R.drawable.lucide_ic_folder_open), null, tint = p.textSecondary, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("工作区文件", color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
+                                Text("浏览会话工作区的文件", color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+                            }
+                        }
+                    }
+                    if (!canCreate && bootstrap.shells.isEmpty() && bootstrap.shellsError == null) {
+                        Text(
+                            "没有可用的 Shell，请确认 Host 的终端执行环境已就绪。",
+                            color = p.textTertiary,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── 终端 tab 主体（状态条 + 画布 + 附加键栏）──────────────────────────────
+
+@Composable
+private fun TerminalTabBody(
+    engine: TerminalEngine,
+    ui: TerminalUiState,
+    metrics: TerminalMetrics,
+    ctrlArmed: Boolean,
+    onToggleCtrl: () -> Unit,
+    onRequestKeyboard: () -> Unit,
+    onSendRaw: (String) -> Unit,
+    onPaste: () -> Unit,
+    onNewTerminal: () -> Unit,
+    newTerminalEnabled: Boolean,
+    onCloseTab: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val info = ui.info
+    val missing = ui.issue == TerminalIssue.MissingTerminal
+    val status = terminalStatus(ui)
+    var scroll by remember(engine.terminalId) { mutableIntStateOf(0) }
+    var gridSize by remember(engine.terminalId) { mutableStateOf(IntSize.Zero) }
+    val renderPalette = remember(p.dark) {
+        TerminalRenderPalette(
+            defaultFg = p.textPrimary.toArgb(),
+            defaultBg = p.bgBase.toArgb(),
+            cursor = p.textPrimary.toArgb(),
+            ansi = XTERM_ANSI_16,
+        )
+    }
+    val env = ui.environment ?: TerminalEnvironment.DEFAULT
+    val grid = remember(gridSize, metrics, env.maxCols, env.maxRows) {
+        computeTerminalGrid(gridSize.width, gridSize.height, metrics, env.maxCols, env.maxRows)
+    }
+    LaunchedEffect(ui.screenEpoch) { scroll = 0 }
+    LaunchedEffect(ui.phase) { if (ui.phase != TerminalPhase.Connected) scroll = 0 }
+    LaunchedEffect(grid, ui.phase, ui.writable) {
+        if (ui.phase == TerminalPhase.Connected && ui.writable && grid.first >= 2 && grid.second >= 1) {
+            delay(120)
+            engine.fit(grid.first, grid.second)
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        if (!missing && info != null && status != null) {
+            TerminalStatusStrip(
+                status = status,
+                onTakeControl = { engine.reconnect() },
+                onReconnect = { engine.reconnect() },
+                onRetry = { engine.retry() },
+                onNewTerminal = onNewTerminal,
+                newTerminalEnabled = newTerminalEnabled,
+            )
+        }
+        when {
+            missing -> {
+                TerminalEmptyState(
+                    message = terminalIssueMessage(TerminalIssue.MissingTerminal),
+                    primaryLabel = "新建终端",
+                    primaryEnabled = newTerminalEnabled,
+                    onPrimary = onNewTerminal,
+                    secondaryLabel = "关闭标签",
+                    onSecondary = onCloseTab,
+                )
+            }
+            info == null && (ui.phase == TerminalPhase.Failed || ui.issue != null) -> {
+                val raw = ui.issue?.let { terminalIssueMessage(it) } ?: ui.error?.trim().orEmpty()
+                val message = when {
+                    raw.isEmpty() -> "不可用"
+                    raw.startsWith("关闭失败：") || ui.issue != null -> raw
+                    else -> "终端错误：$raw"
+                }
+                TerminalEmptyState(
+                    message = message,
+                    primaryLabel = "重试",
+                    primaryEnabled = true,
+                    onPrimary = { engine.retry() },
+                    secondaryLabel = "新建终端",
+                    secondaryEnabled = newTerminalEnabled,
+                    onSecondary = onNewTerminal,
+                    tertiaryLabel = "关闭标签",
+                    onTertiary = onCloseTab,
+                )
+            }
+            info == null -> {
+                val text = when (ui.phase) {
+                    TerminalPhase.Creating -> "正在启动…"
+                    TerminalPhase.Connecting -> "正在连接…"
+                    else -> "正在读取终端环境…"
+                }
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                        Text(text, color = p.textTertiary, fontSize = 13.sp)
+                    }
+                }
+            }
+            else -> {
+                Box(
+                    Modifier.fillMaxWidth().weight(1f).background(p.bgBase)
+                        .onSizeChanged { size -> gridSize = size },
+                ) {
+                    TerminalSurface(
+                        engine = engine,
+                        ui = ui,
+                        metrics = metrics,
+                        palette = renderPalette,
+                        scroll = scroll,
+                        onScrollByLines = { delta ->
+                            scroll = (scroll + delta).coerceIn(0, engine.maxScroll())
+                        },
+                        onRequestKeyboard = onRequestKeyboard,
+                        onPaste = onPaste,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (scroll > 0) {
+                        Box(
+                            Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                                .clip(RoundedCornerShape(12.dp)).background(p.layer2)
+                                .border(1.dp, p.borderL3, RoundedCornerShape(12.dp))
+                                .clickable { scroll = 0 }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text("回到底部", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+        if (info != null && info.state == "running" && !missing) {
+            TerminalKeyBar(
+                enabled = ui.writable && ui.phase == TerminalPhase.Connected && !ui.closing,
+                ctrlArmed = ctrlArmed,
+                onToggleCtrl = onToggleCtrl,
+                onSendRaw = { seq -> onSendRaw(seq) },
+                appCursorMode = { engine.cursorKeysApplicationMode() },
+                onPaste = onPaste,
+            )
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun TerminalStatusStrip(
+    status: TerminalStatusView,
+    onTakeControl: () -> Unit,
+    onReconnect: () -> Unit,
+    onRetry: () -> Unit,
+    onNewTerminal: () -> Unit,
+    newTerminalEnabled: Boolean,
+) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().background(p.layer2)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL1))
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Box(Modifier.heightIn(min = 44.dp), contentAlignment = Alignment.CenterStart) {
+                Text(status.text, color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
+            }
+            if (status.showTakeControl) TermPillButton("接管输入", onClick = onTakeControl)
+            if (status.showReconnect) TermPillButton("重新连接", onClick = onReconnect)
+            if (status.showRetry) TermPillButton("重试", onClick = onRetry)
+            if (status.showNewTerminal) TermPillButton("新建终端", onClick = onNewTerminal, primary = true, enabled = newTerminalEnabled)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.TerminalEmptyState(
+    message: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    primaryEnabled: Boolean = true,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+    secondaryEnabled: Boolean = true,
+    tertiaryLabel: String? = null,
+    onTertiary: (() -> Unit)? = null,
+) {
+    val p = LocalDshPalette.current
+    Box(
+        Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.widthIn(max = 340.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(p.selector),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lucide_ic_terminal), null, tint = p.textTertiary, modifier = Modifier.size(22.dp))
+            }
+            Text(message, color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, textAlign = TextAlign.Center)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TermPillButton(primaryLabel, onClick = onPrimary, primary = true, enabled = primaryEnabled)
+                if (secondaryLabel != null && onSecondary != null) {
+                    TermPillButton(secondaryLabel, onClick = onSecondary, enabled = secondaryEnabled)
+                }
+                if (tertiaryLabel != null && onTertiary != null) {
+                    TermPillButton(tertiaryLabel, onClick = onTertiary)
+                }
+            }
+        }
+    }
+}
+
+// ── 终端画布 ─────────────────────────────────────────────────────────────
+
+@Composable
+private fun TerminalSurface(
+    engine: TerminalEngine,
+    ui: TerminalUiState,
+    metrics: TerminalMetrics,
+    palette: TerminalRenderPalette,
+    scroll: Int,
+    onScrollByLines: (Int) -> Unit,
+    onRequestKeyboard: () -> Unit,
+    onPaste: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalDshPalette.current
+    val version by engine.renderVersion.collectAsState()
+    val textPaint = remember(metrics) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = metrics.typeface
+            textSize = metrics.textSizePx
+        }
+    }
+    val rectPaint = remember { Paint().apply { style = Paint.Style.FILL } }
+    val dragState = remember(engine) { FloatArray(1) }
+    Canvas(
+        modifier = modifier.background(p.bgBase)
+            .pointerInput(engine, metrics) {
+                detectTapGestures(
+                    onTap = { onRequestKeyboard() },
+                    onLongPress = { onPaste() },
+                )
+            }
+            .pointerInput(engine, metrics) {
+                dragState[0] = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { dragState[0] = 0f },
+                    onDragEnd = { dragState[0] = 0f },
+                    onDragCancel = { dragState[0] = 0f },
+                ) { change, dragAmount ->
+                    change.consume()
+                    val maxScroll = engine.maxScroll()
+                    if (maxScroll <= 0) {
+                        onScrollByLines(0)
+                        return@detectVerticalDragGestures
+                    }
+                    dragState[0] += dragAmount
+                    val lines = (dragState[0] / metrics.lineHeightPx).toInt()
+                    if (lines != 0) {
+                        dragState[0] -= lines * metrics.lineHeightPx
+                        onScrollByLines(lines)
+                    }
+                }
+            },
+    ) {
+        if (version < 0) return@Canvas
+        val snapshot = engine.snapshot(palette, scroll)
+        val canvas = drawContext.canvas.nativeCanvas
+        val cellW = metrics.cellWidthPx
+        val lineH = metrics.lineHeightPx
+        val pad = metrics.padPx
+        val cursorStyle = snapshot.cursorStyle
+        canvas.save()
+        canvas.clipRect(0f, 0f, size.width, size.height)
+        // 1) 先画非默认背景（含反显/彩色底）与文本
+        for ((rowIndex, row) in snapshot.viewportRows.withIndex()) {
+            val top = pad + rowIndex * lineH
+            val baseline = top + metrics.baselineOffsetPx
+            for (run in row.runs) {
+                if (run.bg != snapshot.defaultBg) {
+                    rectPaint.color = run.bg
+                    val left = pad + run.col * cellW
+                    val right = pad + (run.col + run.span) * cellW
+                    canvas.drawRect(left, top, right, top + lineH, rectPaint)
+                }
+            }
+            for (run in row.runs) {
+                if ((run.flags and TERM_FLAG_INVISIBLE) != 0) continue
+                textPaint.color = run.fg
+                textPaint.isFakeBoldText = (run.flags and TERM_FLAG_BOLD) != 0
+                textPaint.textSkewX = if ((run.flags and TERM_FLAG_ITALIC) != 0) -0.2f else 0f
+                textPaint.isUnderlineText = (run.flags and TERM_FLAG_UNDERLINE) != 0
+                textPaint.isStrikeThruText = (run.flags and TERM_FLAG_STRIKE) != 0
+                val x = pad + run.col * cellW
+                if (run.text.isNotEmpty()) canvas.drawText(run.text, x, baseline, textPaint)
+            }
+        }
+        // 2) 光标
+        if (snapshot.cursorVisible && snapshot.cursorRow in 0 until snapshot.rows && snapshot.cursorCol in 0 until snapshot.cols) {
+            val left = pad + snapshot.cursorCol * cellW
+            val top = pad + snapshot.cursorRow * lineH
+            when (cursorStyle) {
+                TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR -> {
+                    rectPaint.color = snapshot.cursorColor
+                    canvas.drawRect(left, top, left + max(2f, cellW * 0.16f), top + lineH, rectPaint)
+                }
+                TerminalEmulator.TERMINAL_CURSOR_STYLE_UNDERLINE -> {
+                    rectPaint.color = snapshot.cursorColor
+                    val thick = max(2f, lineH * 0.1f)
+                    canvas.drawRect(left, top + lineH - thick, left + cellW, top + lineH, rectPaint)
+                }
+                else -> {
+                    rectPaint.color = snapshot.cursorColor
+                    canvas.drawRect(left, top, left + cellW, top + lineH, rectPaint)
+                    val glyph = cursorGlyph(snapshot, snapshot.cursorRow, snapshot.cursorCol)
+                    if (glyph.isNotEmpty() && glyph != " ") {
+                        textPaint.color = snapshot.defaultBg
+                        textPaint.isFakeBoldText = false
+                        textPaint.textSkewX = 0f
+                        textPaint.isUnderlineText = false
+                        textPaint.isStrikeThruText = false
+                        canvas.drawText(glyph, left, top + metrics.baselineOffsetPx, textPaint)
+                    }
+                }
+            }
+        }
+        // 3) 滚出历史时顶部淡出提示（可选视觉锚点）：不额外绘制，保持干净。
+        canvas.restore()
+    }
+}
+
+private fun cursorGlyph(snapshot: TerminalRenderSnapshot, row: Int, col: Int): String {
+    val renderRow = snapshot.viewportRows.getOrNull(row) ?: return " "
+    for (run in renderRow.runs) {
+        if (col >= run.col && col < run.col + run.span) {
+            if (run.span >= 2) return run.text
+            val index = col - run.col
+            return when {
+                run.text.isEmpty() -> " "
+                index in run.text.indices -> run.text.substring(index, index + 1)
+                else -> " "
+            }
+        }
+    }
+    return " "
+}
+
+// ── 附加键栏 ─────────────────────────────────────────────────────────────
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun TerminalKeyBar(
+    enabled: Boolean,
+    ctrlArmed: Boolean,
+    onToggleCtrl: () -> Unit,
+    onSendRaw: (String) -> Unit,
+    appCursorMode: () -> Boolean,
+    onPaste: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val scroll = rememberScrollState()
+    Column(Modifier.fillMaxWidth().background(p.bgSidebar)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL1))
+        Row(
+            Modifier.fillMaxWidth().height(44.dp).horizontalScroll(scroll).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TermKeyPill("Esc", enabled, onClick = { onSendRaw("\u001b") })
+            TermKeyPill("Tab", enabled, onClick = { onSendRaw("\t") })
+            TermKeyPill("Ctrl", enabled, selected = ctrlArmed, onClick = onToggleCtrl)
+            TermKeyPill("^C", enabled, onClick = { onSendRaw("\u0003") })
+            TermKeyPill("←", enabled, onClick = { onSendRaw(if (appCursorMode()) "\u001bOD" else "\u001b[D") })
+            TermKeyPill("↑", enabled, onClick = { onSendRaw(if (appCursorMode()) "\u001bOA" else "\u001b[A") })
+            TermKeyPill("↓", enabled, onClick = { onSendRaw(if (appCursorMode()) "\u001bOB" else "\u001b[B") })
+            TermKeyPill("→", enabled, onClick = { onSendRaw(if (appCursorMode()) "\u001bOC" else "\u001b[C") })
+            TermKeyPill("Home", enabled, onClick = { onSendRaw(if (appCursorMode()) "\u001bOH" else "\u001b[H") })
+            TermKeyPill("End", enabled, onClick = { onSendRaw(if (appCursorMode()) "\u001bOF" else "\u001b[F") })
+            TermKeyPill("PgUp", enabled, onClick = { onSendRaw("\u001b[5~") })
+            TermKeyPill("PgDn", enabled, onClick = { onSendRaw("\u001b[6~") })
+            TermKeyPill("粘贴", enabled, onClick = onPaste)
+        }
+    }
+}
+
+@Composable
+private fun TermKeyPill(label: String, enabled: Boolean, selected: Boolean = false, onClick: () -> Unit) {
+    val p = LocalDshPalette.current
+    Box(
+        Modifier.height(44.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.height(34.dp).clip(RoundedCornerShape(8.dp))
+                .background(if (selected) p.active else p.selector)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                color = when {
+                    !enabled -> p.textCaption.copy(alpha = 0.6f)
+                    selected -> p.accent
+                    else -> p.textSecondary
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+// ── 通用小按钮 ───────────────────────────────────────────────────────────
+
+@Composable
+private fun TermPillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val p = LocalDshPalette.current
+    val bg = when {
+        primary && enabled -> p.primaryButton
+        primary -> p.primaryButton.copy(alpha = 0.35f)
+        else -> Color.Transparent
+    }
+    val fg = when {
+        !enabled -> p.textTertiary.copy(alpha = 0.65f)
+        primary -> p.primaryButtonText
+        else -> p.textPrimary
+    }
+    Box(
+        modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.height(32.dp).clip(RoundedCornerShape(10.dp)).background(bg)
+                .then(if (primary) Modifier else Modifier.border(1.dp, p.borderL3, RoundedCornerShape(10.dp)))
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun TermIconButton(
+    iconRes: Int,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalDshPalette.current.textSecondary,
+) {
+    Box(
+        modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(iconRes), contentDescription, tint = tint, modifier = Modifier.size(18.dp))
+    }
+}
+
+// ── Shell 选择浮层 ────────────────────────────────────────────────────────
+
+@Composable
+private fun TerminalShellPickerOverlay(
+    shells: List<TerminalShell>,
+    selectedPath: String?,
+    loading: Boolean,
+    error: String?,
+    onSelect: (String) -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val cardShape = RoundedCornerShape(20.dp)
+    Box(
+        Modifier.fillMaxSize().background(p.scrim).clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onDismiss,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.padding(24.dp).fillMaxWidth().widthIn(max = 360.dp)
+                .clip(cardShape).background(p.layer2).border(1.dp, p.borderL2, cardShape)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                .padding(16.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("选择 Shell", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                TermIconButton(R.drawable.lucide_ic_x, "关闭", onDismiss, tint = p.textTertiary)
+            }
+            Spacer(Modifier.height(4.dp))
+            when {
+                loading -> {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Text("正在读取 Shell…", color = p.textTertiary, fontSize = 13.sp)
+                    }
+                }
+                error != null -> {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("读取 Shell 失败：$error", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TermPillButton("重试", onClick = onRetry, primary = true)
+                            TermPillButton("关闭", onClick = onDismiss)
+                        }
+                    }
+                }
+                shells.isEmpty() -> {
+                    Text("没有可用的 Shell", color = p.textTertiary, fontSize = 13.sp, modifier = Modifier.padding(vertical = 16.dp))
+                }
+                else -> {
+                    Column(Modifier.fillMaxWidth()) {
+                        shells.forEach { shell ->
+                            val selected = shell.path == selectedPath
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSelect(shell.path) }
+                                    .padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(painterResource(R.drawable.lucide_ic_terminal), null, tint = p.textSecondary, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    shell.name.ifBlank { shell.path },
+                                    color = p.textPrimary,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (selected) {
+                                    Icon(painterResource(R.drawable.lucide_ic_check), "当前选择", tint = p.accent, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── 重命名浮层（长按 tab）────────────────────────────────────────────────
+
+@Composable
+private fun TerminalRenameOverlay(
+    activity: NativeClientActivity,
+    sessionId: String,
+    engine: TerminalEngine,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val scope = rememberCoroutineScope()
+    val initial = remember(engine.terminalId) {
+        val state = engine.ui.value
+        state.info?.title?.trim().orEmpty().ifEmpty { terminalTabTitle(state) }
+    }
+    var value by remember { mutableStateOf(initial) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val focus = remember { FocusRequester() }
+    val cardShape = RoundedCornerShape(20.dp)
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    fun submit() {
+        if (busy) return
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) {
+            error = "请输入终端名称"
+            return
+        }
+        if (trimmed.length > 120) {
+            error = "终端名称不能超过 120 个字符"
+            return
+        }
+        busy = true
+        error = null
+        scope.launch {
+            val err = withContext(Dispatchers.IO) {
+                runCatching {
+                    activity.rpcRaw(
+                        "terminal/rename",
+                        JSONObject().put("agentId", sessionId).put("id", engine.terminalId).put("title", trimmed).toString(),
+                    )
+                }.exceptionOrNull()
+            }
+            busy = false
+            if (err == null) {
+                engine.applyLocalTitle(trimmed)
+                onDismiss()
+            } else {
+                error = "重命名失败：${err.message ?: err.javaClass.simpleName}"
+            }
+        }
+    }
+    Box(
+        Modifier.fillMaxSize().background(p.scrim).clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onDismiss,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.padding(24.dp).fillMaxWidth().widthIn(max = 360.dp)
+                .clip(cardShape).background(p.layer2).border(1.dp, p.borderL2, cardShape)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("终端名称", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            BasicTextField(
+                value = value,
+                onValueChange = { value = it; error = null },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(p.inputMajor)
+                    .border(1.dp, if (error != null) p.errorBorder else p.borderL2, RoundedCornerShape(12.dp))
+                    .focusRequester(focus)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) { submit(); true } else false
+                    }
+                ,
+                singleLine = true,
+                textStyle = TextStyle(color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp),
+                cursorBrush = SolidColor(p.accent),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done, autoCorrectEnabled = false),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) Text("输入终端名称", color = p.textTertiary, fontSize = 16.sp)
+                        inner()
+                    }
+                },
+            )
+            if (error != null) {
+                Text(error ?: "", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                TermPillButton("取消", onClick = onDismiss, enabled = !busy, modifier = Modifier.padding(end = 4.dp))
+                TermPillButton(if (busy) "保存中…" else "确定", onClick = { submit() }, primary = true, enabled = !busy)
+            }
+        }
+    }
+}

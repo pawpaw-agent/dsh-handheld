@@ -114,7 +114,7 @@ android {
         }
         release {
             // 发布包必须不可调试：debuggable=true 会让 `run-as` 无需 root 就能读走
-            // 应用私有目录（含凭据），并使 WebView 远程调试对整个局域网开放。
+            // 应用私有目录（含凭据）。
             isDebuggable = false
             // R8 暂不开启：release 变体从未构建过，首次同时启用压缩/混淆与签名，
             // 一旦 R8 裁掉反射用到的类将无法在本机复现（且当前无法真机验证）。
@@ -130,6 +130,9 @@ android {
 
     packaging {
         jniLibs {
+            // terminal-emulator 的 AAR 自带 libtermux.so（本地 pty）。原生面板只用它的 Java 状态机，
+            // 不引入本地 PTY/JNI，因此把该 so 从 APK 中排除。
+            excludes += "**/libtermux.so"
             // 等价于原先写在 AndroidManifest 里的 android:extractNativeLibs="true"。
             // AGP 9 起在 manifest 里**显式**写那个属性会直接构建失败：
             //   android:extractNativeLibs is set to "true" in AndroidManifest.xml. Avoid
@@ -173,7 +176,7 @@ dependencies {
     // 因此当前上限是 core-ktx 1.18.0。再往上走 core-ktx 1.19.0 需要
     // compileSdk 37（连带 build-tools 37 与 `platforms;android-37.0`）—— 单列一步。
     implementation("androidx.core:core-ktx:1.18.0")
-    // Compose 原生模式 UI（先用于实验性的原生会话列表，WebView 保留降级）。
+    // Compose 原生 UI（当前唯一的界面层；WebView 降级壳已移除）。
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.compose.ui:ui")
@@ -187,6 +190,12 @@ dependencies {
     implementation("com.mikepenz:multiplatform-markdown-renderer-m3:0.38.1")
     implementation("com.mikepenz:multiplatform-markdown-renderer-code:0.38.1")
     implementation("dev.snipme:highlights:1.2.0")
+    // 终端 VT 状态机（Apache-2.0，Termux terminal-emulator 0.118.1，JitPack）：只用纯 Java 的
+    // `TerminalEmulator` / `TerminalBuffer` 解析 ANSI（SGR/光标/清屏/scrollback/备用屏），屏幕由
+    // Compose Canvas 自绘。不启动本地 PTY、不调用 `TerminalSession`/JNI；打包时排除 libtermux.so。
+    // 许可：terminal-emulator 属 Termux 仓库 LICENSE.md「Exceptions」列出的 Apache-2.0 模块；
+    // 随附许可证文本需同步补进 assets/licenses。
+    implementation("com.github.termux.termux-app:terminal-emulator:0.118.1")
     // Rust 核心的 UniFFI Kotlin 绑定运行在 JNA 上；AAR 自带 Android 侧的 libjnidispatch。
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     // 单测（JVM，不进 APK）。org.json 是**必须**的：它在 Android 上是框架提供的类，
@@ -202,7 +211,6 @@ dependencies {
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
     testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
     testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.82.0")
-    // 2026-09-25：原生终端（TUI 模式）已移除 —— dsh 的 web 界面自带终端面板
-    // （右栏 → 新建终端），WebView 里的 xterm + WebSocket 足够用。
-    // 随之去掉的还有 Termux terminal-view（GPL-3.0）与 vendored 的 com.termux.* 源码。
+    // 2026-09-25：旧的原生终端（TUI 模式）依赖已移除（Termux terminal-view / vendored
+    // com.termux.*）；终端面板现由原生 Compose 实现承接（WebView 壳已移除）。
 }

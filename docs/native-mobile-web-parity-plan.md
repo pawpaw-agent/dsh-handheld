@@ -1,0 +1,120 @@
+# 原生 UI 对齐手机 web 与 WebView 移除计划（2026-12-18）
+
+> 目标（用户确认）：只保留原生 Compose UI；先补齐必须保留的 WebView 功能——设置与模型管理、文件/交付物查看与下载、会话归档/删除、终端面板、Jobs/定时任务——UI 完全对齐手机端 dsh web（真实手机端为浅色/跟随系统、左侧抽屉、Hero 首页、右侧全屏工具面板、全屏设置覆盖层、全屏自动化任务页）；然后删除 WebView 降级壳。语音输入、插件市场/Agent Team/Goal 等可砍。
+
+## 调研结论
+
+- **会话删除不存在**：当前 dsh 无 `session/delete` RPC/UI；只有 `workspace/archiveSession` / `unarchiveSession` / `archiveAllSessions`（软隐藏可逆）；`workspace/delete` 只删工作区登记。首版实现归档/取消归档/筛选/撤销/运行中确认；删除需 Host 新增 API。
+- **手机 web 默认浅色**：主题偏好为 `system`（`ui-theme` namespace，`preference: light|dark|system`、字号 14/11/13）。原生当前仅深色；需 light/dark/system + exact web tokens。
+- **导航**：<768px 无底部栏；左抽屉宽 min(280,vw-48)（品牌/新会话/插件/自动化任务/更多/工作区树/账号菜单）；主区 Hero（鲸鱼+探索未至之境+预览版+工作区/preset+输入卡），会话列表只在抽屉；右侧工具面板全屏（开始指南/文件/终端 tab）；设置全屏横向 tabs；自动化任务全屏页；聊天页右上下拉面板入口。
+- **审批/提问**：手机 web 为“接管输入卡”（替换 composer）：审批琥珀色 strip/边框、拒绝左/允许一次右、20 圆角、浅色黑主按钮；提问分页 1/N、跳过/下一题/提交、序号/checkbox、推荐徽标。原生当前为输入框上方卡片。
+- **WebView 删除关键回归点**：① 冷启动自动连接当前依赖 `prefs["url"]`（仅 `connectWeb` 写），纯原生新装不会自动连 → 需独立 auto-connect 标记并保留显式断开语义；② token 失败兜底（WebView 令牌页）删除后需原生自动重取/可操作提示；③ 回前台 nudge 目前只在 `MainActivity.onResume` → 原生页加 `onResume` nudge；④ 诊断页父容器用 `webView.parent` → 改 `root`；⑤ HostSwitcher 采用方案 A：保留弹层/失败链接/健康/进度，删网页胶囊与 `HostChipPos`。
+
+## 已确认 API（`DshClient.rpc(method, argsJson)` / `openStream(endpoint,argsJson)`，args 为 payload.args JSON）
+
+### 设置 / 模型
+- `settings/describe` `{}` → `{namespaces:{...redacted}}`（含 `ui-theme`、`settings.models` 等）。
+- `settings/update` `{ns, patch, expectedRevision?}`；`settings/replace` `{ns, section, expectedRevision?}`；`settings/mutate` `{ns, ops:[{op:"set"|"unset"?, path?, value?}], expectedRevision?}` → `SettingsNamespaceView`（含 revision）。
+- `models/catalog` `{}` → `ModelCatalog`（groups/providers/models/default/reasoning/failures）。
+- `credentials/describe` `{refs:[...]}`；`credentials/set` `{ref, value}`；`credentials/unset` `{ref}`。
+- 设置写回后 `ui-theme` 的 `preference` 决定原生主题；composer 模型/推理选择与 `/model` 共用 catalog。
+
+### 文件 / 交付物（见 `research-files` 报告，已确认）
+- `workspaceFiles/list` `{workspaceFileScopeId:<sessionId>, path:<根绝对路径或相对>}` → `{path,entries:[{name,type,size?}],truncated}`（根返回 path `""`）。
+- `workspaceFiles/stat` → `{absolutePath,version,bytes?}`；`workspaceFiles/read` `{...,range:{offset,limit}}` → `{text,offset,lines,eof,...}`；`workspaceFiles/search` `{...,request:{query,excludedPaths:[],includeHidden:false,respectGitignore:true}}`。
+- 下载：`GET /api/file?path=<绝对路径>&v=<version>`（Cookie；≤50MiB；无 Range）；或 `workspaceFiles/readBytes` `{...,options:{range:{offset,length:<=2MiB}}}`（multipart 二进制）。原生先 `stat` 拿 version；错误需保留 `HTTP 401/403` 触发 Kotlin 重连。
+- 交付物：解析 `deliverables/presented` 事件 `{turn,callId,files:[{path,description?}]}`；卡片展示/预览/保存分享。改动文件：`/api/changes.summary?sessionId&seq`、`/api/changes.diff?sessionId&seq&index`（仅 Host 内存存活期可用）。
+- 原生安全：文件树仅当前会话根内（`session/list` 的 `projections.values.workingDirectory`/`cwd`）；不接任意绝对路径；下载到 cache/shared → MediaStore Downloads 或 FileProvider ACTION_SEND/VIEW；新增 `cache/shared` file_paths。
+
+### 会话归档 / 置顶（见 `research-files`）
+- `workspace/follow` baseline `{items:[...], archivedSessionIds, pinnedSessionIds}` 与增量 `archived`/`pinned` 帧。
+- `workspace/archiveSession` `{request:{sessionId, stopActivity?}}` → `{archivedSessionIds}`；活动会话无 stopActivity 返回 `workspace/session-active` details `{sessionId,activity:[{kind:"turn"|"subagent"|"job"|"schedule",...}]}`；`stopActivity:true` 停止工作后归档。
+- `workspace/unarchiveSession` `{request:{sessionId}}`；`workspace/archiveAllSessions` `{request:{workspaceId}}`（活动返回 `workspace/sessions-active`）。
+- 归档=软隐藏可逆；归档行置灰不可点；默认筛选 `隐藏已归档`，可选 `全部对话（显示已归档）`/`仅显示已归档`。
+
+### 终端（`terminal/*`，见 typert 声明）
+- `terminal/shells` `{agentId}` → `TerminalShell[]`；`terminal/environment` `{agentId}` → cwd/limits；`terminal/create` `{agentId, request}` → `WebTerminalInfo`；`terminal/list` `{sessionId}`；`terminal/watch` `{sessionId}` stream；`terminal/rename` `{agentId,id,title}`；`terminal/close` `{agentId,id}`；`terminal/handBack` `{agentId,id,confirmed}`。
+- `terminal/attach` `{agentId,id}` 双向流：Host→终端帧（快照/输出/状态），Client→`write`/`resize`/`ack` 命令；`terminal/retain`/`watch` 用于持有/发现。**现有 DshStream 只有 next/shutdown，需给 Rust DshStream 增加发送客户端帧的方法 + 重新生成 UniFFI 绑定**。
+- 原生终端：右栏 tab（文件/开始/`>_ bash`），xterm 风格单色等宽文本 + ANSI 基础解析/滚动；输入/回车/退格/粘贴/调整大小；连接断开保留屏幕+重连。
+
+### Jobs / 定时任务（见 typert 声明）
+- Jobs：`job/list` `{request:{sessionId}}` stream `JobListFrame`；`job/follow` `{request}` stream；`job/kill` `{request:{sessionId,jobId}}` → `JobKillValue`。原生作为聊天页会话面板（右栏/浮层）的“后台任务”分组：状态/停止两击确认/展开输出。
+- 自动化任务：`schedule/list` `{request}` → `{items:ScheduleListResult?}`（含 enabled/paused/ended/全部筛选）；`schedule/view` `{request}`；`schedule/catalog`；`schedule/create` `{request}`；`schedule/edit` `{request}`（pause/resume/rename/rrule/...）；`schedule/run` `{request}`；`schedule/deleteInactive` `{}`；`schedule/history` `{request}`；`schedule/deliveryLimits`。
+- 手机 web 全屏页：标题“自动化任务”+`新建` split+筛选 tabs（已开启/已暂停/已结束/全部）+搜索+行（标题/状态·频率·下次计划时间）+详情（规则/运行记录，暂停/恢复/立即运行/删除）。
+
+## 手机 web UI 规范摘要
+
+- **主题**：浅色 `bgBase #FFFFFF`、`bgSidebar #F9FAFB`、`layer2 #FFFFFF`、`selector #F5F6F7`、`inputMajor #FFFFFF`、用户气泡 `#EDF3FE`；文字 primary `#0F1115` / secondary `#61666B` / tertiary `#81858C` / caption `#ADB2B8`；accent/link `#4176E6`，infoFill `#4176E6`；border L1..L4 黑 4/10/12/16%；scrim 24%。深色沿用现有 web dark tokens（bg `#151517`、sidebar `#1B1B1C`、bubble/input `#2C2C2E`、selector `#353638`、elevated `#43454A`、primary `#F9FAFB`、accent `#7AAAFF`、border 白 6/12/16/20%、scrim 50%）。圆角 4/8/12/16/20/28；动效 300ms 抽屉/面板、120ms 菜单。
+- **图标**：Lucide 线框；需补 panel-left/panel-right、folder-open、clock、sliders、folder-plus、pin、archive/archive-restore、branch、paper-plane、log-out、compass、terminal、database、network、mic、download、share、file-code/file-pdf/file-json 等；文件类型彩色图标。
+- **抽屉**：品牌行 60（官方字标或 `DSH 本地构建`）；新会话 38 圆角12 outlined elevated；插件/自动化任务/更多 32；工作区头 36（搜索/视图/添加）；工作区行 32；会话行 32 单行标题14/20+状态点/时间/待处理标签+`…` 菜单（置顶/重命名/已读未读/分叉/复制ID/归档）；触屏动作常显；归档行置灰不可点 toast；默认 5 条 + 展开其余 N。
+- **Hero**：居中鲸鱼+`探索未至之境`26/32/500+`预览版`胶囊；工作区/preset 行 28；composer 圆角28 InputMajor，`+`32、权限 chip、预设 chip、模型 chip（标签/模型/effort）、发送/停止 32 圆；占位「描述你想要构建的内容, / 调用指令, @ 文件或对话」。
+- **聊天**：头部高 50（菜单/标题/utility/右侧栏）；用户气泡右对齐 `#EDF3FE` max82% 14/24 圆角20 10/16；助手全宽 14/24 Markdown；过程分组/工具行可折叠；running 状态 shimmer“深度求索中…”；停止=发送键替换（running 且空草稿）；尾动作复制/分支/时间/用量；审批/提问接管输入卡。
+- **设置**：全屏；标题 16/24/500 + `打开配置文件` + X；横向 tabs 账号与余额/通用设置/模型/Agent 预设/远程连接/AnySearch（40 高、active `#EBEEF2` 圆角12）；卡圆角20 白底 0.5 边框；行标14/22+说明13/20；外观三瓦片浅/深/跟随系统；默认权限、工作步骤展示、收起时机、个性化推荐、代码工作视图、性能用量等。
+- **右栏**：tab strip 38（`文件`、`开始`、`>_ bash`、X、+；手机合并为返回/关闭）；文件页头路径+刷新/搜索/动作；文件树行 13px 彩色类型图标；预览文本/代码/MD/图片；终端全屏。
+
+## 实施分期
+
+1. **主题与基础组件**：light/dark/system palette、tokens、图标、基础控件/浮层/抽屉/面板组件；更新 Roborazzi golden。
+2. **壳层与导航**：Activity 根壳切换为 Hero/聊天/设置/自动化任务 + 左抽屉 + 右栏；现有会话/聊天/审批/提问/附件迁移到新壳并按 web 对齐（接管卡、浅色气泡、发送/停止、composer chips、动作行、过程分组）。
+3. **数据与功能**：Rust 新增文件下载/流发送/`rpc_envelope`；原生设置/模型、文件/交付物、归档、终端、Jobs/自动化任务；对应交互/截图回归。
+4. **WebView 移除**：Phase 1 隐藏入口 + 重写冷启动判定 + token 失败 UX + 原生 onResume nudge；Phase 2 删除 WebView 栈/权限/FileProvider/capture/测试/文档（HostSwitcher 方案 A）。
+5. **验证与收尾**：模拟器/真机关键路径、CI、docs/README/known-issues/release note、合并。
+
+## 待确认/风险
+
+- 会话删除无 Host API：首版仅归档；删除需 Host 新接口，需用户确认接受或后续另做。
+- 终端需扩展 Rust DshStream send 与 ANSI 仿真，风险最高；可在 P1 先完成基础交互。
+- `workspaceFiles/readBytes` multipart、`/api/file` 302/413 需本地假服务/Rust 测试验证；`archiveSession` 活动错误 details 需 `rpc_envelope` 保留。
+- 官方字标 `deepseek HARNESS` SVG 目前仅 official build 提供；原生可先用现有鲸鱼+文字回退，后续替换。
+- 触控目标：web 行高 28–32px，但 Android 最小点击区建议 44–48dp；采用视觉对齐 + 扩大点击热区。
+
+## 落地记录：WebView 移除（2026-12-18，task-12 / webview-remove）
+
+- **已完成**：删除 WebView 栈（MainActivity 字段/Client/ChromeClient/DownloadListener/WebZoom/cookie/
+  connectWeb/401 令牌页/错误覆盖页/页面加载重试/断线横幅/外链/文件选择/拍照/麦克风/下载/BasicAuth/
+  网页 BACK 阶梯/`EXTRA_OPEN_WEB onNewIntent`/`onPause pauseTimers`）；DshApp 删保活 WebView、
+  ContextWrapper、pageBusy；HostSwitcher 方案 A（删网页胶囊 + HostChipPos，保留底部弹层/健康/探针/
+  失败「换一台」/进度层）；Manifest 删 RECORD_AUDIO/MODIFY_AUDIO_SETTINGS，保留 FileProvider 与
+  file_paths 给原生文件分享；`WebZoom.kt`/`TunnelOrigin.kt` 及对应测试删除。
+- **启动/auto-connect**：`DshApp.PREF_AUTO_CONNECT` + `StartupDecision`（纯逻辑）：
+  连接成功置 true（`finishConnectedUi` 统一出口）；显式断开/取消/删除主机清 false；冷启动按
+  `liveTunnel()!=null` → 打开原生、auto-connect（或旧 `prefs["url"]`）且配置可用 → `autoConnectSsh()`、
+  否则连接屏。旧 `url` 键迁移后清除。单测：`StartupDecisionTest`、更新后的 `ConnectDecisionsTest`。
+- **连接成功固定原生**：删 `preferNativeShell()`/`PREF_OPEN_NATIVE` 分支/「原生（实验）」入口/开关卡片；
+  文案改「连上并打开原生界面」「打开原生界面」「③ 打开原生界面」；`OPEN_WEB`→`OPEN_NATIVE`，
+  删 `pageAlive`/`TUNNEL_LOST_HINT`。token 为空仍打开原生，由原生页自动刷新（原生侧）。
+- **诊断/回前台**：诊断页挂 `root`，删 WebView/url 行与 WebView 调试开关；`onResume` 保留
+  `nudgeTunnelOnForeground()`；原生页回前台 nudge 由原生侧接入。
+- **文档/CI**：README 改为「仅原生模式」并更新能力/限制与砍掉项（语音/插件市场/Agent Team/Goal）；
+  `docs/connection-lifecycle-audit.md` 新增第六步；`docs/known-issues.md` 顶部加移除说明与历史索引；
+  CI/build.gradle 注释去掉 WebView 描述。
+- **待 root 收尾的旧引用**：`NativeClientActivity.kt` 内「网页」按钮/`onWeb` 死代码
+  （`EXTRA_OPEN_WEB`、`lucide_ic_globe`）；`DshApp.PREF_OPEN_NATIVE`/`EXTRA_OPEN_WEB` 常量待删；
+  `HarnessEventsClient.kt` KDoc 的 `pageBusy` 链接；`DiagLog.kt`/`SshTunnel.kt` 注释 WebView 措辞；
+  `res/xml/file_paths.xml` 的 `capture` 兼容项（文件任务）；`lucide_ic_globe.xml`（旧 UI 引用）。
+- **验证**：`:app:compileDebugKotlin` 在本任务改动文件无报错；并行任务原生页文件未就绪产生的无关
+  编译错误见集成报告；`ConnectDecisionsTest`/`StartupDecisionTest` 为纯 JVM 逻辑（尚待整仓可编译后统一
+  跑 `:app:testDebugUnitTest` / `verifyRoborazziDebug`）。
+
+## 落地记录：原生 UI 对齐 + 五项功能（2026-12-18，task-6..11）
+
+### 交付
+- **主题/组件/图标**：`DshMobileTheme.kt`（浅色为默认视觉：bg `#FFFFFF`、sidebar `#F9FAFB`、bubble `#EDF3FE`、accent/infoFill `#4176E6`、primaryButton `#0F1115`；深色沿用原 dark token；跟随系统）；`DshMobileComponents.kt`（MobileButton/IconButton/TextField/Card/Chip/Switch/Modal/DialogCard/FullscreenOverlay/TopBar/ListItem）；新增 49 个 Lucide vector（来源 `artwork.ts` 转换 + 手写等价）。旧 `DshWebDesign.kt` 与 NativeClientActivity 旧深色 UI 已删除，仅保留字体定义于 `DshFonts.kt`。
+- **根壳/聊天**（`NativeMobileUi.kt`/`NativeMobileChat.kt`）：浅色 Hero 首页（鲸鱼+探索未至之境+预览版、工作区/预设 chips、composer 权限/模型 chip/附件/发送/停止）、左抽屉、右栏（开始指南/文件/终端）、全屏设置/自动化页；顶栏（抽屉/标题/后台任务/更多/右栏）；用户浅蓝气泡、助手 Markdown + 可折叠思考过程、工具行、交付物卡、加载更早、复制/分叉/重命名/归档菜单；composer 模型 badge/effort（width 自适应防截断）、权限 picker、模型 provider/推理等级 picker、危险权限确认；审批/提问改为手机 web 接管卡（保留 `approval-allow|reject`、`question-option-*|question-submit|question-custom-*` testTag 与答案 JSON 契约）；过滤 subagent 会话、工作区标题归一化「默认工作区」、冷启动自动连接与回前台 nudge 在原生页生效。
+- **设置与模型**（`NativeSettingsScreens.kt`）：全屏设置 + 横向 tabs（账号与余额/通用设置/模型/Agent 预设/AnySearch 按可用性显示）；账号 OAuth（浏览器+轮询+取消）/退出确认/余额与充值/用量链接；通用设置写回（语言/外观/字号/默认权限/步骤展示/收起时机/折叠回复/性能用量/忙时 Enter/可选开关，revision+冲突重读）；模型 provider 列表（已登录/未配置/自定义）、API Key 编辑/清除、删除自定义 provider、添加占位；Agent 预设卡片/设默认/帮助/配置查看；AnySearch Key 与 verify/status。凭据只写不回显、不落日志。
+- **文件/交付物**（`NativeFilesScreens.kt`/`NativeFileStore.kt`，`file_paths.xml` 仅暴露 `cache/shared/`）：根目录传会话工作区绝对路径（列目录要求非空 path）、子目录相对路径、路径头/返回上级/刷新/搜索（去抖+高亮+truncated 提示）；目录优先、隐藏项提示、彩色类型 sheet；文本/代码/MD 纯文本预览（分页/选中复制）、图片预览（`/api/file` 下载后解码）、二进制保存/分享/打开方式；保存到 Downloads（MediaStore API29+ / 旧版应用目录）、FileProvider 分享；聊天 `deliverables/presented` 使用 `NativeDeliverablesSection`（单/两列、>4 折叠、预览/保存/分享）。
+- **抽屉/归档/搜索**（`NativeSessionDrawer.kt`）：品牌/新会话/插件占位/自动化任务/更多/工作区树/搜索/视图选项（按工作区/按工作区树/单列表；手动排序占位/最近更新；隐藏已归档/全部对话/仅显示已归档）；会话行（状态点/spinner/置灰归档、标题单行、仅 `…` 菜单以对齐 web）、会话菜单（置顶/重命名/标为未读/分叉/复制 Session ID/归档/取消归档）、活动会话「停止并归档」确认（解析 `workspace/session-active` details.activity）、归档成功 6s 撤销 toast、归档行不可打开提示、只显示 5 条 + 展开其余 N、搜索/过滤/骨架/错误重试。
+- **终端**（`NativeTerminalScreens.kt`/`NativeTerminalState.kt`；`build.gradle.kts` 新增 `com.github.termux.termux-app:terminal-emulator:0.118.1` 并排除 `libtermux.so`）：多 tab（`>_ bash`、关闭、+、长按重命名、横向滚动）、开始页/Shell 选择、挂载 `terminal/list` 恢复、`terminal/create|attach|close|rename` 双向流（`DshStream.sendItem` 发送 write/resize；sequence/ack/inputWindow 流控；断线重连不重放输入）；Termux emulator 纯 Java VT + Compose Canvas（SGR 16/256/truecolor、粗体/斜体/下划线/反显、scrollback/备用屏/宽字符/组合字符、光标块/线、OSC 颜色）；隐藏输入框 + IME/硬件键/附加键栏（Ctrl 粘滞、方向/Home/End/PgUp/PgDn、粘贴）；状态条中文文案；许可证 `assets/licenses/Termux-terminal-emulator-Apache-2.0.txt`。
+- **Jobs / 自动化任务**（`NativeJobsAutomation.kt`）：会话面板「后台任务」（`job/list` 流、行状态/耗时、两击停止 armed 4s + `job/kill` + already-finished/失败、展开 `job/follow` 输出（chunks/next/lossy/gapBefore、200k 上限、自动续传、复制）；全屏自动化任务页（`schedule/catalog`、四筛选、搜索、列表摘要/时区、新建 split（手动/会话中创建）、详情编辑（名称/内容/执行位置/重复仅一次/每 N 分/时/每天/每周/每月/自定义 RRULE+Cron/时间/时区/关联会话）、保存 create/edit（只提交变更字段+expectedUpdatedAt）、暂停/恢复、立即运行、删除确认、运行记录、错误码中文映射。不写本地猜测的下一次时间（用 Host scheduledAt/deliveryFloorEndsAt）。
+- **Rust**（`rust/dsh-core/src/dsh.rs`）：`DshStream::send_item`（terminal 上行）、`DshClient::rpc_envelope`（保留 error.details）、`DshClient::download_file`（`GET /api/file?path&v`，Cookie，同源 302 一次，.part 写入后 rename；保留 HTTP 401/403）；绑定已 `gen-rust-bindings.sh` 重新生成；`cargo test -p dsh-core --locked` 通过。
+- **WebView 移除/启动**（见上条 + 本轮收尾）：删除旧 `NativeClientActivity` 网页按钮/旧深色 UI、`DshApp.PREF_OPEN_NATIVE/EXTRA_OPEN_WEB`、`HarnessEventsClient` pageBusy 引用；`file_paths.xml` 去掉 capture；诊断页挂 root；冷启动 auto-connect 已验证；原生页 onResume nudge + syncEvents；token 为空时 ensureClient 自动刷新重试。
+- **验证**：`:app:compileDebugKotlin` BUILD SUCCESSFUL；`:app:testDebugUnitTest` 通过（含 ConnectDecisions/StartupDecision/Ssh*/NativeCardUiTest）；`:app:recordRoborazziDebug` 重新录制浅色审批/提问卡片（`android/app/src/test/screenshots/{approval,question}_card.png`）；模拟器（dsh-test x86_64 + test sshd 127.0.0.1:2222 + adb reverse）验证：冷启动 auto-connect → Hero（默认工作区/PTC 模式/模型标识）、抽屉（真实会话/运行 spinner/视图选项/会话菜单）、设置（账号余额/通用/模型/预设）、文件（根目录→repo→README 预览→保存到 Downloads/DSH Handheld）、终端（新建 bash→ls 彩色输出+键盘/附加键栏）、Jobs（后台任务列表→展开 follow）、自动化任务（列表/详情/编辑表单）；未发送新 prompt、未改归档/重命名/设置写回等真实数据（保护用户会话与配置）。
+
+### 已知缺口 / 后续
+- 会话删除无 Host API：当前仅归档/取消归档（可逆）；待 Host 提供删除接口或接受现状。
+- 终端：未做 `terminal/retain`/`watch`、Agent 终端 handBack/徽标/沙箱提示、光标闪烁、文本选择复制、鼠标上报/括号粘贴；自动重连 3 次后需手动；顶层 strip 暂无「文件」tab（可经关闭面板→开始页进入文件，后续可加）。
+- 设置：provider 完整 CRUD/baseURL/协议、远程连接、快捷键、AnySearch 路由切换未做；次要通用项裁剪；OAuth 回调依赖 loopback 隧道 origin。
+- 文件：Markdown 纯文本、PDF/Office 不内嵌渲染、无新建/重命名/删除/自动刷新、图片无缩放；交付物/改动文件仅支持 presented 文件，未接 `/api/changes.summary|diff`。
+- Jobs/自动化：外部改动的实时推送未接（进入/返回/重试时重拉）；运行记录只取首 20 条；复杂 RRULE/Cron 本地只做基础结构校验；编辑时 target 的 cwd/agentPreset 不暴露。
+- UI：语音输入按钮未显示（按用户多选未选语音）；插件市场/更多为占位说明；官方字标未替换（仍鲸鱼+文字）；部分窄屏 360dp 模型标签会省略；聊天工具行未按 web 过程分组折叠（transcriptView=完全展开时接近）。
+- 测试：仅审批/提问卡有 Roborazzi golden 与交互单测；设置/文件/终端/抽屉/自动化/壳层尚无 Robolectric 截图/交互测试；真机全面回归（尤其终端 IME、旋转、断线重连、滚动性能）待做。
