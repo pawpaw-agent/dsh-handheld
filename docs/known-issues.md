@@ -35,7 +35,14 @@
 - 文件：Markdown 纯文本、PDF/Office 不内嵌渲染、无新建/重命名/删除/自动刷新、图片无缩放；未接 `/api/changes.summary|diff`。
 - Jobs/自动化：无外部改动实时推送（进入/返回/重试重拉）；运行记录只取首 20 条；复杂 RRULE/Cron 本地仅基础校验；target cwd/agentPreset 不暴露。
 - UI 裁剪：语音输入未实现（用户未选，composer 仅显示麦克风占位并提示暂未支持）；插件市场/更多为占位说明；官方字标仍用鲸鱼+文字；会话页仍缺：消息反馈（点赞/点踩仅提示未接入）、空会话显示 tabs+鲸鱼空态而非 Hero、分支为会话级 fork（非按消息 seq）、轨迹为简化版（无时长/token 条带与滚动定位）、旧窗口缺 `turn/start` 时 Turn 头无用时。
-- **会话页对齐手机 web（2026-12-18 追加）**：`NativeChatModel.kt` 纯解析/格式化由 `NativeChatModelTest`(7) 覆盖（行顺序、Turn 头、上下文、reasoning、PTC 子调用/结果合并、provenance 统计基线、实事件增量、无 projections 回退、job 计数、token/时长/时钟格式）；真机（Galaxy S23 Ultra，覆盖安装）验证：当前长期运行会话的底部跟随（约 2000 步窗口）、`深度求索中，用时 …`、统计条 `66 轮 2011 步 · 107 tok/s | 951M tok · 缓存命中 98% | 50%`、PTC `工具调用 ×2 / 运行命令 / 编辑文件 / 读取图片 / 源代码 / 结果` 行、后台任务 pill `1`、模型 `DeepSeek V4.1 Flash (latest) High`（无 1214 badge）、轨迹 tab 的轮次分隔/着色图标/`→` 结果预览/搜索框与开关；未在真机点验：分支/点赞（避免真实分叉或未接入）、加载更早、用户气泡旧消息、旋转/深浅主题切换、轨迹搜索过滤输入；`NativeChatModelTest` 之外未加 Compose 交互测试。
+- **会话页对齐手机 web（2026-12-18 追加）**：`NativeChatModel.kt` 纯解析/格式化由 `NativeChatModelTest`(7) 覆盖（行顺序、Turn 头、上下文、reasoning、PTC 子调用/结果合并、provenance 统计基线、实事件增量、无 projections 回退、job 计数、token/时长/时钟格式）；真机（Galaxy S23 Ultra，覆盖安装）验证：底部跟随、`深度求索中，用时 …`、统计条、PTC 嵌套行、后台任务 pill、模型 `DeepSeek V4.1 Flash (latest) High`（聊天页无 badge）、轨迹 tab。
+- **本地模拟器验证（AVD `dsh-test` x86_64 / Android 15，2026-12-18 23:15）**：`cargo ndk -t x86_64` + `assembleDebug` 安装；adb reverse + test sshd 连接成功，冷启动自动连接 → Hero（浅色主题）→ 抽屉 → 会话页；验证：
+  - 对话页：底部跟随与运行中计时（`2分52秒`）、后台任务 pill `1`、统计条（`67 轮 2036 步 · 106 tok/s | 964M tok · 缓存命中 98% | 54%`）、PTC 嵌套过程行/源代码/结果、上下文注入、折叠思考行点击展开全文、浅色主题用户浅蓝气泡 + 时间/复制、助手操作行（复制/点赞/点踩/分支/`用量 530K tok`/时间）；
+  - 自动跟随：上翻阅读旧回答后等待新事件（步数 2040→2041）视图保持原位不跳底；
+  - 轨迹 tab：轮次分隔、着色图标、`→` 结果、**搜索 `bash` 实时过滤**、`调用` 开关隐藏根工具行、**加载更早历史**（RPC 返回 311 条 → 59 行/118 轨迹项，前插成功且统计基线不重置）；
+  - composer：聚焦输入 `abc`、退格清空、键盘弹出时列表/统计条/停止键重新布局，未发送 prompt；
+  - 修复：Hero 默认模型缺少推理等级（`models/catalog.default` 未带 `reasoningEffort` 时回退模型 `defaultEffort`），Hero 显示 `DeepSeek V4.1 Flash (latest) High`。
+  - 未在模拟器点验：点赞/点踩 toast、分支（避免真实分叉）、归档/重命名、加载更早后的对话页底部、旋转/深色切换（深色已在真机验证）；`NativeChatModelTest` 之外未加 Compose 交互测试。
 - 测试：审批/提问卡有 Roborazzi golden 与交互单测并已重录浅色基线；其它新页面尚无 Robolectric 回归；真机（尤其终端 IME/旋转/重连）待全面回归。
 - 模拟器验证约束：未发送新 prompt、未改归档/重命名/设置写回等真实数据（保护用户会话与配置）；归档确认/撤销、设置写入、终端重连等写路径需在隔离环境或真机补测。
 
