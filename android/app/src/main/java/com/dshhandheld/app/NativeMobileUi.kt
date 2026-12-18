@@ -213,13 +213,15 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
             val provider = d.optString("provider")
             val model = d.optString("model")
             val option = parsed.flatMap { it.models }.firstOrNull { it.provider == provider && it.id == model }
+            // 目录 default 可能省略 reasoningEffort，回退到该模型声明的 defaultEffort（web 同样显示默认等级）。
+            val effort = d.optString("reasoningEffort", "").ifBlank { option?.defaultEffort.orEmpty() }
             defaultModel = MobileModelChoice(
                 provider,
                 model,
                 option?.name ?: model,
-                d.optString("reasoningEffort", ""),
+                effort,
                 option?.badge.orEmpty(),
-                option?.effortNames?.get(d.optString("reasoningEffort", "")).orEmpty(),
+                option?.effortNames?.get(effort) ?: effort,
             )
         }
     }
@@ -864,7 +866,7 @@ private fun MobileHeroScreen(
             MobIconButton(R.drawable.lucide_ic_panel_right, "打开右侧边栏", onOpenRightPanel)
         }
         Spacer(Modifier.weight(1f))
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_dsh_whale), null, tint = p.textPrimary, modifier = Modifier.size(width = 34.dp, height = 26.dp))
                 Spacer(Modifier.width(10.dp))
@@ -977,7 +979,7 @@ private fun MobileModelChip(label: String, badge: String, onClick: () -> Unit, s
         Text(
             label,
             color = if (showBadge) p.textPrimary else p.textSecondary,
-            fontSize = if (showBadge) 12.5.sp else 12.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
