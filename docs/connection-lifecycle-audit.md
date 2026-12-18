@@ -1,6 +1,10 @@
 # 连接生命周期审计（2026-12-17，基线 d2ce425）
 
 > 目的：为“收口 Kotlin/Rust 重复的重连、退避与 token 刷新所有权”留档。当前仍是三个半所有权：Rust `TunnelManager`（稳态 SSH 探针/重连）、Kotlin `DshApp` 初始失败退避引擎、`MainActivity` 回前台探针/强制重建，以及事件流/原生页各自的重试循环。
+>
+> **2026-12-18 更新**：WebView 降级壳已整体移除（见下「第六步已落地」）。第三/五步里面向 WebView 的
+> `connectWeb`、同 origin `offline→online` 唤醒、HTTP 401 令牌页/错误覆盖页、页面加载重试与保活 WebView 均已删除；
+> 那些小节保留为历史记录，当前行为以「第六步」与「当前所有权」为准。
 
 ## 高优先级发现
 
@@ -51,16 +55,28 @@
 - 新增 `DshApp.refreshLaunchToken(tunnel, remotePortOverride)` 作为 launch token 刷新唯一入口：串行抓取（`TokenFetcher.fetch` 同步）→ 写 SecurePrefs → 递增 `tokenGeneration` → `syncEventsClient()`；所有 `TokenFetcher.fetch` 调用（冷启动/手动连接/自动重试收尾/401 重取/原生页 401 自动换票）改走该入口。
 - 模拟器验证：冷启动 token 刷新日志 `token: 刷新成功（generation=1），同步事件流`，事件流仅订阅一次并正常就绪，原生界面打开。
 
+## 第六步已落地（WebView 降级壳移除，2026-12-18）
+
+- **冷启动判定**：新增纯逻辑 `StartupDecision`/`StartupFacts`（`ConnectDecisions.kt`，单测 `StartupDecisionTest`）与持久标记 `DshApp.PREF_AUTO_CONNECT`。冷启动：`liveTunnel()!=null` → 直接打开原生；否则 auto-connect 标记（或迁移旧版 `prefs["url"]` 非空）且保存的 SSH 配置可用 → `autoConnectSsh()`；否则停留连接屏（首次安装不复连）。连接成功统一在 `finishConnectedUi` 置 true；显式「断开连接」/取消连接/删除主机清 false（同时清旧 `url` 键，避免自动连接被旧键复活）。
+- **连接成功固定原生**：删除 `preferNativeShell()`/`PREF_OPEN_NATIVE` 分支、连接屏「原生（实验）」入口与「连接后直接使用原生界面（实验）」开关；`autoConnectSsh`/`connectViaSsh`/`completeAutoRetryConnection`/`finishConnectedUi` 统一 `openNativeShell()`；主按钮/引导文案改为「连上并打开原生界面」「打开原生界面」「③ 打开原生界面」；`ConnectDecisions` 的 `OPEN_WEB` → `OPEN_NATIVE`、移除 `pageAlive`。
+- **MainActivity WebView 栈删除**：WebView 创建/配置/Client/ChromeClient/DownloadListener、`WebZoom`、cookie/431 清空、`connectWeb`、401 令牌页 `showTokenPromptPage`/`reFetchTokenAndReload`、错误页覆盖层 `showOverlay/showErrorPage`、页面加载重试 `scheduleLoadRetry`、断线横幅、外链、文件选择/拍照 capture/麦克风权限/下载/BasicAuth、网页 BACK 阶梯、`EXTRA_OPEN_WEB onNewIntent`、`onPause` `pauseTimers` 全部移除；`root` 提升为字段，诊断页 `showDiagPage()` 改挂 `root`，`buildDiagText()` 删 WebView/`prefs[url]` 行、新增 auto-connect 状态。`WebZoom.kt`/`TunnelOrigin.kt` 及对应测试删除。
+- **令牌失败 UX（原生侧）**：MainActivity 不再有网页令牌页；`connectViaSsh`/`finishConnectedUi` 在 token 为空时仍打开原生界面（行为保留），由原生页在 401/重连时走 `DshApp.refreshLaunchToken` 自动换票并提示。原生侧自动刷新与回前台 nudge 由原生页改动承接。
+- **HostSwitcher 方案 A**：删除网页态胶囊、拖拽/位置记忆 `HostChipPos`（及 `HostChipPosTest`）、`onWebScreen`/`onPageLoaded`；保留底部主机弹层、健康记录、延迟探针、失败「换一台」、切换进度层；`STEP_LABELS` 的「③ 重新加载页面」改「③ 打开原生界面」，连接成功由 `onNativeOpened()` 标记完成。
+- **回前台 nudge**：`MainActivity.onResume` 保留 `nudgeTunnelOnForeground()`（`app.sshTunnel?.nudgeNow()` + `syncEventsClient()`）；原生页自身的回前台 nudge 由原生页同批接入。
+- **资源/Manifest**：删除 `RECORD_AUDIO`/`MODIFY_AUDIO_SETTINGS` 及语音相关注释；保留 `INTERNET`/`ACCESS_NETWORK_STATE`/`POST_NOTIFICATIONS`/`networkSecurityConfig`；FileProvider 保留（改用 `cache/shared` 给原生文件分享，`file_paths.xml` 由文件任务处理；MainActivity 拍照 capture 代码已删）。
+- **编译验证**：`:app:compileDebugKotlin` 在本任务改动范围内无报错（并行中的其它原生页文件若未就绪会产生无关错误，见集成报告）。
+
 ## 当前所有权（2026-12-18 收口后）
 
 | 职责 | 唯一所有者 | 说明 |
 |---|---|---|
 | SSH 建连 / 转发 / 真流量探针 / 稳态重连与退避 / nudge / 基址事件 | Rust `TunnelManager` | 每次拨号最多 3 次；稳态 5/15/45s 退避；`Base.changed` 跨清除记住上次基址 |
 | 初始失败后的自动重试序列（6 档 / 40 次 / 倒计时 / 取消） | Kotlin `DshApp` | 失败 manager 已关闭，此阶段不与 Rust supervisor 并发；后续可迁入 Rust |
-| 回前台 / 网络恢复触发 | Rust nudge（`DshApp` 转发） | `MainActivity` 不再自跑探针/强制重建；`Base` 更新即同步/唤醒事件流 |
+| 回前台 / 网络恢复触发 | Rust nudge（`DshApp` 转发） | `MainActivity.onResume` 保留 nudge + `syncEventsClient()`；原生页回前台 nudge 由原生页接入；不再自跑探针/强制重建 |
 | Token 刷新 | `DshApp.refreshLaunchToken` | 唯一入口；`TokenFetcher` 同步串行 + 真实 `remotePort` |
 | App 级事件流订阅 | `DshApp.syncEventsClient` | 加锁防重复；同基址 nudge 长退避，异基址重建订阅 |
-| 连接屏 / WebView / 401 / 页面加载重试 | `MainActivity`（观察者） | 不自行重建隧道；同 origin 推 `offline→online`，异 origin 由 `Base.changed` 重载且不抢屏 |
+| 连接屏（含诊断页） | `MainActivity`（观察者） | 不自行重建隧道；冷启动走 `StartupDecision`（auto-connect 标记 / 旧 url 迁移）；连接成功固定打开原生界面；诊断页挂 `root` |
+| 令牌失败 UX / 401 重取 | `NativeClientActivity`（1.5 步）+ `DshApp.refreshLaunchToken` | MainActivity 不再有网页令牌页；token 为空仍打开原生，由原生页自动换票/重试 |
 | `session/follow` / `$events` / 列表自动恢复 | `NativeClientActivity` | 断线后等隧道恢复，再重建 client/重开流；待审批提交在通道未就绪时提示 |
 | 审批 / 提问卡片 | `NativeClientActivity` | 真实 waterfall 渲染 + `$events/result` 回执；Host 重投 pending 按 eventId 去重 |
 
@@ -68,6 +84,7 @@
 
 - 初始失败退避序列迁入 Rust（`TunnelPolicy` / `Retry` 事件 + 快照）后删除 Kotlin `RETRY_*`/`retryTask`/`retryExecutor`；需保持倒计时、40 次上限、自动开屏与取消语义等价。
 - `DshApp` 统一 `PendingConnect`/`completeConnect`（当前仅自动重试成功路径统一走 `finishConnectedUi`）。
+- 原生页自动刷新 launch token 与回前台 nudge（与第六步配套，原生侧完成）。
 - Token：区分 API cookie 过期（用当前 token 重新 `/connect`）与 launch token 轮换（才重抓）；未验证候选不覆盖有效 token；`SshSession` 长锁优化。
 - 原生页：观察 `DshApp` 连接/Token 世代替代错误后 3s 自轮询；待审批卡片断开期间禁用态；首次列表加载失败自动重试。
 - 真机回归矩阵（当前为模拟器 + JVM CI 验证）。

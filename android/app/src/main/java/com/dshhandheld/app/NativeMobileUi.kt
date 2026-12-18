@@ -1,0 +1,1308 @@
+package com.dshhandheld.app
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import uniffi.dsh_core.DshStreamEvent
+
+// ── 共享数据模型（新移动 web 对齐 UI）────────────────────────────────────
+
+internal data class MobileModelOption(
+    val provider: String,
+    val id: String,
+    val name: String,
+    val efforts: List<String> = emptyList(),
+    val defaultEffort: String = "",
+    val badge: String = "",
+)
+
+internal data class MobileModelGroup(val id: String, val name: String, val models: List<MobileModelOption>)
+
+internal data class MobileModelChoice(val provider: String, val model: String, val name: String, val effort: String = "", val badge: String = "")
+
+internal data class MobilePermissionOption(val value: String, val name: String, val description: String = "")
+
+internal data class MobilePresetOption(val id: String, val name: String, val isDefault: Boolean = false)
+
+internal data class MobileBootstrap(
+    val themeMode: DshThemeMode = DshThemeMode.System,
+    val modelGroups: List<MobileModelGroup> = emptyList(),
+    val defaultModel: MobileModelChoice? = null,
+    val permissionOptions: List<MobilePermissionOption> = emptyList(),
+    val defaultPermission: String = "workspace-write",
+    val presets: List<MobilePresetOption> = emptyList(),
+    val defaultPreset: String = "ptc",
+)
+
+internal fun mobilePermissionLabel(value: String, options: List<MobilePermissionOption>): String {
+    options.firstOrNull { it.value == value }?.let { return it.name }
+    return when (value) {
+        "read-only" -> "仅可查看"
+        "workspace-write" -> "工作区内修改"
+        "danger-full-access" -> "完全权限"
+        else -> value.ifBlank { "工作区内修改" }
+    }
+}
+
+internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): MobileBootstrap {
+    var themeMode = DshThemeMode.System
+    var defaultPermission = "workspace-write"
+    var defaultPreset = "ptc"
+    runCatching {
+        val root = JSONObject(activity.rpcRaw("settings/describe", "{}"))
+        val namespaces = root.optJSONArray("namespaces") ?: JSONArray()
+        for (i in 0 until namespaces.length()) {
+            val ns = namespaces.optJSONObject(i) ?: continue
+            val name = ns.optString("ns")
+            val value = ns.optJSONObject("value") ?: continue
+            when (name) {
+                "ui-theme" -> themeMode = when (value.optString("preference")) {
+                    "light" -> DshThemeMode.Light
+                    "dark" -> DshThemeMode.Dark
+                    else -> DshThemeMode.System
+                }
+                "permission" -> value.optString("defaultPreset").takeIf { it.isNotBlank() }?.let { defaultPermission = it }
+                "agent-preset-registry" -> value.optString("selectedDefault").takeIf { it.isNotBlank() }?.let { defaultPreset = it }
+            }
+        }
+    }
+    var groups: List<MobileModelGroup> = emptyList()
+    var defaultModel: MobileModelChoice? = null
+    runCatching {
+        val catalog = JSONObject(activity.rpcRaw("models/catalog", "{}"))
+        val arr = catalog.optJSONArray("groups") ?: JSONArray()
+        val parsed = ArrayList<MobileModelGroup>()
+        for (i in 0 until arr.length()) {
+            val g = arr.optJSONObject(i) ?: continue
+            val gid = g.optString("id")
+            val modelsArr = g.optJSONArray("models") ?: JSONArray()
+            val models = ArrayList<MobileModelOption>()
+            for (j in 0 until modelsArr.length()) {
+                val m = modelsArr.optJSONObject(j) ?: continue
+                val reasoning = m.optJSONObject("reasoning")
+                val efforts = ArrayList<String>()
+                reasoning?.optJSONArray("efforts")?.let { list ->
+                    for (k in 0 until list.length()) list.optString(k).takeIf { it.isNotBlank() }?.let { efforts += it }
+                }
+                models += MobileModelOption(
+                    provider = gid,
+                    id = m.optString("id"),
+                    name = m.optString("name").ifBlank { m.optString("id") },
+                    efforts = efforts,
+                    defaultEffort = reasoning?.optString("defaultEffort", "").orEmpty(),
+                    badge = m.optString("badge", ""),
+                )
+            }
+            if (models.isNotEmpty()) parsed += MobileModelGroup(gid, g.optString("name").ifBlank { gid }, models)
+        }
+        groups = parsed
+        val d = catalog.optJSONObject("default")
+        if (d != null) {
+            val provider = d.optString("provider")
+            val model = d.optString("model")
+            val name = parsed.flatMap { it.models }.firstOrNull { it.provider == provider && it.id == model }?.name ?: model
+            defaultModel = MobileModelChoice(
+                provider,
+                model,
+                name,
+                d.optString("reasoningEffort", ""),
+                parsed.flatMap { it.models }.firstOrNull { it.provider == provider && it.id == model }?.badge.orEmpty(),
+            )
+        }
+    }
+    var permissions: List<MobilePermissionOption> = emptyList()
+    runCatching {
+        val cat = JSONObject(activity.rpcRaw("permissionPresets/catalog", "{}"))
+        val options = cat.optJSONArray("options") ?: JSONArray()
+        val parsed = ArrayList<MobilePermissionOption>()
+        for (i in 0 until options.length()) {
+            val o = options.optJSONObject(i) ?: continue
+            val v = o.optString("value")
+            if (v.isNotBlank()) parsed += MobilePermissionOption(v, o.optString("name").ifBlank { mobilePermissionLabel(v, emptyList()) }, o.optString("description", ""))
+        }
+        permissions = parsed
+        cat.optString("defaultPreset").takeIf { it.isNotBlank() }?.let { defaultPermission = it }
+    }
+    var presets: List<MobilePresetOption> = emptyList()
+    runCatching {
+        val list = JSONObject(activity.rpcRaw("agentPresets/list", "{}")).optJSONArray("presets") ?: JSONArray()
+        val parsed = ArrayList<MobilePresetOption>()
+        for (i in 0 until list.length()) {
+            val p = list.optJSONObject(i) ?: continue
+            val id = p.optString("id")
+            if (id.isBlank() || p.optBoolean("broken")) continue
+            val isDefault = p.optBoolean("isDefault")
+            parsed += MobilePresetOption(id, p.optString("name").ifBlank { id }, isDefault)
+            if (isDefault) defaultPreset = id
+        }
+        presets = parsed
+    }
+    return MobileBootstrap(themeMode, groups, defaultModel, permissions, defaultPermission, presets, defaultPreset)
+}
+
+// ── 根壳 ────────────────────────────────────────────────────────────────
+
+@Composable
+internal fun MobileDshRoot(activity: NativeClientActivity) {
+    var themeMode by remember { mutableStateOf(DshThemeMode.System) }
+    LaunchedEffect(Unit) {
+        val bootstrap = withContext(Dispatchers.IO) { runCatching { loadMobileBootstrap(activity) }.getOrNull() }
+        if (bootstrap != null) themeMode = bootstrap.themeMode
+    }
+    DshMobileTheme(themeMode) {
+        MobileDshApp(activity, themeMode) { themeMode = it }
+    }
+}
+
+private enum class MobileRightTab { Start, Files, Terminal }
+private enum class MobilePicker { Model, Permission, Workspace, Preset }
+
+@Composable
+private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode, onThemeModeChange: (DshThemeMode) -> Unit) {
+    val palette = LocalDshPalette.current
+    val scope = rememberCoroutineScope()
+    var sessions by remember { mutableStateOf<List<NativeSessionItem>>(emptyList()) }
+    var workspaces by remember { mutableStateOf<List<NativeWorkspace>>(emptyList()) }
+    var archivedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pinnedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var bootstrap by remember { mutableStateOf(MobileBootstrap()) }
+    var loading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var refreshKey by remember { mutableIntStateOf(0) }
+    var selectedSession by remember { mutableStateOf<NativeSessionItem?>(null) }
+    var modelChoice by remember { mutableStateOf<MobileModelChoice?>(null) }
+    var permissionChoice by remember { mutableStateOf("") }
+    var presetChoice by remember { mutableStateOf("ptc") }
+    var workspaceChoice by remember { mutableStateOf<NativeWorkspace?>(null) }
+    var picker by remember { mutableStateOf<MobilePicker?>(null) }
+    var drawerOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var automationOpen by remember { mutableStateOf(false) }
+    var jobsOpen by remember { mutableStateOf(false) }
+    var rightTab by remember { mutableStateOf<MobileRightTab?>(null) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            kotlinx.coroutines.delay(2600)
+            toast = null
+        }
+    }
+
+    LaunchedEffect(refreshKey) {
+        loading = true
+        loadError = null
+        try {
+            val result = withContext(Dispatchers.IO) {
+                val boot = runCatching { loadMobileBootstrap(activity) }.getOrDefault(MobileBootstrap())
+                boot to runCatching {
+                    val loaded = activity.loadSessions()
+                    val snap = runCatching { activity.loadWorkspaceSnapshot() }.getOrNull()
+                    val archived = snap?.optJSONArray("archivedSessionIds")?.let { a ->
+                        (0 until a.length()).mapNotNull { a.optString(it).takeIf { id -> id.isNotBlank() } }.toSet()
+                    } ?: emptySet()
+                    val pinned = snap?.optJSONArray("pinnedSessionIds")?.let { a ->
+                        (0 until a.length()).mapNotNull { a.optString(it).takeIf { id -> id.isNotBlank() } }.toSet()
+                    } ?: emptySet()
+                    val ws = ArrayList<NativeWorkspace>()
+                    snap?.optJSONArray("items")?.let { items ->
+                        for (i in 0 until items.length()) {
+                            val w = items.optJSONObject(i) ?: continue
+                            val id = w.optString("workspaceId")
+                            val ids = w.optJSONArray("sessionIds")?.let { arr ->
+                                (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }
+                            } ?: emptyList()
+                            val path = w.optString("path")
+                            val rawTitle = w.optString("title").trim()
+                            val title = if (rawTitle.isBlank() || rawTitle == "default-workspace" || rawTitle == path || rawTitle == id) "默认工作区" else rawTitle
+                            if (id.isNotBlank()) ws += NativeWorkspace(id, title, path, ids)
+                        }
+                    }
+                    if (ws.isEmpty()) ws += runCatching { activity.loadWorkspaces() }.getOrDefault(emptyList())
+                    Triple(loaded, ws, archived to pinned)
+                }.getOrThrow()
+            }
+            bootstrap = result.first
+            sessions = result.second.first
+            workspaces = result.second.second
+            archivedIds = result.second.third.first
+            pinnedIds = result.second.third.second
+            if (modelChoice == null) modelChoice = bootstrap.defaultModel
+            if (permissionChoice.isBlank()) permissionChoice = bootstrap.defaultPermission
+            if (presetChoice.isBlank()) presetChoice = bootstrap.defaultPreset
+            workspaceChoice = workspaceChoice?.let { old -> workspaces.firstOrNull { it.workspaceId == old.workspaceId } } ?: workspaces.firstOrNull()
+        } catch (t: Throwable) {
+            loadError = t.message ?: t.javaClass.simpleName
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(selectedSession?.sessionId) {
+        val session = selectedSession ?: return@LaunchedEffect
+        val groups = bootstrap.modelGroups
+        if (session.model.isNotBlank() && groups.isNotEmpty()) {
+            val found = groups.flatMap { g -> g.models.map { g to it } }.firstOrNull { (g, m) -> m.id == session.model && (session.modelProvider.isBlank() || g.id == session.modelProvider) }
+            if (found != null) modelChoice = MobileModelChoice(found.first.id, found.second.id, found.second.name, session.reasoningEffort, found.second.badge)
+        }
+        if (session.permission.isNotBlank()) permissionChoice = session.permission
+        if (session.agentPreset.isNotBlank()) presetChoice = session.agentPreset
+    }
+
+    fun refresh() { refreshKey++ }
+    fun showToast(message: String) { toast = message }
+    fun selectSession(item: NativeSessionItem) {
+        selectedSession = item
+        drawerOpen = false
+        rightTab = null
+        jobsOpen = false
+    }
+    fun applyModel(choice: MobileModelChoice) {
+        modelChoice = choice
+        val sid = selectedSession?.sessionId ?: return
+        scope.launch {
+            try {
+                val req = JSONObject()
+                    .put("sessionId", sid)
+                    .put("provider", choice.provider)
+                    .put("model", choice.model)
+                if (choice.effort.isNotBlank()) req.put("reasoningEffort", choice.effort)
+                withContext(Dispatchers.IO) { activity.rpcRaw("session/selectModel", JSONObject().put("request", req).toString()) }
+                showToast("已切换模型：${choice.name}${if (choice.effort.isNotBlank()) " · ${choice.effort}" else ""}")
+                refresh()
+            } catch (t: Throwable) {
+                showToast("切换模型失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+    fun applyPermission(value: String) {
+        permissionChoice = value
+        val sid = selectedSession?.sessionId ?: return
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    activity.rpcRaw("permissionPresets/set", JSONObject().put("request", JSONObject().put("sessionId", sid).put("preset", value)).toString())
+                }
+                showToast("权限已切换：${mobilePermissionLabel(value, bootstrap.permissionOptions)}")
+                refresh()
+            } catch (t: Throwable) {
+                showToast("切换权限失败（会话可能尚未激活）：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    BackHandler(enabled = settingsOpen || automationOpen || jobsOpen || rightTab != null || drawerOpen || selectedSession != null) {
+        when {
+            settingsOpen -> { settingsOpen = false; refresh() }
+            automationOpen -> automationOpen = false
+            jobsOpen -> jobsOpen = false
+            rightTab != null -> rightTab = null
+            drawerOpen -> drawerOpen = false
+            selectedSession != null -> selectedSession = null
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(palette.bgBase).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        when {
+            settingsOpen -> NativeSettingsScreen(activity, themeMode, onThemeModeChange) {
+                settingsOpen = false
+                refresh()
+            }
+            automationOpen -> NativeAutomationScreen(activity, onClose = { automationOpen = false; refresh() }, onOpenSession = { sid ->
+                scope.launch {
+                    val loaded = withContext(Dispatchers.IO) { runCatching { activity.loadSessions() }.getOrDefault(emptyList()) }
+                    sessions = loaded
+                    val item = loaded.firstOrNull { it.sessionId == sid } ?: NativeSessionItem(sid, sid, "", false, false, System.currentTimeMillis())
+                    automationOpen = false
+                    selectSession(item)
+                }
+            })
+            else -> {
+                if (loading && sessions.isEmpty()) {
+                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("正在加载…", color = palette.textTertiary, fontSize = 13.sp)
+                    }
+                } else if (loadError != null && sessions.isEmpty()) {
+                    Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text("加载失败", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(8.dp))
+                        Text(loadError ?: "", color = palette.textTertiary, fontSize = 13.sp, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(16.dp))
+                        MobButton("重试", onClick = { refresh() }, primary = true)
+                        Spacer(Modifier.height(8.dp))
+                        MobButton("返回连接屏", onClick = { activity.finish() }, primary = false)
+                    }
+                } else {
+                    val session = selectedSession
+                    if (session != null) {
+                        NativeMobileChatScreen(
+                            activity = activity,
+                            session = session,
+                            modelLabel = mobileModelLabel(modelChoice),
+                            modelBadge = mobileModelBadge(modelChoice),
+                            permissionLabel = mobilePermissionLabel(permissionChoice, bootstrap.permissionOptions),
+                            onModelClick = { picker = MobilePicker.Model },
+                            onPermissionClick = { picker = MobilePicker.Permission },
+                            onOpenDrawer = { drawerOpen = true },
+                            onOpenRightPanel = { rightTab = MobileRightTab.Start },
+                            onOpenJobs = { jobsOpen = true },
+                            onSessionsRefresh = { refresh() },
+                            onToast = { showToast(it) },
+                            onBackHome = { selectedSession = null },
+                        )
+                    } else {
+                        MobileHeroScreen(
+                            activity = activity,
+                            bootstrap = bootstrap,
+                            workspaces = workspaces,
+                            workspaceChoice = workspaceChoice,
+                            presetChoice = presetChoice,
+                            modelChoice = modelChoice,
+                            modelLabel = mobileModelLabel(modelChoice),
+                            permissionLabel = mobilePermissionLabel(permissionChoice, bootstrap.permissionOptions),
+                            onOpenDrawer = { drawerOpen = true },
+                            onOpenRightPanel = { rightTab = MobileRightTab.Start },
+                            onModelClick = { picker = MobilePicker.Model },
+                            onPermissionClick = { picker = MobilePicker.Permission },
+                            onWorkspaceClick = { picker = MobilePicker.Workspace },
+                            onPresetClick = { picker = MobilePicker.Preset },
+                            onCreated = { item -> refresh(); selectSession(item) },
+                            onToast = { showToast(it) },
+                        )
+                    }
+                    when (rightTab) {
+                        MobileRightTab.Start -> MobileRightPanelStart(
+                            hasSession = session != null,
+                            onClose = { rightTab = null },
+                            onOpenFiles = { if (session != null) rightTab = MobileRightTab.Files else showToast("请先打开一个会话，再浏览工作区文件") },
+                            onOpenTerminal = { if (session != null) rightTab = MobileRightTab.Terminal else showToast("请先打开一个会话，再新建终端") },
+                            onMoreTools = { showToast("插件市场/扩展页已精简，当前只保留原生核心功能") },
+                        )
+                        MobileRightTab.Files -> {
+                            val s = session
+                            if (s != null) NativeFilesPanel(activity, s.sessionId) { rightTab = null }
+                        }
+                        MobileRightTab.Terminal -> {
+                            val s = session
+                            if (s != null) NativeTerminalPanel(activity, s.sessionId, onClose = { rightTab = null })
+                        }
+                        null -> Unit
+                    }
+                    if (jobsOpen && session != null) {
+                        NativeJobsPanel(activity, session.sessionId) { jobsOpen = false }
+                    }
+                    if (drawerOpen) {
+                        NativeSessionDrawer(
+                            open = true,
+                            sessions = sessions,
+                            archivedIds = archivedIds,
+                            pinnedIds = pinnedIds,
+                            workspaces = workspaces,
+                            selectedSessionId = selectedSession?.sessionId,
+                            loading = loading,
+                            error = loadError,
+                            activity = activity,
+                            onDismiss = { drawerOpen = false },
+                            onNewChat = { drawerOpen = false; selectedSession = null; rightTab = null },
+                            onOpenSession = { item -> selectSession(item) },
+                            onOpenAutomation = { drawerOpen = false; automationOpen = true },
+                            onOpenSettings = { drawerOpen = false; settingsOpen = true },
+                            onSessionsChanged = { refresh() },
+                        )
+                    }
+                }
+            }
+        }
+        // 全局 toast
+        toast?.let { message ->
+            Box(Modifier.fillMaxSize().padding(bottom = 28.dp), contentAlignment = Alignment.BottomCenter) {
+                Text(
+                    message,
+                    color = if (palette.dark) palette.textPrimary else Color.White,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(if (palette.dark) palette.elevated else Color(0xE60F1115)).padding(horizontal = 14.dp, vertical = 9.dp),
+                )
+            }
+        }
+        // 全局选择器
+        picker?.let { kind ->
+            MobilePickerDialog(
+                kind = kind,
+                bootstrap = bootstrap,
+                workspaces = workspaces,
+                selectedModel = modelChoice,
+                selectedPermission = permissionChoice,
+                onDismiss = { picker = null },
+                onPickModel = { picker = null; applyModel(it) },
+                onPickPermission = { picker = null; applyPermission(it) },
+                onPickWorkspace = { picker = null; workspaceChoice = it },
+                onPickPreset = { picker = null; presetChoice = it.id; showToast("已选预设：${it.name}") },
+            )
+        }
+    }
+}
+
+internal fun mobileModelLabel(choice: MobileModelChoice?): String {
+    val c = choice ?: return "选择模型"
+    return c.name + if (c.effort.isNotBlank()) " ${c.effort}" else ""
+}
+
+internal fun mobileModelBadge(choice: MobileModelChoice?): String = choice?.badge.orEmpty()
+
+// ── 基础小控件（root 自用，避免依赖尚未生成的组件）───────────────────────
+
+@Composable
+internal fun MobIconButton(
+    iconRes: Int,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = LocalDshPalette.current.textSecondary,
+    background: Color = Color.Transparent,
+    size: Dp = 32.dp,
+    iconSize: Dp = 18.dp,
+) {
+    Box(
+        modifier = modifier.size(size).clip(RoundedCornerShape(10.dp)).background(background).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(iconRes), contentDescription, tint = tint.copy(alpha = if (enabled) 1f else 0.35f), modifier = Modifier.size(iconSize))
+    }
+}
+
+@Composable
+internal fun MobButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = true,
+    enabled: Boolean = true,
+    iconRes: Int? = null,
+    danger: Boolean = false,
+) {
+    val p = LocalDshPalette.current
+    val bg = when {
+        !enabled -> if (primary) p.primaryButton.copy(alpha = 0.35f) else Color.Transparent
+        primary -> p.primaryButton
+        else -> Color.Transparent
+    }
+    val fg = when {
+        !enabled -> p.textTertiary.copy(alpha = 0.6f)
+        primary -> p.primaryButtonText
+        danger -> p.error
+        else -> p.textPrimary
+    }
+    Row(
+        modifier = modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(bg)
+            .then(if (primary && enabled) Modifier else Modifier.border(1.dp, p.borderL3, RoundedCornerShape(12.dp)))
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (iconRes != null) {
+            Icon(painterResource(iconRes), null, tint = fg, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(text, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun MobChip(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconRes: Int? = null,
+    trailingChevron: Boolean = false,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    showText: Boolean = true,
+) {
+    val p = LocalDshPalette.current
+    Row(
+        modifier = modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(8.dp))
+            .background(if (selected) p.active else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 7.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (iconRes != null) {
+            Icon(painterResource(iconRes), null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
+            if (showText) Spacer(Modifier.width(4.dp))
+        }
+        if (showText) {
+            Text(text, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (trailingChevron) {
+            Icon(painterResource(R.drawable.lucide_ic_chevron_down), null, tint = p.textTertiary, modifier = Modifier.padding(start = 2.dp).size(13.dp))
+        }
+    }
+}
+
+@Composable
+internal fun MobTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = 4,
+    enabled: Boolean = true,
+    textSize: Int = 16,
+) {
+    val p = LocalDshPalette.current
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        textStyle = TextStyle(color = p.textPrimary, fontSize = textSize.sp, lineHeight = 24.sp),
+        cursorBrush = SolidColor(p.accent),
+        modifier = modifier,
+        decorationBox = { inner ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(placeholder, color = p.textTertiary, fontSize = textSize.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                inner()
+            }
+        },
+    )
+}
+
+@Composable
+internal fun MobCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        modifier = modifier.clip(shape).background(p.layer2).border(1.dp, p.borderL2, shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(16.dp),
+        content = content,
+    )
+}
+
+@Composable
+internal fun MobConfirmDialog(
+    title: String,
+    body: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    danger: Boolean = false,
+    extra: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val p = LocalDshPalette.current
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(p.scrim).padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(Modifier.fillMaxWidth().widthIn(max = 390.dp).clip(RoundedCornerShape(28.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(28.dp)).padding(24.dp)) {
+                Text(title, color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+                if (body.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(body, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+                }
+                if (extra != null) {
+                    Spacer(Modifier.height(10.dp))
+                    extra()
+                }
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    MobButton("取消", onClick = onDismiss, primary = false)
+                    Spacer(Modifier.width(8.dp))
+                    MobButton(confirmText, onClick = onConfirm, primary = !danger, danger = danger)
+                }
+            }
+        }
+    }
+}
+
+// ── Hero 首页 ───────────────────────────────────────────────────────────
+
+@Composable
+private fun MobileHeroScreen(
+    activity: NativeClientActivity,
+    bootstrap: MobileBootstrap,
+    workspaces: List<NativeWorkspace>,
+    workspaceChoice: NativeWorkspace?,
+    presetChoice: String,
+    modelChoice: MobileModelChoice?,
+    modelLabel: String,
+    permissionLabel: String,
+    onOpenDrawer: () -> Unit,
+    onOpenRightPanel: () -> Unit,
+    onModelClick: () -> Unit,
+    onPermissionClick: () -> Unit,
+    onWorkspaceClick: () -> Unit,
+    onPresetClick: () -> Unit,
+    onCreated: (NativeSessionItem) -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var pickedImage by remember { mutableStateOf<NativePickedImage?>(null) }
+    var pickedFile by remember { mutableStateOf<NativePickedFile?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val (pickImage, pickFile) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { img -> pickedImage = img }, onFile = { file -> pickedFile = file })
+    val presetName = when (presetChoice) {
+        "ptc" -> "PTC 模式"
+        "standard" -> "标准模式"
+        "chat" -> "聊天模式"
+        "minimal" -> "极简模式"
+        else -> bootstrap.presets.firstOrNull { it.id == presetChoice }?.name?.let { if (it.endsWith("模式")) it else "$it 模式" } ?: "PTC 模式"
+    }
+    val workspaceName = workspaceChoice?.title?.ifBlank { "默认工作区" } ?: "默认工作区"
+
+    fun send() {
+        if (sending) return
+        if (text.isBlank() && pickedImage == null && pickedFile == null) return
+        sending = true
+        error = null
+        val pendingText = text
+        val pendingImage = pickedImage
+        val pendingFile = pickedFile
+        scope.launch {
+            try {
+                val sessionId = withContext(Dispatchers.IO) { activity.createSession(workspaceChoice?.workspaceId) }
+                withContext(Dispatchers.IO) {
+                    // 新会话：应用已选 preset/模型（失败不阻断发送）
+                    runCatching { activity.rpcRaw("agentPresets/select", JSONObject().put("agentId", sessionId).put("agentPreset", presetChoice).toString()) }
+                    val selection = modelChoice
+                    if (selection != null) {
+                        val req = JSONObject().put("sessionId", sessionId).put("provider", selection.provider).put("model", selection.model)
+                        if (selection.effort.isNotBlank()) req.put("reasoningEffort", selection.effort)
+                        runCatching { activity.rpcRaw("session/selectModel", JSONObject().put("request", req).toString()) }
+                    }
+                }
+                var receipt: String? = null
+                if (pendingFile != null) {
+                    receipt = withContext(Dispatchers.IO) { activity.uploadFile(sessionId, pendingFile.base64, pendingFile.name) }
+                }
+                withContext(Dispatchers.IO) {
+                    if (pendingImage == null && receipt == null) {
+                        activity.sendPrompt(sessionId, pendingText)
+                    } else {
+                        activity.sendPromptContent(sessionId, buildPromptContentJson(pendingText, pendingImage, receipt), "queue")
+                    }
+                }
+                val title = pendingText.lineSequence().firstOrNull()?.trim()?.take(48)?.ifBlank { null } ?: "新会话"
+                val item = NativeSessionItem(
+                    sessionId = sessionId,
+                    title = title,
+                    cwd = workspaceChoice?.path.orEmpty(),
+                    running = true,
+                    blank = false,
+                    updatedAt = System.currentTimeMillis(),
+                    workingDirectory = workspaceChoice?.path.orEmpty(),
+                    modelProvider = modelChoice?.provider.orEmpty(),
+                    model = modelChoice?.model.orEmpty(),
+                    reasoningEffort = modelChoice?.effort.orEmpty(),
+                    permission = permissionLabel,
+                    agentPreset = presetChoice,
+                )
+                text = ""
+                pickedImage = null
+                pickedFile = null
+                onCreated(item)
+            } catch (t: Throwable) {
+                error = t.message ?: t.javaClass.simpleName
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(p.bgBase)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            MobIconButton(R.drawable.lucide_ic_panel_left, "打开侧边栏", onOpenDrawer)
+            MobIconButton(R.drawable.lucide_ic_panel_right, "打开右侧边栏", onOpenRightPanel)
+        }
+        Spacer(Modifier.weight(1f))
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_dsh_whale), null, tint = p.textPrimary, modifier = Modifier.size(width = 34.dp, height = 26.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("探索未至之境", color = p.textPrimary, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(8.dp))
+                Text("预览版", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(p.accent.copy(alpha = 0.10f)).padding(horizontal = 6.dp, vertical = 2.dp))
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                MobChip(workspaceName, onWorkspaceClick, iconRes = R.drawable.lucide_ic_folder, trailingChevron = true)
+                MobChip(presetName, onPresetClick, iconRes = R.drawable.lucide_ic_plugin, trailingChevron = true)
+                Spacer(Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(10.dp))
+            MobileComposer(
+                text = text,
+                onTextChange = { text = it },
+                pickedImage = pickedImage,
+                pickedFile = pickedFile,
+                onPickImage = pickImage,
+                onPickFile = pickFile,
+                onClearImage = { pickedImage = null },
+                onClearFile = { pickedFile = null },
+                modelLabel = modelLabel,
+                modelBadge = mobileModelBadge(modelChoice),
+                onModelClick = onModelClick,
+                permissionLabel = permissionLabel,
+                onPermissionClick = onPermissionClick,
+                running = false,
+                sending = sending,
+                onSend = { send() },
+                onStop = {},
+            )
+            if (error != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(error ?: "", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+        }
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+// ── 右栏「开始」指南 ────────────────────────────────────────────────────
+
+@Composable
+private fun MobileRightPanelStart(
+    hasSession: Boolean,
+    onClose: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onMoreTools: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxSize().background(p.bgBase)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            MobIconButton(R.drawable.lucide_ic_x, "关闭", onClose)
+            Spacer(Modifier.weight(1f))
+            Text("开始", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(32.dp))
+        }
+        Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+            Column(Modifier.fillMaxWidth().widthIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(painterResource(R.drawable.lucide_ic_compass), null, tint = p.textDimmed, modifier = Modifier.align(Alignment.CenterHorizontally).size(44.dp))
+                Spacer(Modifier.height(8.dp))
+                RightGuideCard(R.drawable.lucide_ic_folder_open, "工作区文件", "浏览会话工作区的文件", enabled = hasSession, onClick = onOpenFiles)
+                RightGuideCard(R.drawable.lucide_ic_terminal, "新建终端", "在会话工作区运行命令", enabled = hasSession, onClick = onOpenTerminal)
+                RightGuideCard(R.drawable.lucide_ic_ellipsis, "更多工具", "", enabled = true, onClick = onMoreTools)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RightGuideCard(iconRes: Int, title: String, subtitle: String, enabled: Boolean, onClick: () -> Unit) {
+    val p = LocalDshPalette.current
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(20.dp))
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(iconRes), null, tint = if (enabled) p.textSecondary else p.textCaption, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(title, color = if (enabled) p.textPrimary else p.textTertiary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            if (subtitle.isNotBlank()) Text(subtitle, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+        }
+    }
+}
+
+@Composable
+private fun MobileModelChip(label: String, badge: String, onClick: () -> Unit) {
+    val p = LocalDshPalette.current
+    Row(
+        modifier = Modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (badge.isNotBlank()) {
+            Text(
+                badge,
+                color = p.accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(p.accent.copy(alpha = 0.12f)).padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            label,
+            color = p.textPrimary,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Icon(painterResource(R.drawable.lucide_ic_chevron_down), null, tint = p.textTertiary, modifier = Modifier.padding(start = 2.dp).size(13.dp))
+    }
+}
+
+// ── Composer（Hero 与 Chat 共用）────────────────────────────────────────
+
+@Composable
+internal fun MobileComposer(
+    text: String,
+    onTextChange: (String) -> Unit,
+    pickedImage: NativePickedImage?,
+    pickedFile: NativePickedFile?,
+    onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onClearImage: () -> Unit,
+    onClearFile: () -> Unit,
+    modelLabel: String,
+    modelBadge: String,
+    onModelClick: () -> Unit,
+    permissionLabel: String,
+    onPermissionClick: () -> Unit,
+    running: Boolean,
+    sending: Boolean,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "描述你想要构建的内容, / 调用指令, @ 文件或对话",
+) {
+    val p = LocalDshPalette.current
+    var attachMenu by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(28.dp)
+    val hasDraft = text.isNotBlank() || pickedImage != null || pickedFile != null
+    Column(modifier.fillMaxWidth().clip(shape).background(p.inputMajor).border(1.dp, p.borderL2, shape).padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 8.dp)) {
+        if (pickedImage != null || pickedFile != null) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pickedImage?.let { img ->
+                    Row(Modifier.clip(RoundedCornerShape(10.dp)).background(p.selector).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.lucide_ic_image), null, tint = p.textSecondary, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(img.name, color = p.textPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+                        Spacer(Modifier.width(4.dp))
+                        MobIconButton(R.drawable.lucide_ic_x, "移除图片", onClearImage, size = 22.dp, iconSize = 12.dp, tint = p.textTertiary)
+                    }
+                }
+                pickedFile?.let { file ->
+                    Row(Modifier.clip(RoundedCornerShape(10.dp)).background(p.selector).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.lucide_ic_file_text), null, tint = p.textSecondary, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(file.name, color = p.textPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp))
+                        Spacer(Modifier.width(4.dp))
+                        MobIconButton(R.drawable.lucide_ic_x, "移除文件", onClearFile, size = 22.dp, iconSize = 12.dp, tint = p.textTertiary)
+                    }
+                }
+            }
+        }
+        MobTextField(
+            value = text,
+            onValueChange = onTextChange,
+            placeholder = placeholder,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 168.dp),
+            singleLine = false,
+            maxLines = 8,
+            textSize = 16,
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            MobIconButton(R.drawable.lucide_ic_plus, "添加文件或调用指令", { attachMenu = true }, size = 36.dp, iconSize = 18.dp, tint = p.textPrimary, background = p.selector)
+            Spacer(Modifier.width(4.dp))
+            MobChip(permissionLabel, onPermissionClick, iconRes = R.drawable.lucide_ic_shield_alert, trailingChevron = true, showText = false)
+            Spacer(Modifier.width(4.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                MobileModelChip(modelLabel, modelBadge, onModelClick)
+            }
+            Spacer(Modifier.width(6.dp))
+            val stopMode = running && !hasDraft
+            Box(
+                Modifier.size(36.dp).clip(CircleShape)
+                    .background(if (stopMode || hasDraft) p.infoFill else p.infoFill.copy(alpha = 0.38f))
+                    .clickable(enabled = !sending && (stopMode || hasDraft), onClick = { if (stopMode) onStop() else onSend() }),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (sending && !stopMode) {
+                    CircularProgressIndicator(color = p.onAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                } else {
+                    Icon(painterResource(if (stopMode) R.drawable.lucide_ic_square else R.drawable.lucide_ic_arrow_up), if (stopMode) "停止" else "发送", tint = p.onAccent, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+    if (attachMenu) {
+        Dialog(onDismissRequest = { attachMenu = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize().background(p.scrim).padding(24.dp), contentAlignment = Alignment.BottomCenter) {
+                Column(Modifier.fillMaxWidth().widthIn(max = 420.dp).clip(RoundedCornerShape(20.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(8.dp)) {
+                    AttachMenuItem(R.drawable.lucide_ic_image, "添加图片", "从相册选择图片发送") { attachMenu = false; onPickImage() }
+                    AttachMenuItem(R.drawable.lucide_ic_file_text, "添加文件", "选择文件上传并发送") { attachMenu = false; onPickFile() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachMenuItem(iconRes: Int, title: String, subtitle: String, onClick: () -> Unit) {
+    val p = LocalDshPalette.current
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(iconRes), null, tint = p.textSecondary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(title, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = p.textTertiary, fontSize = 11.sp)
+        }
+    }
+}
+
+// ── 图片/文件选择器 ────────────────────────────────────────────────────
+
+@Composable
+internal fun rememberMobileAttachmentPickers(
+    activity: NativeClientActivity,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onError: (String) -> Unit,
+    onImage: (NativePickedImage) -> Unit,
+    onFile: (NativePickedFile) -> Unit,
+): Pair<() -> Unit, () -> Unit> {
+    val context = LocalContext.current
+    val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val picked = withContext(Dispatchers.IO) {
+                        val resolver = context.contentResolver
+                        val mime = resolver.getType(uri)?.lowercase() ?: "image/jpeg"
+                        if (mime !in setOf("image/png", "image/jpeg", "image/webp", "image/gif")) throw IllegalArgumentException("不支持的图片类型：$mime")
+                        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("无法读取所选图片")
+                        if (bytes.size > 4 * 1024 * 1024) throw IllegalArgumentException("图片超过 4MB 上限")
+                        val rawName = mobileDisplayName(context, uri)?.take(100)
+                        val ext = mime.substringAfter('/', "jpeg").let { if (it == "jpeg") "jpg" else it.take(5) }
+                        val looksLikeMediaId = rawName != null && rawName.contains('.') && rawName.substringBeforeLast('.').isNotEmpty() && rawName.substringBeforeLast('.').all { it.isDigit() }
+                        val name = if (rawName.isNullOrBlank() || looksLikeMediaId) "image.$ext" else rawName
+                        NativePickedImage(mime, Base64.encodeToString(bytes, Base64.NO_WRAP), name)
+                    }
+                    onImage(picked)
+                } catch (ce: CancellationException) { throw ce } catch (t: Throwable) { onError("选择图片失败：${t.message ?: t.javaClass.simpleName}") }
+            }
+        }
+    }
+    val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val picked = withContext(Dispatchers.IO) {
+                        val resolver = context.contentResolver
+                        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("无法读取所选文件")
+                        if (bytes.size > 4 * 1024 * 1024) throw IllegalArgumentException("文件超过 4MB 上限")
+                        val name = mobileDisplayName(context, uri)?.take(120) ?: uri.lastPathSegment?.substringAfterLast('/')?.take(120) ?: "file"
+                        NativePickedFile(name, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                    }
+                    onFile(picked)
+                } catch (ce: CancellationException) { throw ce } catch (t: Throwable) { onError("选择文件失败：${t.message ?: t.javaClass.simpleName}") }
+            }
+        }
+    }
+    return { imageLauncher.launch("image/*") } to { fileLauncher.launch("*/*") }
+}
+
+private fun mobileDisplayName(context: Context, uri: Uri): String? = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+    }
+}.getOrNull()
+
+internal fun buildPromptContentJson(text: String, image: NativePickedImage?, receiptId: String?): String {
+    val parts = JSONArray()
+    if (text.isNotBlank()) parts.put(JSONObject().put("type", "text").put("text", text))
+    if (image != null) parts.put(JSONObject().put("type", "image").put("mediaType", image.mime).put("data", image.base64).put("name", image.name))
+    if (!receiptId.isNullOrBlank()) parts.put(JSONObject().put("type", "file").put("receiptId", receiptId))
+    return parts.toString()
+}
+
+// ── 选择器弹层 ─────────────────────────────────────────────────────────
+
+@Composable
+private fun MobilePickerDialog(
+    kind: MobilePicker,
+    bootstrap: MobileBootstrap,
+    workspaces: List<NativeWorkspace>,
+    selectedModel: MobileModelChoice?,
+    selectedPermission: String,
+    onDismiss: () -> Unit,
+    onPickModel: (MobileModelChoice) -> Unit,
+    onPickPermission: (String) -> Unit,
+    onPickWorkspace: (NativeWorkspace) -> Unit,
+    onPickPreset: (MobilePresetOption) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    var search by remember(kind) { mutableStateOf("") }
+    var chosenModel by remember(kind) { mutableStateOf<MobileModelOption?>(null) }
+    var dangerousConfirm by remember(kind) { mutableStateOf<String?>(null) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(p.scrim).padding(horizontal = 16.dp, vertical = 32.dp), contentAlignment = Alignment.Center) {
+            Column(Modifier.fillMaxWidth().widthIn(max = 420.dp).clip(RoundedCornerShape(20.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp)) {
+                val title = when (kind) {
+                    MobilePicker.Model -> if (chosenModel == null) "模型" else "推理等级"
+                    MobilePicker.Permission -> "权限预设"
+                    MobilePicker.Workspace -> "工作区"
+                    MobilePicker.Preset -> "Agent 预设"
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    MobIconButton(R.drawable.lucide_ic_x, "关闭", onDismiss)
+                }
+                Spacer(Modifier.height(8.dp))
+                when (kind) {
+                    MobilePicker.Model -> {
+                        val chosen = chosenModel
+                        if (chosen == null) {
+                            MobTextField(search, { search = it }, "搜索模型", Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.selector).padding(horizontal = 12.dp, vertical = 8.dp), textSize = 16)
+                            Spacer(Modifier.height(8.dp))
+                            Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                                bootstrap.modelGroups.forEach { group ->
+                                    val models = group.models.filter { search.isBlank() || it.name.contains(search, true) || it.id.contains(search, true) }
+                                    if (models.isNotEmpty()) {
+                                        Text(group.name.uppercase(), color = p.textTertiary, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp))
+                                        models.forEach { m ->
+                                            val selected = selectedModel?.provider == group.id && selectedModel.model == m.id
+                                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) p.active else Color.Transparent).clickable {
+                                                if (m.efforts.size > 1) chosenModel = m else onPickModel(MobileModelChoice(group.id, m.id, m.name, m.defaultEffort.ifBlank { m.efforts.firstOrNull().orEmpty() }, m.badge))
+                                            }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(m.name, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    if (m.id != m.name) Text(m.id, color = p.textTertiary, fontSize = 11.sp)
+                                                }
+                                                if (selected) Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.accent, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val provider = chosen.provider
+                            val efforts = chosen.efforts.ifEmpty { listOf("") }
+                            Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                                Text(chosen.name, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 6.dp))
+                                efforts.forEach { effort ->
+                                    val selected = (selectedModel?.provider == provider && selectedModel.model == chosen.id && selectedModel.effort == effort)
+                                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) p.active else Color.Transparent).clickable { onPickModel(MobileModelChoice(provider, chosen.id, chosen.name, effort, chosen.badge)) }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(effort.ifBlank { "默认" }, color = p.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                        if (selected) Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.accent, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MobilePicker.Permission -> {
+                        val confirming = dangerousConfirm
+                        if (confirming != null) {
+                            Text("使用完全权限后，命令可读写工作区外文件且不再逐次审批。确认切换吗？", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+                            Spacer(Modifier.height(14.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                MobButton("取消", onClick = { dangerousConfirm = null }, primary = false)
+                                Spacer(Modifier.width(8.dp))
+                                MobButton("确认切换", onClick = { onPickPermission(confirming) }, primary = true, danger = true)
+                            }
+                        } else {
+                            Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                                bootstrap.permissionOptions.ifEmpty { listOf(MobilePermissionOption("workspace-write", "工作区内修改")) }.forEach { opt ->
+                                    val selected = selectedPermission == opt.value
+                                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) p.active else Color.Transparent).clickable {
+                                        if (opt.value == "danger-full-access") dangerousConfirm = opt.value else onPickPermission(opt.value)
+                                    }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(opt.name, color = if (opt.value == "danger-full-access") p.error else p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                            if (opt.description.isNotBlank()) Text(opt.description, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+                                        }
+                                        if (selected) Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.accent, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MobilePicker.Workspace -> {
+                        Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                            workspaces.ifEmpty { listOf(NativeWorkspace("", "默认工作区", "")) }.forEach { w ->
+                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPickWorkspace(w) }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(painterResource(R.drawable.lucide_ic_folder), null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(w.title.ifBlank { "默认工作区" }, color = p.textPrimary, fontSize = 14.sp)
+                                        if (w.path.isNotBlank()) Text(w.path, color = p.textTertiary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MobilePicker.Preset -> {
+                        Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                            bootstrap.presets.forEach { preset ->
+                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPickPreset(preset) }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(preset.name, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        Text(preset.id, color = p.textTertiary, fontSize = 11.sp)
+                                    }
+                                    if (preset.isDefault) Text("默认", color = p.accent, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier) {
+    val p = LocalDshPalette.current
+    val colors = com.mikepenz.markdown.m3.markdownColor(
+        text = p.textPrimary,
+        codeBackground = p.codeBg,
+        inlineCodeBackground = p.inlineCodeBg,
+        dividerColor = p.borderL2,
+        tableBackground = p.layer1,
+    )
+    val base = TextStyle(fontSize = 14.sp, lineHeight = 24.sp, color = p.textPrimary)
+    val typography = com.mikepenz.markdown.m3.markdownTypography(
+        h1 = TextStyle(fontSize = 21.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, color = p.textPrimary),
+        h2 = TextStyle(fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, color = p.textPrimary),
+        h3 = TextStyle(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, color = p.textPrimary),
+        h4 = TextStyle(fontSize = 14.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary),
+        h5 = TextStyle(fontSize = 14.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary),
+        h6 = TextStyle(fontSize = 13.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = p.textTertiary),
+        text = base,
+        paragraph = base,
+        ordered = base,
+        bullet = base,
+        list = base,
+        quote = base.copy(color = p.textSecondary, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
+        code = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 19.sp, color = p.textSecondary),
+        inlineCode = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 13.sp, lineHeight = 22.sp, color = p.textPrimary),
+        table = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, color = p.textSecondary),
+        textLink = androidx.compose.ui.text.TextLinkStyles(style = androidx.compose.ui.text.SpanStyle(color = p.accent, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)),
+    )
+    val padding = com.mikepenz.markdown.model.markdownPadding(
+        block = 7.dp,
+        list = 4.dp,
+        listItemTop = 2.dp,
+        listItemBottom = 2.dp,
+        listIndent = 12.dp,
+        codeBlock = PaddingValues(0.dp),
+        blockQuote = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        blockQuoteText = PaddingValues(vertical = 2.dp),
+        blockQuoteBar = PaddingValues.Absolute(left = 2.dp, top = 2.dp, right = 2.dp, bottom = 2.dp),
+    )
+    val dimens = com.mikepenz.markdown.model.markdownDimens(
+        dividerThickness = 1.dp,
+        codeBackgroundCornerSize = 12.dp,
+        blockQuoteThickness = 2.dp,
+        tableCellPadding = 10.dp,
+        tableCornerSize = 10.dp,
+    )
+    com.mikepenz.markdown.m3.Markdown(
+        content = text,
+        modifier = modifier.fillMaxWidth(),
+        colors = colors,
+        typography = typography,
+        padding = padding,
+        dimens = dimens,
+        components = com.mikepenz.markdown.compose.components.markdownComponents(
+            codeFence = { com.mikepenz.markdown.compose.elements.MarkdownHighlightedCodeFence(content = it.content, node = it.node, style = it.typography.code, showHeader = true) },
+            codeBlock = { com.mikepenz.markdown.compose.elements.MarkdownHighlightedCodeBlock(content = it.content, node = it.node, style = it.typography.code, showHeader = true) },
+        ),
+    )
+}
+
+@Composable
+internal fun MobileAttachmentImage(activity: NativeClientActivity, sessionId: String, ref: NativeImageRef, modifier: Modifier = Modifier) {
+    var bitmap by remember(ref.attachmentJson) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(sessionId, ref.attachmentJson) {
+        bitmap = withContext(Dispatchers.IO) { runCatching { activity.loadImage(sessionId, ref.attachmentJson) }.getOrNull() }
+    }
+    val loaded = bitmap
+    if (loaded != null) {
+        androidx.compose.foundation.Image(
+            bitmap = loaded.asImageBitmap(),
+            contentDescription = ref.name.ifBlank { "图片" },
+            modifier = modifier.widthIn(max = 290.dp).requiredWidth(260.dp).heightIn(max = 240.dp).clip(RoundedCornerShape(16.dp)),
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+        )
+    } else {
+        Text("图片加载中…", color = LocalDshPalette.current.textTertiary, fontSize = 11.sp, modifier = modifier.padding(top = 4.dp))
+    }
+}

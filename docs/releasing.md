@@ -40,12 +40,13 @@ Android 不允许覆盖安装，必须先卸载旧版（已保存的连接配置
 | `androidx.core:core-ktx` | Apache-2.0 | Gradle 依赖 |
 | Compose / activity-compose / coroutines | Apache-2.0 | Gradle 依赖 |
 | JNA (`net.java.dev.jna:jna`) | Apache-2.0 / LGPL-2.1 双许可 | Gradle 依赖 |
+| `com.github.termux.termux-app:terminal-emulator:0.118.1` | Apache-2.0 | Gradle 依赖（JitPack，仅纯 Java VT 状态机；`libtermux.so` 已从 APK 排除，不引入 `termux-shared`/GPL-only 文件/本地 PTY）；许可证文本见 `android/app/src/main/assets/licenses/Termux-terminal-emulator-Apache-2.0.txt` |
 | Rust 核心及其 crates | 本项目 GPL-3.0；第三方 crates 各自声明 | `rust/Cargo.lock`、`libdsh_core.so` |
 
-dsh 网页本身**不在 APK 里** —— 它跑在电脑上，由 WebView 加载。
+电脑上的 dsh web **不在 APK 里**：App 通过 Rust SSH 隧道 + Remote API 访问它，**不再用 WebView 加载网页**（WebView 降级壳已于 2026-12-18 整体移除）。
 手机端适配层的注入前后移除过多轮：2026-09-25 首次移除，2026-10-08 以纯注入恢复，
 2026-10-15 再次移除；2026-10-30 曾以 App 侧注入短暂恢复，**2026-11-05 起彻底零注入**
-（最后一轮见 `docs/handheld-injection-sidebar.md`）。更早 vendored 的第三方
+（最后一轮见 `docs/handheld-injection-sidebar.md`）；2026-12-18 移除 WebView 壳。更早 vendored 的第三方
 dsh-web-mobile 及其许可证已于 2026-09-13 删除。
 
 ### Dropbear 移除

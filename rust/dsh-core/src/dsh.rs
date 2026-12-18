@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use reqwest::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
+use reqwest::header::{CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
@@ -477,6 +477,23 @@ impl DshStream {
     pub fn shutdown(&self) {
         self.cancel_stream();
     }
+
+    /// Send one client->Host item on this duplex stream (e.g. terminal write/resize/ack).
+    pub fn send_item(&self, value_json: String) -> Result<(), DshError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(fail("stream is closed"));
+        }
+        let value: Value = serde_json::from_str(&value_json)
+            .map_err(|e| fail(format!("invalid stream item JSON: {e}")))?;
+        let message = json!({
+            "type": "item",
+            "streamId": self.stream_id,
+            "value": value,
+        });
+        self.ws_tx
+            .send(Message::Text(message.to_string().into()))
+            .map_err(|_| fail("stream mux socket is closed"))
+    }
 }
 #[uniffi::export]
 impl DshClient {
@@ -792,6 +809,147 @@ impl DshClient {
             ws_tx,
             _runtime: runtime,
         }))
+    }
+
+    /// Like `rpc` but returns the full server `result` object (`{ok,value}` or `{ok:false,error}`)
+    /// so callers can inspect structured error details (e.g. workspace/session-active activity).
+    pub fn rpc_envelope(&self, method: String, args_json: String) -> Result<String, DshError> {
+        let method = method.trim().trim_start_matches('/').to_string();
+        if method.is_empty() || method.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+            return Err(fail(format!("invalid Remote method: {method}")));
+        }
+        let args: Value = serde_json::from_str(&args_json)
+            .map_err(|e| fail(format!("invalid args JSON: {e}")))?;
+        if !args.is_object() {
+            return Err(fail("Remote args must be a JSON object"));
+        }
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let rpc_id = uuid::Uuid::new_v4().to_string();
+        let message = json!({
+            "type": "client-request",
+            "rpcId": rpc_id,
+            "method": method,
+            "payload": { "args": args },
+        });
+        let endpoint = format!("{}/api/{}", guard.base, method);
+        let response = guard
+            .runtime
+            .block_on(async {
+                guard
+                    .client
+                    .post(&endpoint)
+                    .header(CONTENT_TYPE, "application/json")
+                    .header(COOKIE, &guard.cookie)
+                    .json(&message)
+                    .send()
+                    .await
+            })
+            .map_err(|e| fail(format!("RPC transport failed: {e}")))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(fail(format!("RPC HTTP {}", status.as_u16())));
+        }
+        let body: Value = guard
+            .runtime
+            .block_on(response.json::<Value>())
+            .map_err(|e| fail(format!("invalid RPC response JSON: {e}")))?;
+        let envelope_type = body.get("type").and_then(Value::as_str);
+        let returned_id = body.get("rpcId").and_then(Value::as_str);
+        if envelope_type != Some("server-response") || returned_id != Some(rpc_id.as_str()) {
+            return Err(fail("invalid server-response envelope"));
+        }
+        let result = body
+            .get("result")
+            .ok_or_else(|| fail("server-response missing result"))?;
+        Ok(result.to_string())
+    }
+
+    /// Download an absolute workspace/media file through `GET /api/file?path=...&v=...`
+    /// using the API session cookie; follows one same-base redirect to refresh the version.
+    /// Returns `{dest, bytes, contentType}` JSON after writing `dest_path` atomically.
+    pub fn download_file(
+        &self,
+        absolute_path: String,
+        version: String,
+        dest_path: String,
+        max_bytes: i64,
+    ) -> Result<String, DshError> {
+        if absolute_path.trim().is_empty() || absolute_path.contains('\0') {
+            return Err(fail("invalid download path"));
+        }
+        if dest_path.trim().is_empty() || dest_path.contains('\0') {
+            return Err(fail("invalid destination path"));
+        }
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let build_url = |version: &str| -> Result<reqwest::Url, DshError> {
+            let mut url = reqwest::Url::parse(&format!("{}/api/file", guard.base))
+                .map_err(|e| fail(format!("invalid base URL: {e}")))?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("path", &absolute_path);
+                if !version.is_empty() {
+                    pairs.append_pair("v", version);
+                }
+            }
+            Ok(url)
+        };
+        let mut url = build_url(&version)?;
+        let mut response = None;
+        for _ in 0..2 {
+            let resp = guard
+                .runtime
+                .block_on(async {
+                    guard
+                        .client
+                        .get(url.clone())
+                        .header(COOKIE, &guard.cookie)
+                        .send()
+                        .await
+                })
+                .map_err(|e| fail(format!("file download failed: {e}")))?;
+            if resp.status() == StatusCode::FOUND || resp.status() == StatusCode::SEE_OTHER {
+                if let Some(location) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) {
+                    url = reqwest::Url::parse(location)
+                        .or_else(|_| reqwest::Url::parse(&format!("{}/{}", guard.base, location.trim_start_matches('/'))))
+                        .map_err(|e| fail(format!("invalid redirect URL: {e}")))?;
+                    if url.origin().ascii_serialization() != reqwest::Url::parse(&guard.base)
+                        .map(|u| u.origin().ascii_serialization())
+                        .unwrap_or_default()
+                    {
+                        return Err(fail("file download redirected to a different origin"));
+                    }
+                    continue;
+                }
+            }
+            response = Some(resp);
+            break;
+        }
+        let response = response.ok_or_else(|| fail("file download redirect without location"))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(fail(format!("file download HTTP {}", status.as_u16())));
+        }
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let bytes = guard
+            .runtime
+            .block_on(response.bytes())
+            .map_err(|e| fail(format!("file download read failed: {e}")))?;
+        if max_bytes > 0 && bytes.len() as i64 > max_bytes {
+            return Err(fail(format!("file download exceeds {max_bytes} bytes")));
+        }
+        let dest = std::path::PathBuf::from(&dest_path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| fail(format!("create download dir failed: {e}")))?;
+        }
+        let tmp = dest.with_extension("part");
+        std::fs::write(&tmp, &bytes).map_err(|e| fail(format!("write download failed: {e}")))?;
+        std::fs::rename(&tmp, &dest).map_err(|e| fail(format!("finalize download failed: {e}")))?;
+        Ok(json!({ "dest": dest_path, "bytes": bytes.len(), "contentType": content_type }).to_string())
     }
 }
 

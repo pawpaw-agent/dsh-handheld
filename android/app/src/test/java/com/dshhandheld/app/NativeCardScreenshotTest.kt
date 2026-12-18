@@ -2,6 +2,7 @@ package com.dshhandheld.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -43,12 +44,12 @@ class NativeCardScreenshotTest {
     @Test
     fun approvalCard() {
         captureRoboImage("src/test/screenshots/approval_card.png", roborazziOptions = roborazziOptions) {
-            DshTheme {
+            DshMobileTheme(DshThemeMode.Light) {
                 Column(
-                    Modifier.fillMaxSize().background(DshColors.BgBase).padding(16.dp),
+                    Modifier.fillMaxSize().background(LocalDshPalette.current.bgBase).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    ApprovalCard(NativeInteraction("evt-1", "approval/request", approval)) {}
+                    MobileApprovalTakeover(NativeInteraction("evt-1", "approval/request", approval), busy = false) {}
                 }
             }
         }
@@ -57,12 +58,12 @@ class NativeCardScreenshotTest {
     @Test
     fun questionCard() {
         captureRoboImage("src/test/screenshots/question_card.png", roborazziOptions = roborazziOptions) {
-            DshTheme {
+            DshMobileTheme(DshThemeMode.Light) {
                 Column(
-                    Modifier.fillMaxSize().background(DshColors.BgBase).padding(16.dp),
+                    Modifier.fillMaxSize().background(LocalDshPalette.current.bgBase).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    QuestionCard(NativeInteraction("evt-2", "user-questions/request", questions)) {}
+                    MobileQuestionTakeover(NativeInteraction("evt-2", "user-questions/request", questions), busy = false) {}
                 }
             }
         }

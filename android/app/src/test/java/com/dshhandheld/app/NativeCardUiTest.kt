@@ -38,11 +38,11 @@ class NativeCardUiTest {
     fun approvalCard_allowOnce_emitsAllowedOnce() {
         var answer: String? = null
         composeRule.setContent {
-            DshTheme {
-                ApprovalCard(NativeInteraction("evt-1", "approval/request", approvalRequest())) { answer = it }
+            DshMobileTheme {
+                MobileApprovalTakeover(NativeInteraction("evt-1", "approval/request", approvalRequest()), busy = false) { answer = it }
             }
         }
-        composeRule.onNodeWithText("需要你的批准").assertIsDisplayed()
+        composeRule.onNodeWithText("等待审批").assertIsDisplayed()
         composeRule.onNodeWithText("bash").assertIsDisplayed()
         composeRule.onNodeWithText("允许一次").assertIsDisplayed()
         composeRule.onNodeWithTag("approval-allow").performClick()
@@ -54,8 +54,8 @@ class NativeCardUiTest {
     fun approvalCard_reject_emitsRejected() {
         var answer: String? = null
         composeRule.setContent {
-            DshTheme {
-                ApprovalCard(NativeInteraction("evt-2", "approval/request", approvalRequest("deny me"))) { answer = it }
+            DshMobileTheme {
+                MobileApprovalTakeover(NativeInteraction("evt-2", "approval/request", approvalRequest("deny me")), busy = false) { answer = it }
             }
         }
         composeRule.onNodeWithText("deny me").assertIsDisplayed()
@@ -71,8 +71,8 @@ class NativeCardUiTest {
             """{"questions":[{"id":"q1","question":"请选择一个选项","header":"卡片测试","options":[{"label":"选项 A","description":"第一个"},{"label":"选项 B","description":"第二个"}]}]}""",
         )
         composeRule.setContent {
-            DshTheme {
-                QuestionCard(NativeInteraction("evt-3", "user-questions/request", request)) { submitted = it }
+            DshMobileTheme {
+                MobileQuestionTakeover(NativeInteraction("evt-3", "user-questions/request", request), busy = false) { submitted = it }
             }
         }
         composeRule.onNodeWithText("需要你的回答").assertIsDisplayed()
@@ -96,8 +96,8 @@ class NativeCardUiTest {
             """{"questions":[{"id":"q1","question":"多选","multiSelect":true,"options":[{"label":"选项 A"},{"label":"选项 B"}]}]}""",
         )
         composeRule.setContent {
-            DshTheme {
-                QuestionCard(NativeInteraction("evt-4", "user-questions/request", request)) { submitted = it }
+            DshMobileTheme {
+                MobileQuestionTakeover(NativeInteraction("evt-4", "user-questions/request", request), busy = false) { submitted = it }
             }
         }
         composeRule.onNodeWithTag("question-option-q1-0").performClick()
@@ -118,8 +118,8 @@ class NativeCardUiTest {
             """{"questions":[{"id":"q1","question":"请填写回答","detail":"自由文本"}]}""",
         )
         composeRule.setContent {
-            DshTheme {
-                QuestionCard(NativeInteraction("evt-5", "user-questions/request", request)) { submitted = it }
+            DshMobileTheme {
+                MobileQuestionTakeover(NativeInteraction("evt-5", "user-questions/request", request), busy = false) { submitted = it }
             }
         }
         composeRule.onNodeWithTag("question-custom-q1").performTextInput("自定义回答")
@@ -136,8 +136,8 @@ class NativeCardUiTest {
     fun approvalCard_disabledUntilAnswer_doesNotEmitWithoutClick() {
         var answer: String? = null
         composeRule.setContent {
-            DshTheme {
-                ApprovalCard(NativeInteraction("evt-6", "approval/request", approvalRequest())) { answer = it }
+            DshMobileTheme {
+                MobileApprovalTakeover(NativeInteraction("evt-6", "approval/request", approvalRequest()), busy = false) { answer = it }
             }
         }
         composeRule.waitForIdle()

@@ -10,13 +10,14 @@ import org.junit.Test
  *
  * 这三条（状态标题、BACK 语义、切主机许可）此前各自内联在三处 UI 代码里，
  * 其中「切主机」漏了连接中守卫 —— 这组测试就是把它固化下来，防止再漏。
+ * WebView 降级壳移除后，隧道活着时的主按钮固定是「打开原生界面」。
  */
 class ConnectDecisionsTest {
 
     private fun facts(
-        tunneled: Boolean = false, pageAlive: Boolean = false,
+        tunneled: Boolean = false,
         connecting: Boolean = false, failed: Boolean = false, formOpen: Boolean = false,
-    ) = ConnectFacts.of(tunneled, pageAlive, connecting, failed, formOpen)
+    ) = ConnectFacts.of(tunneled, connecting, failed, formOpen)
 
     // ── A1：状态标题 ────────────────────────────────────────────────
 
@@ -58,11 +59,17 @@ class ConnectDecisionsTest {
     fun `主按钮动作与文案一一对应`() {
         assertEquals(PrimaryAction.CANCEL_CONNECT, ConnectDecisions.primaryAction(facts(connecting = true)))
         assertEquals("取消连接", ConnectDecisions.primaryLabel(facts(connecting = true)))
-        assertEquals(PrimaryAction.OPEN_WEB, ConnectDecisions.primaryAction(facts(tunneled = true, pageAlive = true)))
-        assertEquals("打开 dsh 网页", ConnectDecisions.primaryLabel(facts(tunneled = true, pageAlive = true)))
-        assertEquals(PrimaryAction.CONNECT, ConnectDecisions.primaryAction(facts(tunneled = true)))
-        assertEquals("连上并打开 dsh 网页", ConnectDecisions.primaryLabel(facts(tunneled = true)))
+        assertEquals(PrimaryAction.OPEN_NATIVE, ConnectDecisions.primaryAction(facts(tunneled = true)))
+        assertEquals("打开原生界面", ConnectDecisions.primaryLabel(facts(tunneled = true)))
         assertEquals(PrimaryAction.CONNECT, ConnectDecisions.primaryAction(facts()))
+        assertEquals("连上并打开原生界面", ConnectDecisions.primaryLabel(facts()))
+    }
+
+    @Test
+    fun `隧道活着时即使上次失败主按钮仍是打开原生界面`() {
+        val f = facts(tunneled = true, failed = true)
+        assertEquals(PrimaryAction.OPEN_NATIVE, ConnectDecisions.primaryAction(f))
+        assertEquals("打开原生界面", ConnectDecisions.primaryLabel(f))
     }
 
     // ── A2：BACK ──────────────────────────────────────────────────
@@ -97,7 +104,7 @@ class ConnectDecisionsTest {
     @Test
     fun `其余情况都允许切主机`() {
         assertTrue(ConnectDecisions.hostSwitchAllowed(facts()))
-        assertTrue(ConnectDecisions.hostSwitchAllowed(facts(tunneled = true, pageAlive = true)))
+        assertTrue(ConnectDecisions.hostSwitchAllowed(facts(tunneled = true)))
         assertTrue(ConnectDecisions.hostSwitchAllowed(facts(formOpen = true)))
     }
 }

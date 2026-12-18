@@ -739,6 +739,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_answer_event(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_download_file(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_events_stream(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_file_upload(
@@ -746,6 +748,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_dsh_core_checksum_method_dshclient_open_stream(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_rpc(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_rpc_envelope(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_attachment(
     ): Int
@@ -772,6 +776,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_dsh_core_checksum_method_dshclient_session_state(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_next(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshstream_send_item(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_shutdown(
     ): Int
@@ -840,6 +846,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_answer_event(`ptr`: Long,`clientId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`outcome`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_download_file(`ptr`: Long,`absolutePath`: RustBuffer.ByValue,`version`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,`maxBytes`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_events_stream(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_file_upload(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`dataBase64`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -847,6 +855,8 @@ internal object UniffiLib {
     external fun uniffi_dsh_core_fn_method_dshclient_open_stream(`ptr`: Long,`endpoint`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_rpc(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_rpc_envelope(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_attachment(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`attachmentJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -878,6 +888,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_dsh_core_fn_method_dshstream_next(`ptr`: Long,`timeoutMs`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshstream_send_item(`ptr`: Long,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_dsh_core_fn_method_dshstream_shutdown(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_dsh_core_fn_clone_sshsession(`handle`: Long,uniffi_out_err: Pointer, 
@@ -1054,6 +1066,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_answer_event() and 0xFFFF) != 15868) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_download_file() and 0xFFFF) != 53029) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_events_stream() and 0xFFFF) != 23617) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1064,6 +1079,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_rpc() and 0xFFFF) != 55899) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_rpc_envelope() and 0xFFFF) != 63023) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_attachment() and 0xFFFF) != 50301) {
@@ -1103,6 +1121,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshstream_next() and 0xFFFF) != 61748) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshstream_send_item() and 0xFFFF) != 52653) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshstream_shutdown() and 0xFFFF) != 9958) {
@@ -1572,6 +1593,13 @@ public interface DshClientInterface {
     fun `answerEvent`(`clientId`: kotlin.String, `eventId`: kotlin.String, `outcome`: kotlin.String, `valueJson`: kotlin.String?): kotlin.String
     
     /**
+     * Download an absolute workspace/media file through `GET /api/file?path=...&v=...`
+     * using the API session cookie; follows one same-base redirect to refresh the version.
+     * Returns `{dest, bytes, contentType}` JSON after writing `dest_path` atomically.
+     */
+    fun `downloadFile`(`absolutePath`: kotlin.String, `version`: kotlin.String, `destPath`: kotlin.String, `maxBytes`: kotlin.Long): kotlin.String
+    
+    /**
      * Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
      */
     fun `eventsStream`(): DshStream
@@ -1590,6 +1618,12 @@ public interface DshClientInterface {
      * Call a unary Remote method; argsJson must be a JSON object; returns the value JSON.
      */
     fun `rpc`(`method`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
+    
+    /**
+     * Like `rpc` but returns the full server `result` object (`{ok,value}` or `{ok:false,error}`)
+     * so callers can inspect structured error details (e.g. workspace/session-active activity).
+     */
+    fun `rpcEnvelope`(`method`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
     
     /**
      * Read one durable image attachment (base64 data) by reference.
@@ -1783,6 +1817,29 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
     
     /**
+     * Download an absolute workspace/media file through `GET /api/file?path=...&v=...`
+     * using the API session cookie; follows one same-base redirect to refresh the version.
+     * Returns `{dest, bytes, contentType}` JSON after writing `dest_path` atomically.
+     */
+    @Throws(DshException::class)override fun `downloadFile`(`absolutePath`: kotlin.String, `version`: kotlin.String, `destPath`: kotlin.String, `maxBytes`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_download_file(
+        it,
+        
+        FfiConverterString.lower(`absolutePath`),
+        FfiConverterString.lower(`version`),
+        FfiConverterString.lower(`destPath`),
+        FfiConverterLong.lower(`maxBytes`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
      */
     @Throws(DshException::class)override fun `eventsStream`(): DshStream {
@@ -1846,6 +1903,26 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     callWithHandle {
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_rpc(
+        it,
+        
+        FfiConverterString.lower(`method`),
+        FfiConverterString.lower(`argsJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Like `rpc` but returns the full server `result` object (`{ok,value}` or `{ok:false,error}`)
+     * so callers can inspect structured error details (e.g. workspace/session-active activity).
+     */
+    @Throws(DshException::class)override fun `rpcEnvelope`(`method`: kotlin.String, `argsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_rpc_envelope(
         it,
         
         FfiConverterString.lower(`method`),
@@ -2243,6 +2320,11 @@ public interface DshStreamInterface {
      */
     fun `next`(`timeoutMs`: kotlin.Int): DshStreamEvent?
     
+    /**
+     * Send one client->Host item on this duplex stream (e.g. terminal write/resize/ack).
+     */
+    fun `sendItem`(`valueJson`: kotlin.String)
+    
     fun `shutdown`()
     
     companion object
@@ -2369,6 +2451,23 @@ open class DshStream: Disposable, AutoCloseable, DshStreamInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Send one client->Host item on this duplex stream (e.g. terminal write/resize/ack).
+     */
+    @Throws(DshException::class)override fun `sendItem`(`valueJson`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshstream_send_item(
+        it,
+        
+        FfiConverterString.lower(`valueJson`),_status)
+}
+    }
+    
     
 
     override fun `shutdown`()
