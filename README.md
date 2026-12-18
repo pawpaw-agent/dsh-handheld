@@ -72,7 +72,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - **搜索** — `session/search` 内容搜索；服务端未启用索引时回退本地标题/路径匹配并提示。
 - **附件** — `+` 菜单选择图片（base64 `image` part，发送后在消息中通过 `session/attachment` 拉取并渲染）与文件（`fileUploads/upload` 取 `receiptId` 后用 `file` part）。模拟器端到端验证：图片 + 文本文件同时发送，模型可看到图片与文件内容；PhotoPicker 只暴露数字媒体 id 时附件名会规范为 `image.<ext>`。
 
-已知限制：原生模式仍需先在连接屏建立隧道与 token；语音、终端、设置页等仍依赖 WebView 降级；初始失败后的自动退避重试仍由 Kotlin `DshApp` 引擎驱动（尚未迁入 Rust `TunnelPolicy`/`Retry` 事件，连接所有权收口进行中，见 `docs/connection-lifecycle-audit.md`）；尚未在真机全面回归。
+已知限制：原生模式仍需先在连接屏建立隧道与 token；语音、终端、设置页等仍依赖 WebView 降级；初始失败后的自动退避重试仍由 Kotlin `DshApp` 引擎驱动（已明确为该阶段唯一所有者；后续可迁入 Rust `TunnelPolicy`/`Retry` 事件，见 `docs/connection-lifecycle-audit.md` 的「当前所有权」与「后续设计债」）；尚未在真机全面回归。
 
 ## Rust 核心
 

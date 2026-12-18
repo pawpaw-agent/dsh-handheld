@@ -71,6 +71,7 @@
 - Token：区分 API cookie 过期（用当前 token 重新 `/connect`）与 launch token 轮换（才重抓）；未验证候选不覆盖有效 token；`SshSession` 长锁优化。
 - 原生页：观察 `DshApp` 连接/Token 世代替代错误后 3s 自轮询；待审批卡片断开期间禁用态；首次列表加载失败自动重试。
 - 真机回归矩阵（当前为模拟器 + JVM CI 验证）。
+
 ## 已知边界
 
 - 不要重启/停止用户当前 `127.0.0.1:3080` 的 dsh web；token 轮换与服务重启验证应使用临时实例或隔离 profile。
