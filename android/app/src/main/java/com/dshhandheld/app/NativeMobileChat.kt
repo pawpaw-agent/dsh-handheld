@@ -39,6 +39,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -136,6 +138,10 @@ internal fun NativeMobileChatScreen(
     var renameOpen by remember(session.sessionId) { mutableStateOf(false) }
     var archiveConfirm by remember(session.sessionId) { mutableStateOf(false) }
     var receivedSnapshot by remember(session.sessionId) { mutableStateOf(false) }
+    var commandCatalog by remember(session.sessionId) { mutableStateOf<List<NativeCommandDescriptor>>(emptyList()) }
+    var commandsLoaded by remember(session.sessionId) { mutableStateOf(false) }
+    var commandsLoading by remember(session.sessionId) { mutableStateOf(false) }
+    var commandsError by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var forceScrollTick by remember(session.sessionId) { mutableIntStateOf(0) }
     var handledForceTick by remember(session.sessionId) { mutableIntStateOf(0) }
     val (pickImage, pickFile) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { pickedImage = it }, onFile = { pickedFile = it })
@@ -151,6 +157,49 @@ internal fun NativeMobileChatScreen(
         val current = acc?.state() ?: ChatState()
         val rows = if (olderRows.isEmpty()) current.rows else (olderRows + current.rows).distinctBy { it.key }
         chatState = current.copy(rows = rows)
+    }
+
+    // slash 指令目录：优先在首次 snapshot 后预取；失败时菜单/发送前可重试，未知指令回退为普通消息。
+    fun loadCommands(refresh: Boolean = false) {
+        if (commandsLoading) return
+        if (!refresh && commandsLoaded) return
+        commandsLoading = true
+        scope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) { activity.loadCommands(session.sessionId) }
+                commandCatalog = list
+                commandsLoaded = true
+                commandsError = null
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                commandsError = t.message ?: t.javaClass.simpleName
+            } finally {
+                commandsLoading = false
+            }
+        }
+    }
+
+    val slashDraft = input.trimStart()
+    val slashQuery: String? = if (slashDraft.startsWith("/") && slashDraft.none { it.isWhitespace() }) slashDraft.substring(1) else null
+    val commandPaletteVisible = slashQuery != null && pending.isEmpty()
+    val orderedCommands = remember(commandCatalog) { orderedCommandDescriptors(commandCatalog) }
+    val paletteCommands = if (slashQuery != null) {
+        orderedCommands.filter { cmd ->
+            slashQuery.isEmpty() || run {
+                val face = chatCommandFace(cmd.name, cmd.definitionId, cmd.description)
+                listOf(cmd.name, face.label, face.token, cmd.description).any { it.contains(slashQuery, ignoreCase = true) }
+            }
+        }
+    } else emptyList()
+
+    // 输入以 / 开头时自动加载目录；面板展开/收起时保持对话底部不被遮挡。
+    LaunchedEffect(receivedSnapshot) {
+        if (receivedSnapshot && !commandsLoaded && !commandsLoading) loadCommands()
+    }
+    LaunchedEffect(commandPaletteVisible) {
+        if (commandPaletteVisible && !commandsLoaded && !commandsLoading) loadCommands()
+        forceScrollTick++
     }
 
     // ── follow 流 ──────────────────────────────────────────────────────
@@ -385,33 +434,139 @@ internal fun NativeMobileChatScreen(
         }
     }
 
+    suspend fun executeCommandNow(
+        invocation: ChatCommandInvocation,
+        image: NativePickedImage?,
+        file: NativePickedFile?,
+    ): NativeCommandExecution? = withContext(Dispatchers.IO) {
+        val attachments = JSONArray()
+        if (invocation.descriptor.acceptsAttachments) {
+            if (image != null) {
+                attachments.put(JSONObject().put("type", "image").put("mediaType", image.mime).put("data", image.base64).put("name", image.name))
+            }
+            if (file != null) {
+                val receipt = activity.uploadFile(session.sessionId, file.base64, file.name)
+                attachments.put(JSONObject().put("type", "file").put("receiptId", receipt))
+            }
+        }
+        activity.executeCommand(session.sessionId, invocation.canonicalLine, attachments)
+    }
+
+    /** 从 `+` 菜单或 slash 面板选中指令：带 input 的插入本地化 token 等用户补参数，无 input 的直接执行。 */
+    fun pickCommand(cmd: NativeCommandDescriptor) {
+        if (sending) return
+        val face = chatCommandFace(cmd.name, cmd.definitionId, cmd.description)
+        if (cmd.inputHint != null) {
+            val trimmed = input.trimStart()
+            input = when {
+                trimmed.isEmpty() -> "/${face.token} "
+                trimmed.startsWith("/") && trimmed.none { it.isWhitespace() } -> "/${face.token} "
+                trimmed.startsWith("/") -> {
+                    val ws = trimmed.indexOfFirst { it.isWhitespace() }
+                    val rest = if (ws >= 0) trimmed.substring(ws) else ""
+                    "/${face.token}$rest"
+                }
+                else -> "/${face.token} $trimmed"
+            }
+            return
+        }
+        val hasAttachments = pickedImage != null || pickedFile != null
+        if (hasAttachments && !cmd.acceptsAttachments) {
+            onToast("/${cmd.name} 不接受附件，请先移除附件")
+            return
+        }
+        val clearDraft = input.trimStart().startsWith("/") && input.none { it.isWhitespace() }
+        sending = true
+        error = null
+        scope.launch {
+            try {
+                val result = executeCommandNow(ChatCommandInvocation("/${cmd.name}", cmd), pickedImage, pickedFile)
+                when {
+                    result == null -> onToast("未知或格式不正确的指令：/${cmd.name}")
+                    !result.ok -> onToast(result.text.ifBlank { "/${cmd.name} 执行失败" })
+                    else -> {
+                        pickedImage = null
+                        pickedFile = null
+                        if (clearDraft) input = ""
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                onToast("指令执行失败：${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                sending = false
+            }
+        }
+    }
+
     fun sendNow() {
         if (sending) return
-        val text = input.trim()
+        val rawInput = input
+        val text = rawInput.trim()
         val image = pickedImage
         val file = pickedFile
         if (text.isEmpty() && image == null && file == null) return
         sending = true
         error = null
         scope.launch {
+            var commandName: String? = null
             try {
-                withContext(Dispatchers.IO) {
-                    var receipt: String? = null
-                    if (file != null) receipt = activity.uploadFile(session.sessionId, file.base64, file.name)
-                    if (image == null && receipt == null) {
-                        activity.sendPrompt(session.sessionId, text)
-                    } else {
-                        activity.sendPromptContent(session.sessionId, buildPromptContentJson(text, image, receipt), "queue")
+                var catalog = commandCatalog
+                if (text.startsWith("/") && !commandsLoaded) {
+                    catalog = try {
+                        withContext(Dispatchers.IO) { activity.loadCommands(session.sessionId) }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        onToast("指令目录加载失败：${t.message ?: t.javaClass.simpleName}")
+                        return@launch
                     }
+                    commandCatalog = catalog
+                    commandsLoaded = true
+                    commandsError = null
                 }
-                input = ""
-                pickedImage = null
-                pickedFile = null
-                running = true
+                val invocation = if (text.startsWith("/")) chatCommandInvocation(rawInput, catalog) else null
+                if (invocation != null) {
+                    commandName = invocation.descriptor.name
+                    val hasAttachments = image != null || file != null
+                    if (hasAttachments && !invocation.descriptor.acceptsAttachments) {
+                        onToast("/${invocation.descriptor.name} 不接受附件，请先移除附件")
+                        return@launch
+                    }
+                    val result = executeCommandNow(invocation, image, file)
+                    when {
+                        result == null -> onToast("未知或格式不正确的指令：${invocation.canonicalLine}")
+                        !result.ok -> onToast(result.text.ifBlank { "/${invocation.descriptor.name} 执行失败" })
+                        else -> {
+                            input = ""
+                            pickedImage = null
+                            pickedFile = null
+                        }
+                    }
+                } else {
+                    withContext(Dispatchers.IO) {
+                        var receipt: String? = null
+                        if (file != null) receipt = activity.uploadFile(session.sessionId, file.base64, file.name)
+                        if (image == null && receipt == null) {
+                            activity.sendPrompt(session.sessionId, text)
+                        } else {
+                            activity.sendPromptContent(session.sessionId, buildPromptContentJson(text, image, receipt), "queue")
+                        }
+                    }
+                    input = ""
+                    pickedImage = null
+                    pickedFile = null
+                    running = true
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                error = "发送失败：${t.message ?: t.javaClass.simpleName}"
+                if (commandName != null) {
+                    onToast("指令执行失败：${t.message ?: t.javaClass.simpleName}")
+                } else {
+                    error = "发送失败：${t.message ?: t.javaClass.simpleName}"
+                }
             } finally {
                 sending = false
             }
@@ -572,6 +727,7 @@ internal fun NativeMobileChatScreen(
                                 files = row.deliverables.map { it.path to it.description },
                                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                             )
+                            ChatRowKind.Command -> ChatCommandRow(row)
                         }
                     }
                     if (running) {
@@ -614,6 +770,18 @@ internal fun NativeMobileChatScreen(
                 }
             }
         } else {
+            if (commandPaletteVisible) {
+                CommandPalettePanel(
+                    commands = paletteCommands,
+                    total = orderedCommands.size,
+                    loaded = commandsLoaded,
+                    loading = commandsLoading,
+                    error = commandsError,
+                    onPick = { pickCommand(it) },
+                    onRetry = { loadCommands(refresh = true) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = 2.dp, bottom = 4.dp),
+                )
+            }
             Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = 2.dp, bottom = 0.dp)) {
                 MobileComposer(
                     text = input,
@@ -635,7 +803,14 @@ internal fun NativeMobileChatScreen(
                     onStop = { stopNow() },
                     onVoice = { onToast("语音输入暂未支持") },
                     showModelBadge = false,
-                    placeholder = "发消息或创建任务, / 调用指令, @ 文件或对话",
+                    placeholder = "发消息或创建任务, / 调用指令",
+                    showCommandsSection = true,
+                    commands = orderedCommands,
+                    commandsLoading = commandsLoading,
+                    commandsError = commandsError,
+                    onCommandPick = { pickCommand(it) },
+                    onCommandsOpen = { loadCommands() },
+                    onRetryCommands = { loadCommands(refresh = true) },
                 )
             }
         }
@@ -1245,6 +1420,138 @@ private fun ChatRunningRow(startTime: Long) {
                 fontSize = 13.sp,
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommandPalettePanel(
+    commands: List<NativeCommandDescriptor>,
+    total: Int,
+    loaded: Boolean,
+    loading: Boolean,
+    error: String?,
+    onPick: (NativeCommandDescriptor) -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalDshPalette.current
+    val shape = RoundedCornerShape(18.dp)
+    Column(modifier.clip(shape).background(p.layer2).border(1.dp, p.borderL2, shape).padding(vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("指令", color = p.textTertiary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            if (loading) CircularProgressIndicator(color = p.accent, strokeWidth = 1.4.dp, modifier = Modifier.size(12.dp))
+        }
+        when {
+            total == 0 && error != null -> Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("指令加载失败：$error", color = p.error, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                MobChip("重试", onClick = onRetry, enabled = !loading)
+            }
+            total == 0 -> Text(if (loading || !loaded) "正在加载指令…" else "当前会话没有可用指令", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            commands.isEmpty() -> Text("无匹配指令，发送将作为普通消息", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            else -> Column(Modifier.heightIn(max = 232.dp).verticalScroll(rememberScrollState())) {
+                commands.forEach { cmd -> CommandPaletteRow(cmd, onClick = { onPick(cmd) }) }
+            }
+        }
+        if (total > 0 && error != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("指令列表可能不是最新：$error", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                MobChip("刷新", onClick = onRetry, enabled = !loading)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommandPaletteRow(cmd: NativeCommandDescriptor, onClick: () -> Unit) {
+    val p = LocalDshPalette.current
+    val face = chatCommandFace(cmd.name, cmd.definitionId, cmd.description)
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(face.iconRes), null, tint = p.accent, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(face.label, color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                if (cmd.inputHint != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(cmd.inputHint, color = p.textCaption, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                }
+            }
+            Text(face.description, color = p.textTertiary, fontSize = 11.5.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (cmd.inputHint != null) {
+            Spacer(Modifier.width(4.dp))
+            Icon(painterResource(R.drawable.lucide_ic_chevron_right), null, tint = p.textCaption, modifier = Modifier.size(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun ChatCommandRow(row: ChatRow) {
+    val p = LocalDshPalette.current
+    val face = chatCommandFace(row.commandName)
+    var expanded by remember(row.key) { mutableStateOf(false) }
+    val hasDetail = row.commandArgs.isNotBlank() || row.commandText.isNotBlank()
+    Column(
+        Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = hasDetail) { expanded = !expanded }
+            .padding(vertical = 3.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                painterResource(face.iconRes),
+                null,
+                tint = when {
+                    !row.commandDone -> p.accent
+                    !row.commandOk -> p.error
+                    else -> p.textSecondary
+                },
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text("/${face.label}", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            if (row.commandArgs.isNotBlank()) {
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(2.dp).clip(CircleShape).background(p.textCaption))
+                Spacer(Modifier.width(8.dp))
+                Text(row.commandArgs, color = p.textTertiary, fontSize = 12.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            Spacer(Modifier.width(6.dp))
+            when {
+                !row.commandDone -> CircularProgressIndicator(color = p.accent, strokeWidth = 1.4.dp, modifier = Modifier.size(11.dp))
+                !row.commandOk -> Text("失败", color = p.error, fontSize = 11.5.sp, maxLines = 1)
+                else -> Text("完成", color = p.textTertiary, fontSize = 11.5.sp, maxLines = 1)
+            }
+        }
+        if (!row.commandDone) {
+            Text("执行中…", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.fillMaxWidth().padding(start = 22.dp, top = 2.dp))
+        }
+        if (row.commandText.isNotBlank()) {
+            Text(
+                row.commandText,
+                color = if (row.commandOk) p.textSecondary else p.error,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                maxLines = if (expanded) 12 else 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(start = 22.dp, top = 2.dp),
+            )
+        }
+        if (expanded && row.commandArgs.isNotBlank()) {
+            Text(
+                row.commandArgs,
+                color = p.textTertiary,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                fontFamily = DshCodeFontFamily,
+                modifier = Modifier.fillMaxWidth().padding(start = 22.dp, top = 4.dp).clip(RoundedCornerShape(8.dp)).background(p.selector).padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }
     }

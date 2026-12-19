@@ -212,3 +212,13 @@
 - 模拟器验证（AVD dsh-test x86_64 Android 15 浅色）：Hero/抽屉/会话页顶栏贴近屏幕上沿（无状态栏带、无系统栏图标）；会话页无 tabs/轨迹，标题栏下直接是对话；底部运行中行/停止键/统计条/composer 正常；键盘弹出时运行中行/停止键/统计条仍在键盘上方、收起后无崩溃。顶栏按钮坐标变为 y≈65（原 ~160），抽屉内会话首行约 y≈1070。
 - 遗留：其余页面（设置/自动化/文件预览等）如仍使用 `WindowInsets.safeDrawing` 全量 padding，可能仍保留顶部/底部安全区；当前仅根壳与连接屏按需求去掉状态栏退避。
 
+
+## 追加：Slash 指令调用（2026-12-19）
+
+用户反馈「没办法调用指令？」——此前只有 placeholder 提示，缺少 `/` 菜单与执行链路。
+- 协议：`commands/list` 拉取当前会话 Agent 的指令目录；`commands/execute` 执行完整行（`agentId`/`line`/`submittedAttachments`），返回值 `{commandId,result{kind,text}}` 或 null。服务端 `parseCommand` 只接受规范英文名 `/^\/[a-z][a-z0-9_-]*/`，因此中文输入（`/目标`）在客户端映射为规范行（`/goal`）再发送。
+- 模型：`ChatRowKind.Command` + `command/run`/`command/done` 按 `commandId` 配对折叠（快照与实时、只有 done 的兜底）；中文标签/token/描述映射（目标/计划/反馈/压缩/权限/导出），自定义指令原名；`chatCommandInvocation` 解析中文/英文 token、保留参数、无 input 指令带参数/未知指令回退普通消息；`NativeChatModelTest` 9 项。
+- UI：输入 `/` 弹出可过滤指令面板；`+` 菜单分「添加」「指令」两区；带参数指令插入 `/本地化token ` 并把光标放到末尾（`MobTextField` 改用 `TextFieldValue`）；无参数指令选中即执行；附件仅随声明接受的指令上传，否则提示并保留草稿；`/目标` 等生命周期渲染为对话卡片（运行中/完成/失败、结果文本、参数展开）。placeholder 去掉未实现的 `@ 文件或对话`。
+- 验证（AVD dsh-test x86_64 Android 15 深色）：`/` 面板、过滤 `/export`→下载日志、`+` 菜单两区；`/目标` 选中后补 `pause` → 光标正确 → 服务端执行 `/goal pause` 并返回错误卡片、草稿保留；`/export` 执行成功；无崩溃。
+- 未做/限制：`/compact`、`/feedback`、`/permission`、`/plan` 未在现有用户会话执行；带附件指令未点验；`@` 引用未实现；`/export` ZIP 下载未接；`/permission` 无预设弹层；未监听 `commands/change`；无 Compose 交互测试。
+
