@@ -88,6 +88,7 @@ class NativeChatStreamTest {
         assertEquals("a1", state.streaming!!.attemptId)
         val blocks = state.streaming!!.blocks
         assertEquals(listOf("reasoning", "tool", "text"), blocks.map { it.kind })
+        assertEquals(listOf(0, 1, 2), blocks.map { it.index })
         assertEquals("think more", blocks[0].text)
         assertEquals("run_code", blocks[1].toolName)
         assertEquals("{\"code\"", blocks[1].toolArgs)
@@ -95,6 +96,7 @@ class NativeChatStreamTest {
 
         val rows = streamingChatRows(state.streaming)
         assertEquals(listOf(ChatRowKind.Reasoning, ChatRowKind.Tool, ChatRowKind.Assistant), rows.map { it.kind })
+        assertEquals(listOf("stream:a1:r:0", "stream:a1:t:call1", "stream:a1:a:2"), rows.map { it.key })
         assertEquals("run_code", rows[1].toolName)
         assertEquals("hello", rows[2].text)
 
@@ -208,6 +210,8 @@ class NativeChatStreamTest {
         assertEquals("fresh", stream.attemptId)
         assertEquals(2, stream.turn)
         assertEquals(listOf("reasoning"), stream.blocks.map { it.kind })
+        assertEquals(1, stream.blocks.single().index)
+        assertEquals(listOf("stream:fresh:r:1"), streamingChatRows(stream).map { it.key })
         assertTrue(streamingChatRows(stream).none { it.kind == ChatRowKind.Assistant })
 
         acc.applyAssistantBaseline(null)

@@ -324,4 +324,14 @@
 - **模型**：`ChatStreamingState/ChatStreamingBlock` 按 content block index 聚合 reasoning/text/tool-call-delta；`applyAssistantBaseline` 展开 `text-chunks/reasoning-chunks/tool-call-chunks/chunk` 并恢复 nextIndex；`applyAssistantFrame` 校验密集 index；`end(committed assistant/message)` 保留 settled 临时行到 durable `assistant/message` 落库（按 turn/step 清理），`abandoned`/`assistant/attempt` 立即清理；`step/end`/`turn/end` 兜底清理；`streamingChatRows` 复用 Reasoning/Tool/Assistant 行。
 - **UI**：follow loop 处理 snapshot baseline 与 assistant-stream 帧，每批 publish 并在贴底时跟随；流式行渲染在 durable 行之后、pending 插话/running 行之前；`chatTailIndex`/空态/运行行分隔线同步；`ChatReasoningRow` 增加 `running`，流式思考显示原文+shimmer、隐藏翻译工具栏且不请求翻译；工具调用流式显示部分参数；assistant 文本走现有 MobileMarkdown。
 - **验证**：`NativeChatStreamTest` 5 项、`cargo test -p dsh-core` 23 项；模拟器实测 `Write essay on tea history` 运行中思考行先出现、assistant 英文 Markdown 逐段增长（39s 时仍在运行并显示半句），完成后整段只出现一次；无崩溃。
-- **限制/未实机**：断线重连半截 baseline 恢复、工具调用逐参数流式、流式思考展开、流式翻译未实机验证；流式行无操作行/复制、durable 后才有；流式工具仅名称/参数；流式 Markdown 每 chunk 重算；丢帧会清空临时行依赖重连恢复；无 Compose 交互自动化测试。
+- **限制/未实机**：断线重连半截 baseline 恢复、工具调用逐参数流式、流式思考展开、流式翻译未实机验证；流式行无操作行/复制、durable 后才有；流式工具仅名称/参数；流式 Markdown 合并后重算；丢帧会清空临时行依赖重连恢复；无 Compose 交互自动化测试。
+
+## 追加：流式闪烁修复（2026-12-20，fix/stream-flicker）
+
+用户反馈「流式响应疯狂闪烁」。根因：每 chunk `forceScrollTick++` 触发 `scrollToItem(尾 spacer)` + `scrollBy`、每 chunk 全页 publish、临时行 key 用过滤后 list index、`ChatToBottomButton` 在增高与补底之间闪现。
+
+- **节流发布**：chunk 累积到 `ChatAccumulator`，`MutableStateFlow` 信号由 collector 每 ~32ms 调用一次 `publishChat`；`start`/`end` 立即发布；不再每 chunk 走 `forceScrollTick`。
+- **sticky 跟随**：`streamStickToBottom` 记录用户是否想贴底（发送/贴底事件/回到底部置 true；`snapshotFlow { chatAtBottom to isScrollInProgress }` 在用户拖动/惯性时更新，程序化滚动用 `programmaticScroll` 标记排除）；流式补底仅 `scrollBy(200_000)` + 2 帧布局等待，不走 `scrollToItem(尾)`；`jumpToBottomNow`/自动跟随包程序化标记。
+- **稳定 key/按钮**：`ChatStreamingBlock.index` 为 Host chunk content block index，transient 行 key 用 block index；`streamStickToBottom && streaming != null` 时禁用「回到底部」按钮，用户上翻恢复。
+- **验证**：`NativeChatStreamTest` 增加 index/key 断言；全量 132 项测试、verify、assemble、comments 通过；AVD 录屏：中间版本仍抓到回到底部按钮（7.5s 帧），改 sticky 后最终包 6.5s/6.8s 帧回答在底部、按钮不出现；亮度曲线无近空帧/无黑屏闪烁；完成后无重复。
+- **限制/未实机**：运行中上翻时按钮恢复与滑回底部恢复跟随未实机点验；~32ms 合并最多滞后 1–2 行；`programmaticScroll` 为普通布尔数组（Main 线程协作）；无 Compose 交互自动化测试。

@@ -95,6 +95,8 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -152,6 +154,12 @@ internal fun NativeMobileChatScreen(
     var streamDown by remember(session.sessionId) { mutableStateOf(false) }
     var busyEnterMode by remember(session.sessionId) { mutableStateOf(normalizeBusyEnter(busyEnter)) }
     var queueBusyId by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    // 流式 chunk 可能 60+/s：只更新模型，UI 发布合并到 ~30fps，避免逐 token 重组/滚动抖动。
+    val streamPublishSignal = remember(session.sessionId) { MutableStateFlow(0L) }
+    // 流式贴底意图（sticky）：只在用户主动上翻时脱离，避免新内容增高/等待 scrollBy 补帧的短暂非贴底被误判。
+    var streamStickToBottom by remember(session.sessionId) { mutableStateOf(true) }
+    // 程序化滚动（流式跟随/回到底部）期间不把瞬时非贴底当成用户上翻。
+    val programmaticScroll = remember(session.sessionId) { booleanArrayOf(false) }
     var input by remember(session.sessionId) { mutableStateOf("") }
     var pickedImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
     var pickedFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
@@ -323,6 +331,7 @@ internal fun NativeMobileChatScreen(
                                 // 打开会话（首次 snapshot）无条件滚到底部；重连 snapshot 仅在用户原本贴底时才跟随。
                                 val wasNearBottom = chatAtBottom()
                                 val firstSnapshot = !receivedSnapshot
+                                streamStickToBottom = firstSnapshot || wasNearBottom
                                 receivedSnapshot = true
                                 if (firstSnapshot || wasNearBottom) forceScrollTick++
                                 val nextAcc = parseChatSnapshot(records, frame.optJSONObject("projections"))
@@ -347,6 +356,7 @@ internal fun NativeMobileChatScreen(
                                     val shouldFollow = chatAtBottom()
                                     val activeAcc = acc ?: ChatAccumulator().also { acc = it }
                                     activeAcc.applyLive(frame)
+                                    if (shouldFollow) streamStickToBottom = true
                                     publishChat()
                                     if (shouldFollow) forceScrollTick++
                                     when (raw.optString("type")) {
@@ -358,12 +368,16 @@ internal fun NativeMobileChatScreen(
                             }
                             "assistant-stream" -> {
                                 val inner = frame.optJSONObject("frame") ?: continue
-                                val start = chatAtBottom()
                                 val activeAcc = acc ?: ChatAccumulator().also { acc = it }
                                 activeAcc.applyAssistantFrame(inner)
-                                if (inner.optString("type") == "start" || inner.optString("type") == "chunk") running = true
-                                publishChat()
-                                if (start) forceScrollTick++
+                                val frameType = inner.optString("type")
+                                if (frameType == "start" || frameType == "chunk") running = true
+                                if (frameType == "chunk") {
+                                    // 合并发布：由下方 collector 在 ~40ms 节奏内刷新，并轻量贴底（不再走 forceScrollTick 的跳尾）。
+                                    streamPublishSignal.value += 1
+                                } else {
+                                    publishChat()
+                                }
                             }
                         }
                     }
@@ -486,6 +500,38 @@ internal fun NativeMobileChatScreen(
         onSettle = { forceScrollTick++ },
     )
 
+    // 流式发布节奏：合并高频 chunk（~40ms 一次），贴底时用 scrollBy 轻量跟随；
+    // 不再每 chunk 触发 forceScrollTick 的 scrollToItem(尾 spacer)，避免流式时整页来回跳动/闪烁。
+    LaunchedEffect(session.sessionId) {
+        streamPublishSignal.collect { signal ->
+            if (signal == 0L) return@collect
+            delay(32)
+            val follow = streamStickToBottom
+            publishChat()
+            if (follow) {
+                programmaticScroll[0] = true
+                try {
+                    repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+                    var settle = 0
+                    while (settle < 3 && listState.canScrollForward) {
+                        runCatching { listState.scrollBy(200_000f) }
+                        androidx.compose.runtime.withFrameNanos { }
+                        settle++
+                    }
+                } finally {
+                    programmaticScroll[0] = false
+                }
+            }
+        }
+    }
+
+    // 用户拖动/惯性滚动时更新贴底意图：上翻即停止跟随并显示回到底部；滑回底部恢复跟随。
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow { chatAtBottom() to listState.isScrollInProgress }.collect { (bottom, scrolling) ->
+            if (scrolling && !programmaticScroll[0]) streamStickToBottom = bottom
+        }
+    }
+
     // ── 自动跟随底部（打开会话必到底部；用户上翻阅读时新事件不强拉）──────
     val lastRowKey = chatState.rows.lastOrNull()?.key
     LaunchedEffect(forceScrollTick, lastRowKey, pending.size, pickedImage, pickedFile, running, hasMore) {
@@ -493,29 +539,34 @@ internal fun NativeMobileChatScreen(
         val nearBottom = chatAtBottom()
         val tail = chatState.rows.lastOrNull()
         if (force || nearBottom || tail?.kind == ChatRowKind.User) {
-            val target = chatTailIndex()
-            // snapshot 行刚提交时 LazyColumn 可能还没量到新 item；等布局到位。
-            var guard = 0
-            while (guard < 15 && listState.layoutInfo.totalItemsCount <= target) {
-                androidx.compose.runtime.withFrameNanos { }
-                guard++
-            }
-            // 先跳到尾部 spacer，再向前滚到真正底部：长 Markdown 行高度远超预估时 scrollToItem 会停在半途。
-            runCatching { listState.scrollToItem(target) }
-            // scrollToItem 低到高跳转时可能先按预估行高布局（长 Markdown 行甚至一屏放不下），
-            // 随后 LazyList 才按真实行高重排；此时 canScrollForward 才会变成 true。
-            // 这里等最多约 20 帧（~0.3s）让它暴露出可滚动空间，再滚到真正底部；已在底部时最多多等这一小段。
-            var waitFrames = 0
-            while (waitFrames < 20 && !listState.canScrollForward) {
-                androidx.compose.runtime.withFrameNanos { }
-                waitFrames++
-            }
-            var settle = 0
-            while (settle < 12 && listState.canScrollForward) {
-                runCatching { listState.scrollBy(200_000f) }
-                androidx.compose.runtime.withFrameNanos { }
-                androidx.compose.runtime.withFrameNanos { }
-                settle++
+            programmaticScroll[0] = true
+            try {
+                val target = chatTailIndex()
+                // snapshot 行刚提交时 LazyColumn 可能还没量到新 item；等布局到位。
+                var guard = 0
+                while (guard < 15 && listState.layoutInfo.totalItemsCount <= target) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    guard++
+                }
+                // 先跳到尾部 spacer，再向前滚到真正底部：长 Markdown 行高度远超预估时 scrollToItem 会停在半途。
+                runCatching { listState.scrollToItem(target) }
+                // scrollToItem 低到高跳转时可能先按预估行高布局（长 Markdown 行甚至一屏放不下），
+                // 随后 LazyList 才按真实行高重排；此时 canScrollForward 才会变成 true。
+                // 这里等最多约 20 帧（~0.3s）让它暴露出可滚动空间，再滚到真正底部；已在底部时最多多等这一小段。
+                var waitFrames = 0
+                while (waitFrames < 20 && !listState.canScrollForward) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    waitFrames++
+                }
+                var settle = 0
+                while (settle < 12 && listState.canScrollForward) {
+                    runCatching { listState.scrollBy(200_000f) }
+                    androidx.compose.runtime.withFrameNanos { }
+                    androidx.compose.runtime.withFrameNanos { }
+                    settle++
+                }
+            } finally {
+                programmaticScroll[0] = false
             }
             if (force) handledForceTick = forceScrollTick
         }
@@ -523,26 +574,32 @@ internal fun NativeMobileChatScreen(
 
     fun jumpToBottomNow() {
         scope.launch {
-            val target = chatTailIndex()
-            var guard = 0
-            while (guard < 10 && listState.layoutInfo.totalItemsCount <= target) {
-                androidx.compose.runtime.withFrameNanos { }
-                guard++
-            }
-            // 长会话/高度不均时 animateScrollToItem 可能按估算高度提前停在半途：动画后等布局刷新，
-            // 未真正到尾部就再动画一次（最多 3 次），最后用 scrollBy 校正长行。
-            var attempt = 0
-            while (attempt < 3 && !chatAtBottom()) {
-                runCatching { listState.animateScrollToItem(target) }
-                repeat(3) { androidx.compose.runtime.withFrameNanos { } }
-                attempt++
-            }
-            var settle = 0
-            while (settle < 12 && !chatAtBottom()) {
-                runCatching { listState.scrollBy(200_000f) }
-                androidx.compose.runtime.withFrameNanos { }
-                androidx.compose.runtime.withFrameNanos { }
-                settle++
+            programmaticScroll[0] = true
+            try {
+                val target = chatTailIndex()
+                var guard = 0
+                while (guard < 10 && listState.layoutInfo.totalItemsCount <= target) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    guard++
+                }
+                // 长会话/高度不均时 animateScrollToItem 可能按估算高度提前停在半途：动画后等布局刷新，
+                // 未真正到尾部就再动画一次（最多 3 次），最后用 scrollBy 校正长行。
+                var attempt = 0
+                while (attempt < 3 && !chatAtBottom()) {
+                    runCatching { listState.animateScrollToItem(target) }
+                    repeat(3) { androidx.compose.runtime.withFrameNanos { } }
+                    attempt++
+                }
+                var settle = 0
+                while (settle < 12 && !chatAtBottom()) {
+                    runCatching { listState.scrollBy(200_000f) }
+                    androidx.compose.runtime.withFrameNanos { }
+                    androidx.compose.runtime.withFrameNanos { }
+                    settle++
+                }
+            } finally {
+                programmaticScroll[0] = false
+                streamStickToBottom = true
             }
         }
     }
@@ -700,6 +757,7 @@ internal fun NativeMobileChatScreen(
                     pickedImage = null
                     pickedFile = null
                     running = true
+                    streamStickToBottom = true
                     DiagLog.i("DshHandheld", "sendNow: prompt 已接受 mode=" + mode + " textLen=" + text.length)
                     runCatching { refreshInbox() }
                 }
@@ -937,7 +995,7 @@ internal fun NativeMobileChatScreen(
                 }
                 ChatToBottomButton(
                     listState = listState,
-                    enabled = receivedSnapshot,
+                    enabled = receivedSnapshot && !(streamStickToBottom && chatState.streaming != null),
                     onClick = { jumpToBottomNow() },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 8.dp),
                 )
