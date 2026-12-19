@@ -179,79 +179,290 @@ internal fun toolArgsObject(argsJson: String): JSONObject? = runCatching { JSONO
 internal fun toolFirstLine(text: String, limit: Int = 120): String =
     text.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(limit).orEmpty()
 
-internal fun toolActivityLabel(toolName: String): String? = when (toolName) {
-    "bash", "shell", "run_command", "run_command_in_terminal", "terminal_exec", "terminal_write" -> "运行命令"
-    "read", "read_file", "read_text", "list_dir", "ls" -> "读取文件"
+internal enum class ToolRowVariant { Code, Read, Search, Bash, Write, Edit, Others }
+
+/** 对齐 web tool-call-model 的行分类（决定标题、摘要、路径链接与图标）。 */
+internal fun toolRowVariant(toolName: String): ToolRowVariant = when (toolName) {
+    "bash", "pwsh" -> ToolRowVariant.Bash
+    "read", "read_image", "web_fetch", "cordis_package_inspect", "cordis_runtime_inspect" -> ToolRowVariant.Read
+    "web_search", "grep", "glob", "lsp" -> ToolRowVariant.Search
+    "run_code", "cua_run_code" -> ToolRowVariant.Code
+    "write" -> ToolRowVariant.Write
+    "edit", "apply_patch" -> ToolRowVariant.Edit
+    else -> ToolRowVariant.Others
+}
+
+/** 程序调用（run_code/cua_run_code 或带子调用）走 ProgramCallRow 规则，其余走直接工具行。 */
+internal fun isToolProgramCall(toolName: String, subCalls: List<ChatSubCall>): Boolean =
+    toolName == "run_code" || toolName == "cua_run_code" || subCalls.isNotEmpty()
+
+/** web tool.title.*：直接工具行的标题（子调用也用它，而不是活动名）。 */
+internal fun toolTitleLabel(toolName: String): String = when (toolName) {
+    "read" -> "读取"
     "read_image" -> "读取图片"
-    "write", "write_file", "edit", "edit_file", "apply_patch", "create_file", "delete_file", "move_file" -> "编辑文件"
-    "search", "grep", "glob", "find", "search_files" -> "搜索文件"
-    "web_search" -> "联网搜索"
-    "web_fetch" -> "读取网页"
-    "todo_write" -> "更新待办"
-    "ask_user_question", "ask_user_questions" -> "询问用户"
-    "subagent", "agent", "task" -> "子代理"
-    "job_run", "job_list", "job_kill" -> "后台任务"
-    else -> null
+    "web_fetch" -> "网页获取"
+    "web_search" -> "网页搜索"
+    "grep" -> "搜索文件内容"
+    "glob" -> "查找文件"
+    "bash", "pwsh" -> "运行命令"
+    "write" -> "写入"
+    "edit", "apply_patch" -> "编辑"
+    "run_code", "cua_run_code" -> "源代码"
+    "todo_write" -> "更新任务清单"
+    "ask_user_question" -> "提问"
+    "create_goal" -> "创建目标"
+    "get_goal" -> "查看目标"
+    "update_goal" -> "更新目标"
+    "schedule_create" -> "创建自动化任务"
+    "schedule_list" -> "查看自动化任务"
+    "schedule_view" -> "查看自动化任务详情"
+    "schedule_edit" -> "编辑自动化任务"
+    "schedule_delete" -> "删除自动化任务"
+    "schedule_update" -> "修改自动化任务"
+    "job_list" -> "查看后台任务"
+    "job_output" -> "读取任务输出"
+    "job_kill" -> "取消后台任务"
+    "subagent" -> "创建子智能体"
+    "subagent_fork" -> "派生子智能体"
+    "list_agents" -> "查看子智能体"
+    "send_message", "session_send_message" -> "发送消息"
+    "interrupt_agent" -> "中断智能体"
+    "wait_agent" -> "等待消息…"
+    "list_subagent_models" -> "查看可用模型"
+    "spawn_teammate" -> "创建队友"
+    "team_task_create" -> "创建团队任务"
+    "team_task_get" -> "读取团队任务"
+    "team_task_update" -> "更新团队任务"
+    "team_task_list" -> "查看团队任务"
+    "session_event_read" -> "读取事件"
+    "session_event_search" -> "搜索事件"
+    "session_event_trace" -> "追踪事件"
+    "session_search" -> "搜索会话"
+    "session_trace" -> "追踪会话"
+    "terminal_open" -> "创建终端"
+    "terminal_read" -> "读取终端"
+    "terminal_list" -> "查看终端"
+    "terminal_signal" -> "发送终端信号"
+    "terminal_close" -> "关闭终端"
+    "lsp" -> "查询代码符号"
+    "workflow" -> "运行工作流"
+    "ralph" -> "运行循环工作流"
+    "cordis_package_inspect", "cordis_runtime_inspect", "cordis_inspect" -> "查询 Cordis 环境"
+    "cordis_run" -> "运行 Cordis 插件"
+    "cordis_stop" -> "停止 Cordis 插件"
+    "cordis_undefine" -> "移除 Cordis 插件"
+    "cordis_inspect_list" -> "检查提供方"
+    "cordis_inspect_query" -> "查询运行时"
+    "cordis_inspect_self" -> "检查动态插件"
+    else -> "工具调用"
 }
 
-internal fun toolDisplayLabel(toolName: String): String = when {
-    toolName.isBlank() -> "工具"
-    toolName == "run_code" -> "运行代码"
-    toolName == "present" || toolName == "deliverables" -> "交付物"
-    toolName.startsWith("terminal_") -> "终端"
-    toolName.startsWith("job_") -> "后台任务"
-    toolName.startsWith("schedule_") -> "自动化任务"
-    else -> toolActivityLabel(toolName) ?: toolName
+/** web tool.activity.* 分类键：程序头按全部子调用共享的活动取名。 */
+internal fun toolActivityKey(toolName: String): String? = when (toolName) {
+    "read", "read_image" -> "read"
+    "grep", "glob", "lsp" -> "search"
+    "write", "edit", "apply_patch", "str_replace_editor", "document_render", "document_convert", "document_recalculate", "office_render", "office_convert", "office_recalculate" -> "edit"
+    "bash", "pwsh", "exec_command", "write_stdin", "terminal_open", "terminal_read", "terminal_send", "terminal_list", "terminal_signal", "terminal_close", "user_terminal_list", "user_terminal_read", "run_code", "cua_run_code" -> "commands"
+    "web_search", "web_fetch" -> "web"
+    "subagent", "list_subagent_models", "list_agents", "send_message", "session_send_message", "interrupt_agent", "wait_agent", "spawn_teammate" -> "agents"
+    "todo_write", "create_goal", "get_goal", "update_goal", "exit_plan_mode", "team_task_create", "team_task_get", "team_task_update", "team_task_list", "timeline_pull", "timeline_read", "timeline_reply", "timeline_tasks", "timeline_tree" -> "plan"
+    "ask_user_question", "request_user_input" -> "questions"
+    "schedule_create", "schedule_list", "schedule_view", "schedule_edit", "schedule_delete", "schedule_update", "job_list", "job_output", "job_kill" -> "tasks"
+    "session_event_read", "session_event_search", "session_event_trace", "session_search", "session_trace", "list_session", "list_workspace" -> "sessions"
+    "cua" -> "computer"
+    "stagehand_act", "stagehand_extract", "stagehand_navigate", "stagehand_observe", "stagehand_screenshot", "stagehand_tabs" -> "browser"
+    "im_history", "im_members", "im_read", "im_read_file", "im_read_image", "im_reply", "im_send", "im_send_file" -> "messages"
+    "skill" -> "skills"
+    "present" -> "deliverables"
+    "plugin_manager", "plugin_market", "cordis_define", "cordis_run", "cordis_stop", "cordis_undefine", "cordis_inspect", "cordis_inspect_list", "cordis_inspect_query", "cordis_inspect_self", "cordis_package_inspect", "cordis_runtime_inspect" -> "plugins"
+    "workflow", "ralph" -> "workflows"
+    else -> if (toolName.startsWith("subagent_")) "agents" else null
 }
 
-/** 从工具参数提取一行摘要（description 优先；否则按工具取 path / command / query / url）。 */
-internal fun describeToolArgs(toolName: String, argsJson: String): String {
-    val obj = toolArgsObject(argsJson) ?: return ""
+internal fun toolActivityLabelFor(activity: String): String = when (activity) {
+    "read" -> "读取文件"
+    "search" -> "查找文本"
+    "edit" -> "编辑文件"
+    "commands" -> "运行命令"
+    "web" -> "联网"
+    "agents" -> "子智能体"
+    "plan" -> "计划"
+    "questions" -> "提问"
+    "tasks" -> "管理任务"
+    "sessions" -> "读取会话"
+    "computer" -> "操作电脑"
+    "browser" -> "操作浏览器"
+    "messages" -> "消息"
+    "skills" -> "加载技能"
+    "deliverables" -> "交付文件"
+    "plugins" -> "管理插件"
+    "workflows" -> "工作流"
+    else -> "工具调用"
+}
+
+/** 工具所属活动名；未知工具返回 null（程序头按共享活动判断是否降级为「工具调用」）。 */
+internal fun toolActivityLabel(toolName: String): String? = toolActivityKey(toolName)?.let { toolActivityLabelFor(it) }
+
+internal fun toolDisplayLabel(toolName: String): String = toolTitleLabel(toolName)
+
+private fun firstNonBlank(vararg values: String): String = values.firstOrNull { it.isNotBlank() }.orEmpty()
+
+private fun jsonStringList(obj: JSONObject, key: String): String {
+    val arr = obj.optJSONArray(key) ?: return ""
+    val parts = ArrayList<String>()
+    for (i in 0 until arr.length()) {
+        val v = arr.optString(i, "")
+        if (v.isNotBlank()) parts += toolFirstLine(v)
+    }
+    return parts.joinToString(", ")
+}
+
+/** 从参数推导折叠行摘要（对齐 web argumentSummary + SUMMARY_KEYS：文件工具用 path，web_fetch 用 url，bash 用 description/command）。 */
+internal fun toolSummaryBase(toolName: String, argsJson: String): String {
+    val obj = toolArgsObject(argsJson) ?: return toolFirstLine(argsJson)
     val description = jsonText(obj, "description").ifBlank { jsonText(obj, "summary") }
-    if (description.isNotBlank()) return description.take(200)
-    val raw = when (toolName) {
-        "bash", "shell", "run_command", "terminal_exec" -> jsonText(obj, "command")
-        "read", "read_file", "read_text", "list_dir", "read_image", "write", "write_file", "edit", "edit_file", "apply_patch", "create_file", "delete_file" -> jsonText(obj, "path").ifBlank { jsonText(obj, "file_path") }
-        "search", "grep", "glob", "find", "search_files" -> jsonText(obj, "query").ifBlank { jsonText(obj, "pattern") }.ifBlank { jsonText(obj, "path") }
-        "web_search" -> jsonText(obj, "query")
-        "web_fetch" -> jsonText(obj, "url")
-        "ask_user_question", "ask_user_questions" -> jsonText(obj, "question")
-        else -> ""
+    val path = firstNonBlank(jsonText(obj, "file_path"), jsonText(obj, "path"))
+    val raw = when (toolRowVariant(toolName)) {
+        ToolRowVariant.Read -> when (toolName) {
+            "web_fetch" -> firstNonBlank(jsonText(obj, "url"), description)
+            else -> firstNonBlank(path, description)
+        }
+        ToolRowVariant.Write -> firstNonBlank(path, description)
+        ToolRowVariant.Edit -> when (toolName) {
+            "apply_patch" -> firstNonBlank(applyPatchSummary(obj), description)
+            else -> firstNonBlank(path, description)
+        }
+        ToolRowVariant.Bash -> firstNonBlank(description, jsonText(obj, "command"))
+        ToolRowVariant.Search -> firstNonBlank(
+            description, jsonStringList(obj, "queries"), jsonText(obj, "query"), jsonText(obj, "pattern"), jsonText(obj, "url"), path,
+        )
+        ToolRowVariant.Code -> description
+        ToolRowVariant.Others -> if (description.isNotBlank()) description else {
+            var found = ""
+            val keys = obj.keys()
+            while (keys.hasNext() && found.isBlank()) {
+                val k = keys.next()
+                if (k == "code" || k == "command") continue
+                found = jsonText(obj, k)
+            }
+            found
+        }
     }
-    if (raw.isNotBlank()) return toolFirstLine(raw)
-    val keys = obj.keys()
-    val visible = ArrayList<String>()
-    while (keys.hasNext()) {
-        val k = keys.next()
-        if (k == "code" || k == "command") continue
-        val v = jsonText(obj, k)
-        if (v.isNotBlank()) visible += "$k: ${v.take(60)}"
-        if (visible.size >= 2) break
-    }
-    return visible.joinToString(", ").take(140)
+    return toolFirstLine(raw)
 }
 
-/** run_code 的根标题：全部子调用同活动取活动名，混合则「工具调用」；无子调用用描述。 */
+private fun applyPatchSummary(obj: JSONObject): String {
+    val patch = jsonText(obj, "patch")
+    if (patch.isBlank()) return ""
+    val targets = ArrayList<String>()
+    patch.lineSequence().forEach { line ->
+        val update = Regex("^\\*\\*\\* (?:Add|Update|Delete) File: (.+)$").find(line.trim())
+        if (update != null) targets += update.groupValues[1].trim()
+        val move = Regex("^\\*\\*\\* Move to: (.+)$").find(line.trim())
+        if (move != null && targets.isNotEmpty()) {
+            targets[targets.size - 1] = targets.last() + " → " + move.groupValues[1].trim()
+        }
+    }
+    return targets.joinToString(", ")
+}
+
+/** 文件行摘要的原始路径（用于加 相对路径与点状下划线）；web_fetch 的 URL 单独返回。 */
+internal fun toolSummaryPath(toolName: String, argsJson: String): String? {
+    if (toolName == "web_fetch") return null
+    val variant = toolRowVariant(toolName)
+    if (variant != ToolRowVariant.Read && variant != ToolRowVariant.Write && variant != ToolRowVariant.Edit) return null
+    if (toolName == "apply_patch") return null
+    val obj = toolArgsObject(argsJson) ?: return null
+    return firstNonBlank(jsonText(obj, "file_path"), jsonText(obj, "path")).ifBlank { null }
+}
+
+internal fun toolSummaryUrl(toolName: String, argsJson: String): String? {
+    if (toolName != "web_fetch") return null
+    val obj = toolArgsObject(argsJson) ?: return null
+    return toolFirstLine(jsonText(obj, "url")).ifBlank { null }
+}
+
+/** web FileMutationRow：write/edit/apply_patch 的输入内容大小后缀（ceil(chars/1024)KB）。 */
+internal fun toolContentSizeSuffix(toolName: String, argsJson: String): String? {
+    val variant = toolRowVariant(toolName)
+    if (variant != ToolRowVariant.Write && variant != ToolRowVariant.Edit) return null
+    val obj = toolArgsObject(argsJson) ?: return null
+    var total = 0
+    var any = false
+    for (key in listOf("content", "old_string", "new_string")) {
+        if (!obj.has(key)) continue
+        any = true
+        total += obj.optString(key, "").length
+    }
+    if (!any) return null
+    val kb = (total + 1023) / 1024
+    return kb.toString() + "KB"
+}
+
+/** 对齐 web relativizeToCwd + abbreviateHomePath：先剥工作区根，再把宿主 home 缩成 ~。 */
+internal fun displayToolPath(raw: String, cwd: String, home: String): String {
+    val source = toolFirstLine(raw)
+    if (source.isBlank()) return ""
+    var path = source
+    val root = cwd.trim().trimEnd('/')
+    if (root.isNotEmpty() && !root.contains('\\') && path.startsWith(root + "/")) path = path.substring(root.length + 1)
+    val hostHome = home.trim().trimEnd('/')
+    val windows = hostHome.contains('\\') || Regex("^[A-Za-z]:[\\\\/]").containsMatchIn(hostHome) || path.contains('\\')
+    if (hostHome.isNotEmpty() && hostHome != "/" && !windows) {
+        if (path.trimEnd('/') == hostHome) path = "~"
+        else if (path.startsWith(hostHome + "/")) path = "~" + path.substring(hostHome.length)
+    }
+    return path
+}
+
+/** 文件链接打开预览时使用的宿主路径（相对路径按会话工作区解析，~ 展开宿主 home）。 */
+internal fun resolveToolPath(raw: String, cwd: String, home: String): String {
+    val path = raw.trim()
+    if (path.isEmpty()) return path
+    if (path == "~") return home.ifBlank { path }
+    if (path.startsWith("~/")) {
+        if (home.isBlank()) return path
+        return home.trimEnd('/') + "/" + path.substring(2)
+    }
+    if (path.startsWith("/") || Regex("^[A-Za-z]:[\\\\/]").containsMatchIn(path)) return path
+    val root = cwd.trim().trimEnd('/')
+    return if (root.isEmpty()) path else root + "/" + path
+}
+
+/** 通用工具根标题：程序调用按共享活动/描述，其余用 web tool.title.*。 */
 internal fun chatToolTitle(toolName: String, argsJson: String, subCalls: List<ChatSubCall>): String {
     val description = jsonText(toolArgsObject(argsJson), "description")
-    if (toolName == "run_code" || subCalls.isNotEmpty()) {
-        if (subCalls.isEmpty()) return description.ifBlank { "运行代码" }
-        val labels = subCalls.mapNotNull { toolActivityLabel(it.name) }.distinct()
-        return if (labels.size == 1) labels.first() else "工具调用"
+    if (isToolProgramCall(toolName, subCalls)) {
+        if (subCalls.isEmpty()) return description.ifBlank { "工具调用" }
+        val activities = subCalls.map { toolActivityKey(it.name) }
+        val shared = activities.firstOrNull()
+        return if (shared != null && activities.all { it == shared }) toolActivityLabelFor(shared) else "工具调用"
     }
-    return toolDisplayLabel(toolName)
+    return toolTitleLabel(toolName)
 }
 
 internal fun chatToolSummary(toolName: String, argsJson: String, subCalls: List<ChatSubCall>): String {
     val description = jsonText(toolArgsObject(argsJson), "description")
-    return if (toolName == "run_code" || subCalls.isNotEmpty()) {
-        if (subCalls.isEmpty()) "" else description.take(200)
-    } else {
-        description.ifBlank { describeToolArgs(toolName, argsJson) }.take(200)
+    if (isToolProgramCall(toolName, subCalls)) {
+        return if (subCalls.isEmpty()) "" else description.take(200)
     }
+    val base = toolSummaryBase(toolName, argsJson)
+    val summary = if (toolTitleLabel(toolName) == "工具调用") {
+        listOf(toolName, base).filter { it.isNotBlank() }.joinToString(" · ")
+    } else {
+        base
+    }
+    return summary.take(200)
 }
 
-internal fun subCallSummary(name: String, argsJson: String): String = describeToolArgs(name, argsJson)
+internal fun subCallSummary(name: String, argsJson: String): String = toolSummaryBase(name, argsJson)
+
+/** read 工具结果被 <path>…<content> 包住时只展示正文（对齐 web ReadBlock）。 */
+internal fun toolReadContent(result: String): String {
+    val trimmed = result.trim()
+    val match = Regex("<content>\\n([\\s\\S]*?)\\n</content>").find(trimmed)
+    return match?.groupValues?.getOrNull(1)?.trimEnd('\n') ?: trimmed
+}
 
 /** 子调用结果/调用参数用于轨迹与展开详情的紧凑预览。 */
 internal fun compactPreview(text: String, limit: Int = 140): String {
