@@ -222,6 +222,19 @@
 - 验证（AVD dsh-test x86_64 Android 15 深色）：`/` 面板、过滤 `/export`→下载日志、`+` 菜单两区；`/目标` 选中后补 `pause` → 光标正确 → 服务端执行 `/goal pause` 并返回错误卡片、草稿保留；`/export` 执行成功；无崩溃。
 - 未做/限制：`/compact`、`/feedback`、`/permission`、`/plan` 未在现有用户会话执行；带附件指令未点验；`@` 引用未实现；`/export` ZIP 下载未接；`/permission` 无预设弹层；未监听 `commands/change`；无 Compose 交互测试。
 
+## 追加：工具调用行对齐 Web（2026-12-19，feat/tool-call-parity）
+
+用户反馈「工具调用还是和网页有区别」。对照 web `dsh-client-ui-tool`（ToolCallTree/ToolRow/ProgramCallRow/ReadBlock/TerminalBlock/FileMutationRow/WebRow 与 DisclosureRow CSS），把会话页工具调用行的默认/展开呈现、标题、摘要、路径、图标、折叠与细节对齐：
+
+- **行头/嵌套**：24dp 高、16dp 图标盒内 14dp 图标+6dp 间距、13sp/24sp 常规字重、全行 textTertiary；点分隔 2dp/8dp；`×N` 5dp/13sp/24sp caption；失败/停止点分隔；去掉工具行 spinner（仅 shimmer）；展开 chevron-up 替换 leading（程序根保持活动/hub 图标）；嵌套上 4/下 2/左 22dp、0.5dp borderL2 竖线、padding-left 8、行距 4。
+- **模型**：`ToolRowVariant`、`toolTitleLabel`（tool.title.*）、`toolActivityKey/LabelFor`（tool.activity.*，程序根共享全部子调用否则「工具调用」）、`toolSummaryBase`（web SUMMARY_KEYS + apply_patch 目标）、`toolContentSizeSuffix`、`toolSummaryPath/Url`、`displayToolPath/resolveToolPath`、`toolReadContent`；未知直接工具标题「工具调用」+ wire 名摘要前缀；run_code 无子调用用描述作标题。
+- **结构/展开**：程序根默认展开，源代码行（ChatCodeBlock typescript + bannerTitle/复制/换行/输出卡）+ 子调用；直接工具行默认折叠，read_image→图片 gallery+路径、read→读取卡（去 envelope）、bash→终端样式卡、write/edit→IN/OUT+轻量 -/+ diff、search/web→输出卡、其余→IN/OUT；read_image/未知直接工具图标对齐 browse/sparkle；新增 `lucide_ic_hub`。
+- **路径/链接**：事件流 ready 帧解析 `host.home`，会话 `workingDirectory/cwd` 先相对化再 `~` 缩写；路径/URL 点状下划线（1dp 圆点、2.5dp 间距、基线+3dp）；点按文件用 `NativeFilePreviewDialog` 全屏预览、URL 用系统浏览器，不触发行折叠。
+- **测试**：NativeChatModelTest 17 项；新增 NativeChatToolRowsScreenshotTest 2 项（tool_rows_light/dark.png，7 类代表行）；全量 17+7 测试、9 基线；`:app:testDebugUnitTest`/`:app:verifyRoborazziDebug`/`:app:assembleDebug`/comments check 通过。
+- **模拟器验收（AVD dsh-test x86_64 Android 15 深色）**：当前会话与 Reply 会话逐项核对程序头（hub/活动图标、×N、描述）、子调用标题（读取/读取图片/运行命令/查看目标）、`~` 路径与点状下划线、嵌套/间距、展开源代码 typescript 代码块与 chevron-up、读取图片 gallery、路径→文件预览、思考行展开 chevron-up；与 headless Chrome 同会话 web 截图/DOM/CSS 对照一致；无崩溃。浅色由 golden 覆盖。
+- **未完全对齐**：ReadBlock 行号/行窗口计数、DiffBlock +N/-N、SearchBlock/WebBlock 专用卡、TerminalBlock 退出码/信号/后台 shell 状态、read_image 尺寸/字节 meta、apply_patch 逐文件链接、web 工作细节模式下程序根不可折叠（原生可折叠）、stopped 工具态、稀有工具标题/图标近似；文件预览为原生全屏对话框（web 为右栏面板）。
+
+
 ## 追加：仅会话页面视觉效果对齐（2026-12-19，feat/chat-visual-parity）
 
 用户指示：「只对齐会话页面效果」。在已批准计划范围内只做会话页视觉/排版/附件呈现/页面内动效；不做输入区 slash/@/导出扩展、不恢复轨迹 tabs、不恢复状态栏退避、不做设置驱动折叠/反馈弹窗/Goal Dock/turn rail/根壳转场等。

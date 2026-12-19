@@ -3,6 +3,8 @@ package com.dshhandheld.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateColorAsState
@@ -69,6 +71,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -77,6 +81,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -152,6 +157,9 @@ internal fun NativeMobileChatScreen(
     var renameOpen by remember(session.sessionId) { mutableStateOf(false) }
     var archiveConfirm by remember(session.sessionId) { mutableStateOf(false) }
     var receivedSnapshot by remember(session.sessionId) { mutableStateOf(false) }
+    var hostHome by remember(session.sessionId) { mutableStateOf("") }
+    var toolPreviewPath by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    val sessionCwd = session.workingDirectory.ifBlank { session.cwd }
     var commandCatalog by remember(session.sessionId) { mutableStateOf<List<NativeCommandDescriptor>>(emptyList()) }
     var commandsLoaded by remember(session.sessionId) { mutableStateOf(false) }
     var commandsLoading by remember(session.sessionId) { mutableStateOf(false) }
@@ -313,7 +321,10 @@ internal fun NativeMobileChatScreen(
                     is DshStreamEvent.Item -> {
                         val frame = JSONObject(event.valueJson)
                         when (frame.optString("type")) {
-                            "ready" -> eventsClientId = frame.optString("clientId").takeIf { it.isNotEmpty() }
+                            "ready" -> {
+                                eventsClientId = frame.optString("clientId").takeIf { it.isNotEmpty() }
+                                frame.optJSONObject("host")?.optString("home").orEmpty().takeIf { it.isNotEmpty() }?.let { hostHome = it }
+                            }
                             "waterfall" -> {
                                 val cid = eventsClientId
                                 val eventId = frame.optString("eventId")
@@ -759,7 +770,18 @@ internal fun NativeMobileChatScreen(
                                     ChatRowKind.User -> ChatUserRow(activity, session.sessionId, row, onCopy = { copyText("消息", it) })
                                     ChatRowKind.Context -> ChatContextRow(row)
                                     ChatRowKind.Reasoning -> ChatReasoningRow(row)
-                                    ChatRowKind.Tool -> ChatToolRootRow(activity, session.sessionId, row)
+                                    ChatRowKind.Tool -> ChatToolRootRow(
+                                        activity = activity,
+                                        sessionId = session.sessionId,
+                                        row = row,
+                                        cwd = sessionCwd,
+                                        home = hostHome,
+                                        onOpenFile = { rawPath -> toolPreviewPath = resolveToolPath(rawPath, sessionCwd, hostHome) },
+                                        onOpenUrl = { url ->
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                                .onFailure { onToast("无法打开链接") }
+                                        },
+                                    )
                                     ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row)
                                     ChatRowKind.Deliverables -> NativeDeliverablesSection(
                                         activity = activity,
@@ -942,6 +964,9 @@ internal fun NativeMobileChatScreen(
             )
         }
     }
+    toolPreviewPath?.let { path ->
+        NativeFilePreviewDialog(activity, session.sessionId, path, onClose = { toolPreviewPath = null })
+    }
 }
 
 private fun ChatRow.turnClosedOr(closedTurns: Set<Int>): Boolean = turn in closedTurns
@@ -1100,15 +1125,17 @@ private fun ChatUserRow(activity: NativeClientActivity, sessionId: String, row: 
 private fun ChatContextRow(row: ChatRow) {
     val p = LocalDshPalette.current
     var expanded by remember(row.key) { mutableStateOf(false) }
+    val expandable = row.contextBody.isNotBlank()
     Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
         ProcessRowHeader(
             iconRes = R.drawable.lucide_ic_context,
             title = "上下文注入",
             summary = row.contextSummary.ifBlank { row.contextSource },
             expanded = expanded,
-            onClick = { expanded = !expanded },
+            expandable = expandable,
+            onClick = { if (expandable) expanded = !expanded },
         )
-        if (expanded && row.contextBody.isNotBlank()) {
+        if (expanded && expandable) {
             Text(
                 row.contextBody.take(6000),
                 color = p.textTertiary,
@@ -1132,6 +1159,7 @@ private fun ChatReasoningRow(row: ChatRow) {
             title = "思考",
             summary = summary,
             expanded = expanded,
+            expandable = true,
             onClick = { expanded = !expanded },
         )
         if (expanded) {
@@ -1146,281 +1174,607 @@ private fun ChatReasoningRow(row: ChatRow) {
     }
 }
 
+/**
+ * 进程/工具行头（对齐 web DisclosureRow）：
+ * 24dp 高；16dp 图标盒内 14dp 图标 + 6dp 间距；13sp/24sp 常规字重；全行 label-tertiary。
+ * 可展开且已展开时用 chevron-up 替换图标（replaceIconWhenExpanded；程序调用根保持活动图标）。
+ * 点分隔 2dp/左右 8dp；计数 13sp/24sp caption；失败/已停止状态前再留一个点分隔。
+ */
 @Composable
 private fun ProcessRowHeader(
     iconRes: Int,
     title: String,
     summary: String,
     expanded: Boolean,
+    expandable: Boolean = true,
     onClick: () -> Unit,
     countSuffix: String = "",
     stateSuffix: String = "",
     stateColor: Color? = null,
-    showChevron: Boolean = false,
-    showSpinner: Boolean = false,
-    titleShimmer: Boolean = false,
-    summaryShimmer: Boolean = false,
+    running: Boolean = false,
+    replaceIconWhenExpanded: Boolean = true,
     iconTint: Color? = null,
+    titleColor: Color? = null,
+    summaryColor: Color? = null,
+    summaryLink: Boolean = false,
+    onSummaryClick: (() -> Unit)? = null,
+    summarySuffix: String? = null,
+    summaryError: Boolean = false,
 ) {
     val p = LocalDshPalette.current
+    val textColor = titleColor ?: p.textTertiary
+    val shimmerHighlight = lerp(p.textTertiary, p.textPrimary, 0.45f)
+    val showingChevron = expanded && expandable && replaceIconWhenExpanded
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 28.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(vertical = 2.dp),
+        Modifier.fillMaxWidth().height(24.dp).clickable(enabled = expandable, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(iconRes), null, tint = iconTint ?: p.textSecondary, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(7.dp))
-        if (titleShimmer) {
+        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+            Icon(
+                painterResource(if (showingChevron) R.drawable.lucide_ic_chevron_up else iconRes),
+                contentDescription = null,
+                tint = iconTint ?: p.textTertiary,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        if (running) {
             ShimmerText(
                 text = title,
-                base = p.textSecondary,
-                highlight = lerp(p.textSecondary, p.textPrimary, 0.45f),
+                base = textColor,
+                highlight = shimmerHighlight,
                 fontSize = 13.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f, fill = false),
+                lineHeight = 24.sp,
+                modifier = Modifier,
             )
         } else {
-            Text(title, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(title, color = textColor, fontSize = 13.sp, lineHeight = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (countSuffix.isNotBlank()) {
             Spacer(Modifier.width(5.dp))
-            Text(countSuffix, color = p.textTertiary, fontSize = 12.sp, lineHeight = 20.sp)
+            if (running) {
+                ShimmerText(
+                    text = countSuffix,
+                    base = p.textCaption,
+                    highlight = lerp(p.textCaption, p.textPrimary, 0.4f),
+                    fontSize = 13.sp,
+                    lineHeight = 24.sp,
+                )
+            } else {
+                Text(countSuffix, color = p.textCaption, fontSize = 13.sp, lineHeight = 24.sp, maxLines = 1)
+            }
         }
         if (summary.isNotBlank()) {
             Spacer(Modifier.width(8.dp))
             Box(Modifier.size(2.dp).clip(CircleShape).background(p.textCaption))
             Spacer(Modifier.width(8.dp))
-            if (summaryShimmer) {
-                ShimmerText(
-                    text = summary,
-                    base = p.textTertiary,
-                    highlight = lerp(p.textTertiary, p.textPrimary, 0.45f),
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                Text(summary, color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            ProcessSummaryText(
+                text = summary,
+                color = if (summaryError) p.error else summaryColor ?: p.textTertiary,
+                modifier = Modifier.weight(1f),
+                shimmer = running,
+                link = summaryLink && !summaryError,
+                linkColor = summaryColor ?: p.textTertiary,
+                onClick = onSummaryClick,
+            )
+            if (!summarySuffix.isNullOrBlank()) {
+                Spacer(Modifier.width(4.dp))
+                if (running) {
+                    ShimmerText(
+                        text = summarySuffix,
+                        base = p.textTertiary,
+                        highlight = shimmerHighlight,
+                        fontSize = 13.sp,
+                        lineHeight = 24.sp,
+                    )
+                } else {
+                    Text(summarySuffix, color = p.textTertiary, fontSize = 13.sp, lineHeight = 24.sp, maxLines = 1)
+                }
             }
         }
         if (stateSuffix.isNotBlank()) {
-            Spacer(Modifier.width(6.dp))
-            Text(stateSuffix, color = stateColor ?: p.textTertiary, fontSize = 12.sp, lineHeight = 20.sp, maxLines = 1)
-        }
-        if (showSpinner) {
-            Spacer(Modifier.width(6.dp))
-            CircularProgressIndicator(color = p.accent, strokeWidth = 1.4.dp, modifier = Modifier.size(11.dp))
-        }
-        if (showChevron) {
-            Spacer(Modifier.width(4.dp))
-            Icon(painterResource(if (expanded) R.drawable.lucide_ic_chevron_up else R.drawable.lucide_ic_chevron_down), null, tint = p.textTertiary, modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.size(2.dp).clip(CircleShape).background(p.textCaption))
+            Spacer(Modifier.width(8.dp))
+            Text(stateSuffix, color = stateColor ?: p.textTertiary, fontSize = 13.sp, lineHeight = 24.sp, maxLines = 1)
         }
     }
 }
 
+/** 折叠行摘要：单行 13/24，链接形态带 web 同款点状下划线（基线下方 3dp）；运行中叠加 shimmer。 */
 @Composable
-private fun ChatToolRootRow(activity: NativeClientActivity, sessionId: String, row: ChatRow) {
+private fun ProcessSummaryText(
+    text: String,
+    color: Color,
+    modifier: Modifier,
+    shimmer: Boolean = false,
+    link: Boolean = false,
+    linkColor: Color = color,
+    onClick: (() -> Unit)? = null,
+) {
     val p = LocalDshPalette.current
-    val hasChildren = row.subCalls.isNotEmpty() || row.toolArgs.isNotBlank() || row.toolResult.isNotBlank() || row.toolImages.isNotEmpty()
-    var expanded by remember(row.key) { mutableStateOf(true) }
-    val iconRes = toolIconRes(row.toolName)
-    val countSuffix = if (row.subCalls.size > 1) "×${row.subCalls.size}" else ""
-    val stateSuffix = if (row.toolError) "失败" else ""
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    var textModifier = modifier
+    if (link) {
+        textModifier = textModifier.drawBehind {
+            val result = layout ?: return@drawBehind
+            if (result.lineCount <= 0) return@drawBehind
+            val endX = result.getLineRight(0).coerceAtMost(size.width)
+            if (endX <= 0f) return@drawBehind
+            val baseline = result.getLineBaseline(0)
+            drawLine(
+                color = linkColor,
+                start = Offset(0f, baseline + 3.dp.toPx()),
+                end = Offset(endX, baseline + 3.dp.toPx()),
+                strokeWidth = 1.dp.toPx(),
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(1f, 2.5.dp.toPx()), 0f),
+            )
+        }
+        if (onClick != null) textModifier = textModifier.clickable { onClick() }
+    }
+    if (shimmer) {
+        val brush = rememberShimmerBrush(p.textTertiary, lerp(p.textTertiary, p.textPrimary, 0.45f))
+        Text(
+            text = text,
+            style = TextStyle(brush = brush, fontSize = 13.sp, lineHeight = 24.sp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = textModifier,
+            onTextLayout = { layout = it },
+        )
+    } else {
+        Text(
+            text = text,
+            color = color,
+            fontSize = 13.sp,
+            lineHeight = 24.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = textModifier,
+            onTextLayout = { layout = it },
+        )
+    }
+}
+
+@Composable
+internal fun ChatToolRootRow(
+    activity: NativeClientActivity?,
+    sessionId: String,
+    row: ChatRow,
+    cwd: String = "",
+    home: String = "",
+    onOpenFile: (String) -> Unit = {},
+    onOpenUrl: (String) -> Unit = {},
+    initialExpanded: Boolean? = null,
+) {
+    val p = LocalDshPalette.current
+    val isProgram = isToolProgramCall(row.toolName, row.subCalls)
+    val isCodeTool = row.toolName == "run_code" || row.toolName == "cua_run_code"
+    val activities = row.subCalls.map { toolActivityKey(it.name) }
+    val firstActivity = activities.firstOrNull()
+    val sharedActivity = if (row.subCalls.isNotEmpty() && firstActivity != null && activities.all { it == firstActivity }) firstActivity else null
+    val rawPath = if (isProgram) null else toolSummaryPath(row.toolName, row.toolArgs)
+    val url = if (isProgram) null else toolSummaryUrl(row.toolName, row.toolArgs)
+    val baseSummary = when {
+        rawPath != null -> displayToolPath(rawPath, cwd, home)
+        url != null -> url
+        isProgram -> chatToolSummary(row.toolName, row.toolArgs, row.subCalls)
+        toolTitleLabel(row.toolName) == "工具调用" -> chatToolSummary(row.toolName, row.toolArgs, emptyList())
+        else -> toolSummaryBase(row.toolName, row.toolArgs)
+    }
+    val errorLine = toolFirstLine(row.toolResult).ifBlank { "失败" }
+    val summary = if (!isProgram && row.toolError) errorLine else baseSummary
+    val summaryError = !isProgram && row.toolError
+    val summaryLink = !summaryError && (rawPath != null || url != null)
+    val hasDetail = if (isProgram) isCodeTool || row.subCalls.isNotEmpty() else directToolHasDetail(row.toolName, row.toolArgs, row.toolResult, row.toolImages.isNotEmpty(), row.toolDone)
+    var expanded by remember(row.key) { mutableStateOf(initialExpanded ?: isProgram) }
     val rootRunning = !row.toolDone && !row.toolError
+    val iconRes = if (isProgram) sharedActivity?.let { toolActivityIconRes(it) } ?: R.drawable.lucide_ic_hub else toolIconRes(row.toolName)
+    val title = chatToolTitle(row.toolName, row.toolArgs, row.subCalls).ifBlank { "工具调用" }
+    val sizeSuffix = if (!row.toolError && !isProgram) toolContentSizeSuffix(row.toolName, row.toolArgs) else null
+    val onSummaryClick: (() -> Unit)? = when {
+        rawPath != null -> ({ onOpenFile(rawPath) })
+        url != null -> ({ onOpenUrl(url) })
+        else -> null
+    }
     Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
         ProcessRowHeader(
             iconRes = iconRes,
-            title = row.toolTitle.ifBlank { toolDisplayLabel(row.toolName) },
-            summary = row.toolSummary,
+            title = title,
+            summary = summary,
             expanded = expanded,
-            onClick = { if (hasChildren) expanded = !expanded },
-            countSuffix = countSuffix,
-            stateSuffix = stateSuffix,
-            stateColor = if (row.toolError) p.error else p.textTertiary,
-            showSpinner = rootRunning,
-            titleShimmer = rootRunning,
-            summaryShimmer = rootRunning,
-            iconTint = if (row.toolError) p.error else p.textSecondary,
+            expandable = hasDetail,
+            onClick = { if (hasDetail) expanded = !expanded },
+            countSuffix = if (isProgram && row.subCalls.size > 1) "×" + row.subCalls.size else "",
+            stateSuffix = if (isProgram && row.toolError) "失败" else "",
+            stateColor = if (isProgram && row.toolError) p.error else null,
+            running = rootRunning,
+            replaceIconWhenExpanded = !isProgram,
+            summaryLink = summaryLink,
+            onSummaryClick = onSummaryClick,
+            summarySuffix = if (!summary.isNullOrBlank()) sizeSuffix else null,
+            summaryError = summaryError,
         )
-        if (expanded && hasChildren) {
-            Column(
-                Modifier.fillMaxWidth().drawBehind {
-                    val x = 22.dp.toPx()
-                    drawLine(p.borderL3, Offset(x, 2.dp.toPx()), Offset(x, size.height - 2.dp.toPx()), 1.dp.toPx())
-                }.padding(start = 34.dp, top = 1.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                if (row.toolArgs.isNotBlank()) {
-                    ToolSourceCodeRow(row)
+        if (expanded && hasDetail) {
+            if (isProgram) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 2.dp)
+                        .drawBehind {
+                            val x = 22.dp.toPx()
+                            drawLine(p.borderL2, Offset(x, 0f), Offset(x, size.height), 0.5.dp.toPx())
+                        }
+                        .padding(start = 30.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (isCodeTool) {
+                        ToolSourceCodeRow(row, rootRunning)
+                    }
+                    row.subCalls.forEach { sub ->
+                        ToolSubCallRow(
+                            activity = activity,
+                            sessionId = sessionId,
+                            sub = sub,
+                            cwd = cwd,
+                            home = home,
+                            onOpenFile = onOpenFile,
+                            onOpenUrl = onOpenUrl,
+                        )
+                    }
                 }
-                row.subCalls.forEach { sub ->
-                    ToolSubCallRow(sub)
-                }
-                val showResultRow = row.toolResult.isNotBlank() || row.toolImages.isNotEmpty() || row.toolError
-                if (showResultRow && (row.subCalls.isEmpty() || row.toolError)) {
-                    ToolResultRow(activity, sessionId, row)
-                }
+            } else {
+                ToolDetailBody(
+                    activity = activity,
+                    sessionId = sessionId,
+                    toolName = row.toolName,
+                    argsJson = row.toolArgs,
+                    result = row.toolResult,
+                    images = row.toolImages,
+                    isError = row.toolError,
+                    cwd = cwd,
+                    home = home,
+                )
             }
         }
     }
 }
 
-private fun toolIconRes(toolName: String): Int = when (toolName) {
-    "bash", "shell", "run_command", "terminal_exec", "terminal_write", "run_code" -> R.drawable.lucide_ic_terminal
-    "read", "read_file", "read_text", "list_dir" -> R.drawable.lucide_ic_browse
-    "read_image" -> R.drawable.lucide_ic_file_image
-    "write", "write_file", "edit", "edit_file", "apply_patch", "create_file" -> R.drawable.lucide_ic_pencil
-    "search", "grep", "glob", "find", "search_files" -> R.drawable.lucide_ic_search
-    "web_search", "web_fetch" -> R.drawable.lucide_ic_globe
-    "todo_write" -> R.drawable.lucide_ic_list
-    "ask_user_question", "ask_user_questions" -> R.drawable.lucide_ic_message_circle
-    "subagent", "agent", "task" -> R.drawable.lucide_ic_users
-    "job_run", "job_list", "job_kill" -> R.drawable.lucide_ic_list
-    else -> R.drawable.lucide_ic_wrench
+/** web tool-call-model 的图：活动根用活动图标，直接工具/子调用用工具自身图标（未知回退 sparkle）。 */
+private fun toolActivityIconRes(activity: String): Int = when (activity) {
+    "read" -> R.drawable.lucide_ic_browse
+    "search" -> R.drawable.lucide_ic_search
+    "edit" -> R.drawable.lucide_ic_pencil
+    "commands" -> R.drawable.lucide_ic_terminal
+    "web" -> R.drawable.lucide_ic_globe
+    "agents" -> R.drawable.lucide_ic_users
+    "plan" -> R.drawable.lucide_ic_list
+    "questions" -> R.drawable.lucide_ic_message_circle
+    "tasks" -> R.drawable.lucide_ic_clock
+    "sessions" -> R.drawable.lucide_ic_search
+    "computer", "browser" -> R.drawable.lucide_ic_play
+    "messages", "skills" -> R.drawable.lucide_ic_sparkle
+    "deliverables" -> R.drawable.lucide_ic_file_text
+    "plugins" -> R.drawable.lucide_ic_plugin
+    "workflows" -> R.drawable.lucide_ic_branch
+    else -> R.drawable.lucide_ic_hub
+}
+
+private fun toolIconRes(toolName: String): Int = when {
+    toolName == "run_code" || toolName == "cua_run_code" -> R.drawable.lucide_ic_code
+    toolName == "read" || toolName == "read_image" || toolName == "web_fetch" || toolName.startsWith("cordis_inspect") || toolName == "cordis_package_inspect" || toolName == "cordis_runtime_inspect" -> R.drawable.lucide_ic_browse
+    toolName == "web_search" -> R.drawable.lucide_ic_globe
+    toolName == "grep" || toolName == "glob" || toolName == "lsp" || toolName == "search" || toolName.startsWith("session_") || toolName == "list_session" || toolName == "list_workspace" -> R.drawable.lucide_ic_search
+    toolName == "bash" || toolName == "pwsh" || toolName == "exec_command" || toolName == "write_stdin" || toolName.startsWith("terminal_") || toolName.startsWith("user_terminal_") -> R.drawable.lucide_ic_terminal
+    toolName == "write" || toolName == "edit" || toolName == "apply_patch" || toolName == "str_replace_editor" || toolName.startsWith("document_") || toolName.startsWith("office_") -> R.drawable.lucide_ic_pencil
+    toolName == "todo_write" || toolName == "create_goal" || toolName == "get_goal" || toolName == "update_goal" || toolName == "exit_plan_mode" || toolName.startsWith("team_task_") || toolName.startsWith("timeline_") -> R.drawable.lucide_ic_list
+    toolName == "ask_user_question" || toolName == "request_user_input" -> R.drawable.lucide_ic_message_circle
+    toolName.startsWith("schedule_") || toolName.startsWith("job_") -> R.drawable.lucide_ic_clock
+    toolName.startsWith("subagent") || toolName == "list_agents" || toolName == "send_message" || toolName == "session_send_message" || toolName == "interrupt_agent" || toolName == "wait_agent" || toolName == "spawn_teammate" || toolName == "list_subagent_models" -> R.drawable.lucide_ic_users
+    toolName == "skill" -> R.drawable.lucide_ic_sparkle
+    toolName == "present" -> R.drawable.lucide_ic_file_text
+    toolName == "workflow" || toolName == "ralph" -> R.drawable.lucide_ic_branch
+    toolName == "plugin_manager" || toolName == "plugin_market" || toolName.startsWith("cordis_") -> R.drawable.lucide_ic_plugin
+    toolName == "cua" || toolName.startsWith("stagehand_") -> R.drawable.lucide_ic_play
+    else -> R.drawable.lucide_ic_sparkle
+}
+
+private fun directToolHasDetail(toolName: String, argsJson: String, result: String, hasImages: Boolean, done: Boolean): Boolean {
+    val hasResult = result.isNotBlank() || hasImages
+    return when (toolRowVariant(toolName)) {
+        ToolRowVariant.Read -> if (toolName == "read_image") hasResult else result.isNotBlank()
+        ToolRowVariant.Bash -> argsJson.isNotBlank() || hasResult
+        ToolRowVariant.Write, ToolRowVariant.Edit -> argsJson.isNotBlank() || hasResult
+        ToolRowVariant.Search -> result.isNotBlank()
+        ToolRowVariant.Code -> argsJson.isNotBlank() || hasResult
+        ToolRowVariant.Others -> hasResult || (done && argsJson.isNotBlank())
+    }
 }
 
 @Composable
-private fun ToolSourceCodeRow(row: ChatRow) {
+internal fun ToolSourceCodeRow(row: ChatRow, running: Boolean, initialExpanded: Boolean? = null) {
     val p = LocalDshPalette.current
-    var expanded by remember("${row.key}:code") { mutableStateOf(false) }
-    val source = if (row.toolName == "run_code") {
+    var expanded by remember(row.key + ":code") { mutableStateOf(initialExpanded ?: false) }
+    val isCodeTool = row.toolName == "run_code" || row.toolName == "cua_run_code"
+    val source = if (isCodeTool) {
         toolArgsObject(row.toolArgs)?.optString("code").orEmpty().ifBlank { row.toolArgs }
     } else {
-        prettyJson(row.toolArgs)
+        row.toolArgs
     }
+    val output = row.toolResult
+    val expandable = source.isNotBlank() || output.isNotBlank()
     Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 28.dp).clip(RoundedCornerShape(8.dp)).clickable { expanded = !expanded }.padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(painterResource(R.drawable.lucide_ic_code), null, tint = p.textTertiary, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(7.dp))
-            Text("源代码", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1)
-        }
-        if (expanded && source.isNotBlank()) {
-            Text(
-                source.take(8000),
-                color = p.textTertiary,
-                fontSize = 11.5.sp,
-                lineHeight = 17.sp,
-                fontFamily = DshCodeFontFamily,
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(p.selector).padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ToolSubCallRow(sub: ChatSubCall) {
-    val p = LocalDshPalette.current
-    var expanded by remember("sub:${sub.callId}") { mutableStateOf(false) }
-    val label = toolActivityLabel(sub.name) ?: toolDisplayLabel(sub.name)
-    val summary = subCallSummary(sub.name, sub.argsJson).ifBlank { compactPreview(sub.argsJson, 80) }
-    val detailText = buildString {
-        val args = prettyJson(sub.argsJson)
-        if (args.isNotBlank()) append(args)
-        if (sub.result.isNotBlank()) {
-            if (isNotEmpty()) append("\n\n")
-            append(sub.result)
-        }
-    }.take(8000)
-    val subRunning = !sub.done && !sub.isError
-    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 28.dp).clip(RoundedCornerShape(8.dp)).clickable { if (detailText.isNotBlank()) expanded = !expanded }.padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(painterResource(toolIconRes(sub.name)), null, tint = if (sub.isError) p.error else p.textTertiary, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(7.dp))
-            if (subRunning) {
-                ShimmerText(
-                    text = label,
-                    base = p.textSecondary,
-                    highlight = lerp(p.textSecondary, p.textPrimary, 0.45f),
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                )
-            } else {
-                Text(label, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1)
-            }
-            if (summary.isNotBlank()) {
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.size(2.dp).clip(CircleShape).background(p.textCaption))
-                Spacer(Modifier.width(8.dp))
-                if (subRunning) {
-                    ShimmerText(
-                        text = summary,
-                        base = p.textTertiary,
-                        highlight = lerp(p.textTertiary, p.textPrimary, 0.45f),
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                        modifier = Modifier.weight(1f),
+        ProcessRowHeader(
+            iconRes = R.drawable.lucide_ic_code,
+            title = "源代码",
+            summary = "",
+            expanded = expanded,
+            expandable = expandable,
+            onClick = { if (expandable) expanded = !expanded },
+            running = running,
+        )
+        if (expanded && expandable) {
+            if (source.isNotBlank()) {
+                Box(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp).heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                    ChatCodeBlock(
+                        code = source.take(12000),
+                        language = if (isCodeTool) "typescript" else null,
+                        style = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.sp, lineHeight = 19.sp),
                     )
-                } else {
-                    Text(summary, color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 }
-            } else {
-                Spacer(Modifier.weight(1f))
             }
-            when {
-                sub.isError -> Text("失败", color = p.error, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
-                !sub.done -> CircularProgressIndicator(color = p.accent, strokeWidth = 1.4.dp, modifier = Modifier.padding(start = 6.dp).size(11.dp))
+            if (output.isNotBlank()) {
+                ToolIoCard(output = output.take(12000))
             }
         }
-        if (expanded && detailText.isNotBlank()) {
-            Text(
-                detailText,
-                color = p.textTertiary,
-                fontSize = 11.5.sp,
-                lineHeight = 17.sp,
-                fontFamily = DshCodeFontFamily,
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(p.selector).padding(horizontal = 10.dp, vertical = 8.dp),
+    }
+}
+
+@Composable
+internal fun ToolSubCallRow(
+    activity: NativeClientActivity?,
+    sessionId: String,
+    sub: ChatSubCall,
+    cwd: String,
+    home: String,
+    onOpenFile: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    initialExpanded: Boolean? = null,
+) {
+    val p = LocalDshPalette.current
+    var expanded by remember("sub:" + sub.callId) { mutableStateOf(initialExpanded ?: false) }
+    val rawPath = toolSummaryPath(sub.name, sub.argsJson)
+    val url = toolSummaryUrl(sub.name, sub.argsJson)
+    val displaySummary = when {
+        rawPath != null -> displayToolPath(rawPath, cwd, home)
+        url != null -> url
+        toolTitleLabel(sub.name) == "工具调用" -> chatToolSummary(sub.name, sub.argsJson, emptyList())
+        else -> toolSummaryBase(sub.name, sub.argsJson)
+    }
+    val summary = if (sub.isError) toolFirstLine(sub.result).ifBlank { "失败" } else displaySummary
+    val summaryError = sub.isError
+    val summaryLink = !summaryError && (rawPath != null || url != null)
+    val subRunning = !sub.done && !sub.isError
+    val expandable = directToolHasDetail(sub.name, sub.argsJson, sub.result, sub.images.isNotEmpty(), sub.done)
+    val suffix = if (!sub.isError) toolContentSizeSuffix(sub.name, sub.argsJson) else null
+    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
+        ProcessRowHeader(
+            iconRes = toolIconRes(sub.name),
+            title = toolTitleLabel(sub.name),
+            summary = summary,
+            expanded = expanded,
+            expandable = expandable,
+            onClick = { if (expandable) expanded = !expanded },
+            running = subRunning,
+            summaryLink = summaryLink,
+            onSummaryClick = when {
+                rawPath != null -> ({ onOpenFile(rawPath) })
+                url != null -> ({ onOpenUrl(url) })
+                else -> null
+            },
+            summarySuffix = if (!summary.isNullOrBlank()) suffix else null,
+            summaryError = summaryError,
+            iconTint = p.textTertiary,
+        )
+        if (expanded && expandable) {
+            ToolDetailBody(
+                activity = activity,
+                sessionId = sessionId,
+                toolName = sub.name,
+                argsJson = sub.argsJson,
+                result = sub.result,
+                images = sub.images,
+                isError = sub.isError,
+                cwd = cwd,
+                home = home,
             )
         }
     }
 }
 
 @Composable
-private fun ToolResultRow(activity: NativeClientActivity, sessionId: String, row: ChatRow) {
-    val p = LocalDshPalette.current
-    var expanded by remember("${row.key}:result") { mutableStateOf(false) }
-    val isRead = row.toolName.startsWith("read")
-    val summary = if (isRead) {
-        describeToolArgs(row.toolName, row.toolArgs).ifBlank { toolFirstLine(row.toolResult, 100) }
-    } else {
-        toolFirstLine(row.toolResult, 100)
-    }
-    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 28.dp).clip(RoundedCornerShape(8.dp)).clickable { if (row.toolResult.isNotBlank()) expanded = !expanded }.padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(painterResource(if (isRead) R.drawable.lucide_ic_browse else R.drawable.lucide_ic_file_text), null, tint = if (row.toolError) p.error else p.textTertiary, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(7.dp))
-            Text(if (isRead) "读取" else "结果", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1)
-            if (summary.isNotBlank()) {
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.size(2.dp).clip(CircleShape).background(p.textCaption))
-                Spacer(Modifier.width(8.dp))
-                Text(summary, color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            } else {
-                Spacer(Modifier.weight(1f))
+private fun ToolDetailBody(
+    activity: NativeClientActivity?,
+    sessionId: String,
+    toolName: String,
+    argsJson: String,
+    result: String,
+    images: List<NativeImageRef>,
+    isError: Boolean,
+    cwd: String,
+    home: String,
+) {
+    val pathLabel = toolSummaryPath(toolName, argsJson)?.let { displayToolPath(it, cwd, home) }.orEmpty()
+    when {
+        toolName == "read_image" -> {
+            if (images.isNotEmpty()) {
+                ToolImageResult(activity, sessionId, images, pathLabel)
+            } else if (result.isNotBlank()) {
+                ToolIoCard(output = toolReadContent(result).take(12000), errorOutput = isError)
             }
         }
-        if (expanded && row.toolResult.isNotBlank()) {
+        toolName == "read" -> {
+            val content = toolReadContent(result)
+            if (content.isNotBlank()) ToolReadCard(pathLabel, content)
+            else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
+        }
+        toolRowVariant(toolName) == ToolRowVariant.Bash -> {
+            val command = jsonText(toolArgsObject(argsJson), "command").ifBlank { toolSummaryBase(toolName, argsJson) }
+            if (command.isNotBlank() || result.isNotBlank()) ToolTerminalCard(command, result)
+        }
+        toolRowVariant(toolName) == ToolRowVariant.Write || toolRowVariant(toolName) == ToolRowVariant.Edit -> {
+            ToolIoCard(input = toolMutationInput(argsJson), output = result.ifBlank { null }, errorOutput = isError)
+        }
+        toolRowVariant(toolName) == ToolRowVariant.Search || toolName == "web_fetch" -> {
+            if (result.isNotBlank()) ToolIoCard(output = result.take(12000), errorOutput = isError)
+            else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
+        }
+        else -> {
+            ToolIoCard(
+                input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) },
+                output = result.takeIf { it.isNotBlank() }?.take(12000),
+                errorOutput = isError,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolImageResult(
+    activity: NativeClientActivity?,
+    sessionId: String,
+    images: List<NativeImageRef>,
+    pathLabel: String,
+) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+        if (activity != null) {
+            ChatImageGallery(activity = activity, sessionId = sessionId, images = images, alignEnd = false)
+        }
+        if (pathLabel.isNotBlank()) {
             Text(
-                row.toolResult.take(8000),
+                pathLabel,
                 color = p.textTertiary,
                 fontSize = 11.5.sp,
                 lineHeight = 17.sp,
                 fontFamily = DshCodeFontFamily,
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(p.selector).padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
-        row.toolImages.forEach { ref ->
-            MobileAttachmentImage(activity, sessionId, ref, Modifier.padding(top = 4.dp))
+    }
+}
+
+@Composable
+private fun ToolReadCard(pathLabel: String, content: String) {
+    Box(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+        ChatCodeBlock(
+            code = content.take(12000),
+            language = null,
+            style = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.sp, lineHeight = 19.sp),
+            bannerTitle = pathLabel,
+        )
+    }
+}
+
+@Composable
+private fun ToolTerminalCard(command: String, output: String) {
+    val p = LocalDshPalette.current
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)
+            .clip(shape).border(0.5.dp, p.borderL1, shape).background(p.codeBg),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
+            Text(
+                ">",
+                color = p.textTertiary,
+                fontFamily = DshCodeFontFamily,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            Text(
+                command.ifBlank { " " },
+                color = p.textSecondary,
+                fontFamily = DshCodeFontFamily,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (output.isNotBlank()) {
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
+            Text(
+                output.take(12000),
+                color = p.textTertiary,
+                fontFamily = DshCodeFontFamily,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+                    .heightIn(max = 224.dp).verticalScroll(rememberScrollState()),
+            )
         }
     }
+}
+
+@Composable
+private fun ToolIoCard(
+    input: String? = null,
+    output: String? = null,
+    errorOutput: Boolean = false,
+) {
+    val p = LocalDshPalette.current
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)
+            .clip(shape).border(0.5.dp, p.borderL1, shape).background(p.codeBg),
+    ) {
+        if (!input.isNullOrBlank()) ToolIoSection("输入", input, false)
+        if (!input.isNullOrBlank() && !output.isNullOrBlank()) {
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
+        }
+        if (!output.isNullOrBlank()) ToolIoSection("输出", output, errorOutput)
+    }
+}
+
+@Composable
+private fun ToolIoSection(label: String, text: String, error: Boolean) {
+    val p = LocalDshPalette.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
+        Text(
+            label,
+            color = p.textTertiary,
+            fontFamily = DshCodeFontFamily,
+            fontSize = 11.5.sp,
+            lineHeight = 17.sp,
+            modifier = Modifier.widthIn(min = 30.dp).padding(end = 14.dp),
+        )
+        Text(
+            text,
+            color = if (error) p.error else p.textSecondary,
+            fontFamily = DshCodeFontFamily,
+            fontSize = 11.5.sp,
+            lineHeight = 17.sp,
+            modifier = Modifier.weight(1f).heightIn(max = 150.dp).verticalScroll(rememberScrollState()),
+        )
+    }
+}
+
+/** write/edit 的输入视图（web DiffBlock 的轻量近似）：old/new 显示为 -/+，否则 content/patch。 */
+private fun toolMutationInput(argsJson: String): String {
+    val obj = toolArgsObject(argsJson) ?: return prettyJson(argsJson)
+    val old = jsonText(obj, "old_string")
+    val new = jsonText(obj, "new_string")
+    if (old.isNotBlank() || new.isNotBlank()) {
+        val removed = old.lineSequence().joinToString("\n") { "- " + it }
+        val added = new.lineSequence().joinToString("\n") { "+ " + it }
+        return listOf(removed, added).filter { it.isNotBlank() }.joinToString("\n")
+    }
+    val content = jsonText(obj, "content")
+    if (content.isNotBlank()) return content
+    val patch = jsonText(obj, "patch")
+    if (patch.isNotBlank()) return patch
+    return prettyJson(argsJson)
 }
 
 @Composable

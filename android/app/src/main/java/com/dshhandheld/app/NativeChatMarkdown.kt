@@ -68,7 +68,7 @@ internal fun ChatCodeFenceBlock(model: MarkdownComponentModel, indented: Boolean
 }
 
 @Composable
-internal fun ChatCodeBlock(code: String, language: String?, style: TextStyle, forcedWrapped: Boolean? = null) {
+internal fun ChatCodeBlock(code: String, language: String?, style: TextStyle, forcedWrapped: Boolean? = null, bannerTitle: String? = null) {
     val p = LocalDshPalette.current
     val clipboard = LocalClipboardManager.current
     val display = remember(code) { code.trimEnd('\n') }
@@ -76,7 +76,7 @@ internal fun ChatCodeBlock(code: String, language: String?, style: TextStyle, fo
         val raw = language?.trim().orEmpty()
         if (raw.isEmpty()) null else runCatching { SyntaxLanguage.getByName(raw) }.getOrNull()
     }
-    val label = if (syntax != null) language?.trim().orEmpty() else "代码块"
+    val label = bannerTitle?.takeIf { it.isNotBlank() } ?: if (syntax != null) language?.trim().orEmpty() else "代码块"
     var wrapped by remember(code, forcedWrapped) { mutableStateOf(forcedWrapped ?: true) }
     var copied by remember(code) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -104,7 +104,7 @@ internal fun ChatCodeBlock(code: String, language: String?, style: TextStyle, fo
             )
             MobIconButton(
                 iconRes = if (wrapped) R.drawable.lucide_ic_nowrap else R.drawable.lucide_ic_wrap,
-                contentDescription = if (wrapped) "取消自动换行" else "自动换行",
+                contentDescription = "自动换行",
                 onClick = { wrapped = !wrapped },
                 size = 26.dp,
                 iconSize = 14.dp,
@@ -113,7 +113,7 @@ internal fun ChatCodeBlock(code: String, language: String?, style: TextStyle, fo
             Spacer(Modifier.width(2.dp))
             MobIconButton(
                 iconRes = if (copied) R.drawable.lucide_ic_check else R.drawable.lucide_ic_copy,
-                contentDescription = if (copied) "已复制" else "复制代码",
+                contentDescription = if (copied) "已复制" else "复制",
                 onClick = {
                     runCatching { clipboard.setText(AnnotatedString(display)) }
                     copied = true

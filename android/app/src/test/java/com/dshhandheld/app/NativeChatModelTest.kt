@@ -335,6 +335,110 @@ class NativeChatModelTest {
     }
 
     @Test
+    fun toolLabelsMatchWebDirectAndActivityTitles() {
+        assertEquals("读取", toolTitleLabel("read"))
+        assertEquals("读取图片", toolTitleLabel("read_image"))
+        assertEquals("写入", toolTitleLabel("write"))
+        assertEquals("编辑", toolTitleLabel("edit"))
+        assertEquals("编辑", toolTitleLabel("apply_patch"))
+        assertEquals("搜索文件内容", toolTitleLabel("grep"))
+        assertEquals("查找文件", toolTitleLabel("glob"))
+        assertEquals("网页搜索", toolTitleLabel("web_search"))
+        assertEquals("网页获取", toolTitleLabel("web_fetch"))
+        assertEquals("运行命令", toolTitleLabel("bash"))
+        assertEquals("更新任务清单", toolTitleLabel("todo_write"))
+        assertEquals("提问", toolTitleLabel("ask_user_question"))
+        assertEquals("工具调用", toolTitleLabel("custom_unknown_tool"))
+        assertEquals("工具调用", toolTitleLabel(""))
+
+        assertEquals("读取文件", toolActivityLabel("read"))
+        assertEquals("读取文件", toolActivityLabel("read_image"))
+        assertEquals("查找文本", toolActivityLabel("grep"))
+        assertEquals("编辑文件", toolActivityLabel("write"))
+        assertEquals("运行命令", toolActivityLabel("bash"))
+        assertEquals("联网", toolActivityLabel("web_search"))
+        assertEquals("联网", toolActivityLabel("web_fetch"))
+        assertEquals("子智能体", toolActivityLabel("subagent"))
+        assertEquals("计划", toolActivityLabel("todo_write"))
+        assertEquals("提问", toolActivityLabel("ask_user_question"))
+        assertEquals("管理任务", toolActivityLabel("job_list"))
+        assertEquals("读取会话", toolActivityLabel("session_search"))
+        assertEquals(null, toolActivityLabel("custom_unknown_tool"))
+    }
+
+    @Test
+    fun toolProgramTitlesUseSharedActivityOrGenericFallback() {
+        val args = """{"description":"Do thing"}"""
+        val read = ChatSubCall(callId = "1", name = "read", argsJson = """{"file_path":"a.txt"}""")
+        val readImage = ChatSubCall(callId = "2", name = "read_image", argsJson = """{"file_path":"b.png"}""")
+        val write = ChatSubCall(callId = "3", name = "write", argsJson = """{"file_path":"c.txt"}""")
+        val edit = ChatSubCall(callId = "4", name = "edit", argsJson = """{"file_path":"d.txt"}""")
+        val bash = ChatSubCall(callId = "5", name = "bash", argsJson = """{"command":"ls"}""")
+        val unknown = ChatSubCall(callId = "6", name = "custom_unknown_tool")
+
+        assertEquals("读取文件", chatToolTitle("run_code", args, listOf(read, readImage)))
+        assertEquals("编辑文件", chatToolTitle("run_code", args, listOf(write, edit)))
+        assertEquals("运行命令", chatToolTitle("run_code", args, listOf(bash)))
+        assertEquals("工具调用", chatToolTitle("run_code", args, listOf(read, write)))
+        // 有一个子调用没有活动归属时整体降级为通用「工具调用」
+        assertEquals("工具调用", chatToolTitle("run_code", args, listOf(bash, unknown)))
+        // 无子调用的 run_code 用描述做标题（web ProgramCallRow）
+        assertEquals("Do thing", chatToolTitle("run_code", args, emptyList()))
+        assertEquals("", chatToolSummary("run_code", args, emptyList()))
+        assertEquals("Do thing", chatToolSummary("run_code", args, listOf(bash)))
+
+        // 未知直接工具：通用标题 + 摘要前带 wire 工具名
+        assertEquals("工具调用", chatToolTitle("my_tool", args, emptyList()))
+        assertEquals("my_tool · Do thing", chatToolSummary("my_tool", args, emptyList()))
+        assertEquals("读取", chatToolTitle("read", """{"file_path":"a.txt"}""", emptyList()))
+    }
+
+    @Test
+    fun toolSummariesFollowWebVariantSummaryKeys() {
+        assertEquals("foo/bar.txt", toolSummaryBase("read", """{"file_path":"foo/bar.txt","description":"Read"}"""))
+        assertEquals("Read", toolSummaryBase("read", """{"description":"Read"}"""))
+        assertEquals("https://example.com/x", toolSummaryBase("web_fetch", """{"url":"https://example.com/x","description":"Fetch"}"""))
+        assertEquals("Run tests", toolSummaryBase("bash", """{"description":"Run tests","command":"ls"}"""))
+        assertEquals("ls", toolSummaryBase("bash", """{"command":"ls"}"""))
+        assertEquals("alpha, beta", toolSummaryBase("web_search", """{"queries":["alpha","beta"]}"""))
+        assertEquals("*.kt", toolSummaryBase("glob", """{"pattern":"*.kt"}"""))
+        assertEquals("needle", toolSummaryBase("grep", """{"query":"needle"}"""))
+        assertEquals("src/Main.kt", toolSummaryBase("write", """{"file_path":"src/Main.kt","content":"x"}"""))
+        assertEquals("src/Main.kt", toolSummaryBase("edit", """{"path":"src/Main.kt"}"""))
+        assertEquals("a.kt → b.kt", toolSummaryBase("apply_patch", """{"patch":"*** Update File: a.kt\n*** Move to: b.kt"}"""))
+        assertEquals("foo/bar.txt", toolSummaryPath("read", """{"file_path":"foo/bar.txt"}"""))
+        assertEquals(null, toolSummaryPath("web_fetch", """{"url":"https://example.com"}"""))
+        assertEquals("https://example.com", toolSummaryUrl("web_fetch", """{"url":"https://example.com"}"""))
+    }
+
+    @Test
+    fun toolPathDisplayRelativizesWorkspaceAndAbbreviatesHome() {
+        val cwd = "/home/xsj/Documents/ws"
+        val home = "/home/xsj"
+        assertEquals("~/a.txt", displayToolPath("/home/xsj/a.txt", cwd, home))
+        assertEquals("sub/a.txt", displayToolPath("/home/xsj/Documents/ws/sub/a.txt", cwd, home))
+        assertEquals("/tmp/a.txt", displayToolPath("/tmp/a.txt", cwd, home))
+        assertEquals("~", displayToolPath("/home/xsj/", cwd, home))
+        assertEquals("~/a.txt", displayToolPath("~/a.txt", cwd, home))
+        assertEquals("C:\\work\\a.txt", displayToolPath("C:\\work\\a.txt", cwd, home))
+        assertEquals("/home/xsj/a.txt", resolveToolPath("~/a.txt", cwd, home))
+        assertEquals(cwd + "/rel.txt", resolveToolPath("rel.txt", cwd, home))
+        assertEquals("/abs/x", resolveToolPath("/abs/x", cwd, home))
+        assertEquals("/home/xsj/a.txt", resolveToolPath("/home/xsj/a.txt", cwd, home))
+    }
+
+    @Test
+    fun toolContentSizeSuffixAndReadEnvelopeMatchWeb() {
+        assertEquals(null, toolContentSizeSuffix("read", """{"file_path":"x"}"""))
+        assertEquals("2KB", toolContentSizeSuffix("write", """{"file_path":"x","content":"""" + "a".repeat(2048) + """"}"""))
+        assertEquals("0KB", toolContentSizeSuffix("edit", """{"file_path":"x","old_string":""}"""))
+        assertEquals("1KB", toolContentSizeSuffix("edit", """{"file_path":"x","old_string":"""" + "a".repeat(512) + """","new_string":"""" + "b".repeat(512) + """"}"""))
+        assertEquals(null, toolContentSizeSuffix("edit", """{"file_path":"x"}"""))
+        assertEquals("hello\nline two", toolReadContent("<path>p</path>\n<type>file</type>\n<content>\nhello\nline two\n</content>"))
+        assertEquals("plain", toolReadContent("plain"))
+    }
+
+    @Test
     fun backgroundJobsTrackedFromRegistrationAndSettlement() {
         val acc = parseChatSnapshot(JSONArray(), null)
         acc.applyLive(rec("job/registered", 1, 100, JSONObject().put("jobId", "j1")))
