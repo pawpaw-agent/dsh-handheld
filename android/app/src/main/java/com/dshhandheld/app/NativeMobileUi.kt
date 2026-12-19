@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -454,27 +455,30 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                 } else {
                     val session = selectedSession
                     if (session != null) {
-                        NativeMobileChatScreen(
-                            activity = activity,
-                            session = session,
-                            modelLabel = mobileModelLabel(modelChoice),
-                            modelBadge = mobileModelBadge(modelChoice),
-                            permissionLabel = mobilePermissionLabel(permissionChoice, bootstrap.permissionOptions),
-                            onModelClick = { picker = MobilePicker.Model },
-                            onPermissionClick = { picker = MobilePicker.Permission },
-                            onOpenDrawer = { drawerOpen = true },
-                            onOpenRightPanel = { rightTab = MobileRightTab.Start },
-                            onOpenJobs = { jobsOpen = true },
-                            onSessionsRefresh = { refresh() },
-                            onToast = { showToast(it) },
-                            onSessionModel = { provider, model, effort ->
-                                val resolved = resolveMobileModelChoice(bootstrap.modelGroups, provider, model, effort)
-                                if (resolved != null && (modelChoice?.provider != resolved.provider || modelChoice?.model != resolved.model || modelChoice?.effort != resolved.effort)) {
-                                    modelChoice = resolved
-                                }
-                            },
-                            onBackHome = { selectedSession = null },
-                        )
+                        // 按会话重建整页状态：LazyColumn scroll state/已滚动标记不跨会话复用，打开新会话才能可靠从底部开始。
+                        key(session.sessionId) {
+                            NativeMobileChatScreen(
+                                activity = activity,
+                                session = session,
+                                modelLabel = mobileModelLabel(modelChoice),
+                                modelBadge = mobileModelBadge(modelChoice),
+                                permissionLabel = mobilePermissionLabel(permissionChoice, bootstrap.permissionOptions),
+                                onModelClick = { picker = MobilePicker.Model },
+                                onPermissionClick = { picker = MobilePicker.Permission },
+                                onOpenDrawer = { drawerOpen = true },
+                                onOpenRightPanel = { rightTab = MobileRightTab.Start },
+                                onOpenJobs = { jobsOpen = true },
+                                onSessionsRefresh = { refresh() },
+                                onToast = { showToast(it) },
+                                onSessionModel = { provider, model, effort ->
+                                    val resolved = resolveMobileModelChoice(bootstrap.modelGroups, provider, model, effort)
+                                    if (resolved != null && (modelChoice?.provider != resolved.provider || modelChoice?.model != resolved.model || modelChoice?.effort != resolved.effort)) {
+                                        modelChoice = resolved
+                                    }
+                                },
+                                onBackHome = { selectedSession = null },
+                            )
+                        }
                     } else {
                         MobileHeroScreen(
                             activity = activity,
