@@ -161,6 +161,19 @@ internal fun NativeMobileChatScreen(
     var cotTranslation by remember(session.sessionId) { mutableStateOf<NativeCotTranslationConfig?>(null) }
     var toolPreviewPath by remember(session.sessionId) { mutableStateOf<String?>(null) }
     val sessionCwd = session.workingDirectory.ifBlank { session.cwd }
+    val markdownImageContext = remember(activity, session.sessionId, sessionCwd, hostHome) {
+        MarkdownImageContext(
+            activity = activity,
+            sessionId = session.sessionId,
+            cwd = sessionCwd,
+            home = hostHome,
+            onPreview = { resolved -> toolPreviewPath = resolved },
+            onOpenUrl = { url ->
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    .onFailure { onToast("无法打开链接") }
+            },
+        )
+    }
     var commandCatalog by remember(session.sessionId) { mutableStateOf<List<NativeCommandDescriptor>>(emptyList()) }
     var commandsLoaded by remember(session.sessionId) { mutableStateOf(false) }
     var commandsLoading by remember(session.sessionId) { mutableStateOf(false) }
@@ -777,7 +790,7 @@ internal fun NativeMobileChatScreen(
                                     ChatRowKind.TurnHeader -> ChatTurnHeaderReveal(row.turnClosed) { ChatTurnHeaderRow(row) }
                                     ChatRowKind.User -> ChatUserRow(activity, session.sessionId, row, onCopy = { copyText("消息", it) })
                                     ChatRowKind.Context -> ChatContextRow(row)
-                                    ChatRowKind.Reasoning -> ChatReasoningRow(activity, session.sessionId, row, cotTranslation)
+                                    ChatRowKind.Reasoning -> ChatReasoningRow(activity, session.sessionId, row, cotTranslation, markdownImageContext)
                                     ChatRowKind.Tool -> ChatToolRootRow(
                                         activity = activity,
                                         sessionId = session.sessionId,
@@ -790,7 +803,7 @@ internal fun NativeMobileChatScreen(
                                                 .onFailure { onToast("无法打开链接") }
                                         },
                                     )
-                                    ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row)
+                                    ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row, markdownImageContext)
                                     ChatRowKind.Deliverables -> NativeDeliverablesSection(
                                         activity = activity,
                                         sessionId = session.sessionId,
@@ -1162,6 +1175,7 @@ private fun ChatReasoningRow(
     sessionId: String,
     row: ChatRow,
     cotTranslation: NativeCotTranslationConfig?,
+    imageContext: MarkdownImageContext?,
 ) {
     var expanded by remember(row.key) { mutableStateOf(false) }
     val summary = row.text.substringBefore('\n').replace("**", "").trim().take(240)
@@ -1252,6 +1266,7 @@ private fun ChatReasoningRow(
                 MobileMarkdown(
                     text = if (original || failed) row.text else translatedText,
                     compact = true,
+                    imageContext = imageContext,
                 )
             }
         }
@@ -1862,9 +1877,9 @@ private fun toolMutationInput(argsJson: String): String {
 }
 
 @Composable
-private fun ChatAssistantRow(activity: NativeClientActivity, sessionId: String, row: ChatRow) {
+private fun ChatAssistantRow(activity: NativeClientActivity, sessionId: String, row: ChatRow, imageContext: MarkdownImageContext?) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
-        if (row.text.isNotBlank()) MobileMarkdown(row.text)
+        if (row.text.isNotBlank()) MobileMarkdown(row.text, imageContext = imageContext)
         if (row.images.isNotEmpty()) {
             ChatImageGallery(
                 activity = activity,

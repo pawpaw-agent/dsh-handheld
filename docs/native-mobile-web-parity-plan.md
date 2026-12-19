@@ -222,6 +222,17 @@
 - 验证（AVD dsh-test x86_64 Android 15 深色）：`/` 面板、过滤 `/export`→下载日志、`+` 菜单两区；`/目标` 选中后补 `pause` → 光标正确 → 服务端执行 `/goal pause` 并返回错误卡片、草稿保留；`/export` 执行成功；无崩溃。
 - 未做/限制：`/compact`、`/feedback`、`/permission`、`/plan` 未在现有用户会话执行；带附件指令未点验；`@` 引用未实现；`/export` ZIP 下载未接；`/permission` 无预设弹层；未监听 `commands/change`；无 Compose 交互测试。
 
+## 追加：会话页 Markdown 截图/图片渲染（2026-12-19，fix/markdown-images）
+
+用户反馈「会话页面看不见当前会话的截图」。web 通过 `pathImages` 把 Markdown 本地文件改写为图片并在消息内渲染/预览；原生 Mikepenz 默认 `NoOpImageTransformerImpl` 把 `![alt](path)` 丢弃，且连续图片行同处一段落时行内占位裁切。
+
+- 新增 `NativeMarkdownImages.kt`：`MarkdownImageContext`、`markdownImageSource`（HTTP(S) 保留；`file://` 去前缀；本地 `/tmp`、`~/`、相对会话工作区路径解析）、`DshMarkdownImageTransformer`（@Composable transform 异步加载 Host 文件/URL 为 BitmapPainter；失败返回 null）、`placeholderConfig` 对齐 web max-height 360px/列宽（1080×2400 截图显示 162×360dp）、点击文件→全屏预览/URL→浏览器；`normalizeMarkdownImages` 在代码围栏外拆分连续/同行纯图片为独立段落（缩进代码/内联图片/普通文本不动）。
+- `NativeClientActivity.loadMarkdownImage(sessionId, link)`：本地路径走 `workspaceFiles/stat` + `downloadFile`（32MB 上限，临时缓存文件解码后删除）；HTTP(S) 用 URLConnection（8s/15s 超时）。
+- 接入：`MobileMarkdown(imageContext)` → `imageTransformer`；`ChatAssistantRow` / `ChatReasoningRow`（原文/紧凑/译文）接收 `MarkdownImageContext`（activity/sessionId/cwd/home/预览与 URL 回调）；`NativeMobileChatScreen` 用 `remember` 创建并复用；点击预览复用 `toolPreviewPath` → `NativeFilePreviewDialog`。
+- 测试/验证：`NativeMarkdownImagesTest` 5 项；全量单测 96 项、golden verify、assemble、comments check 通过；AVD 深色当前会话滚动到「截图」：3 张 `/tmp/cot-*.png` 完整显示（360dp 高，纵向独立段落），点击首图打开 350.2KB 文件预览；无崩溃。未新增 Roborazzi 图片基线（依赖 Host 文件加载）。
+- 限制：内联在文字段落中的多图仍受行内占位约束；加载失败无 alt 回退；不落本地缓存，重进消息会重新拉取；不支持 `data:`/附件 ID/`dsh-resource://` 等特殊协议；翻译不重写图片链接。
+
+
 ## 追加：思考过程机器翻译（2026-12-19，feat/cot-translation）
 
 用户反馈「没有思考过程机器翻译功能」，且 web profile 已装载并启用 `@deepseek-ai/dsh-experimental-cot-translation-bundle`（translator + client-ui-cot-translation）。原生按 web 试用同一 Host 能力：

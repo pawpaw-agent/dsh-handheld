@@ -306,6 +306,41 @@ class NativeClientActivity : ComponentActivity() {
         result
     }
 
+    /** 读取 Markdown 消息中的图片：本机绝对/相对文件走 session 文件作用域下载，HTTP(S) 直接拉取；失败返回 null。 */
+    fun loadMarkdownImage(sessionId: String, link: String): Bitmap? {
+        val trimmed = link.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return runCatching {
+                val connection = java.net.URL(trimmed).openConnection().apply {
+                    connectTimeout = 8_000
+                    readTimeout = 15_000
+                }
+                connection.getInputStream().use { input ->
+                    val bytes = input.readBytes()
+                    if (bytes.size > 32 * 1024 * 1024) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            }.getOrNull()
+        }
+        return authed { c ->
+            val args = JSONObject().put("workspaceFileScopeId", sessionId).put("path", trimmed).toString()
+            val stat = JSONObject(c.rpc("workspaceFiles/stat", args))
+            val absolute = stat.optString("absolutePath")
+            val version = stat.optString("version")
+            if (absolute.isEmpty()) return@authed null
+            val bytes = stat.optLong("bytes", -1L)
+            if (bytes > 32L * 1024 * 1024) return@authed null
+            val dest = java.io.File(cacheDir, "md-images/" + System.nanoTime() + ".img")
+            dest.parentFile?.mkdirs()
+            try {
+                c.downloadFile(absolute, version, dest.absolutePath, 32L * 1024 * 1024)
+                BitmapFactory.decodeFile(dest.absolutePath)
+            } finally {
+                runCatching { dest.delete() }
+            }
+        }
+    }
+
     fun loadImage(sessionId: String, attachmentJson: String): Bitmap? = authed { c ->
         val response = JSONObject(c.sessionAttachment(sessionId, attachmentJson))
         val data = response.optString("data")

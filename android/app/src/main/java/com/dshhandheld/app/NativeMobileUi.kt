@@ -1427,8 +1427,9 @@ private fun MobilePickerDialog(
 }
 
 @Composable
-internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact: Boolean = false) {
+internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact: Boolean = false, imageContext: MarkdownImageContext? = null) {
     val p = LocalDshPalette.current
+    val imageTransformer = remember(imageContext) { DshMarkdownImageTransformer(imageContext) }
     val colors = com.mikepenz.markdown.m3.markdownColor(
         text = if (compact) p.textTertiary else p.textPrimary,
         codeBackground = p.codeBg,
@@ -1532,13 +1533,15 @@ internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact
             tableCornerSize = 12.dp,
         )
     }
+    val renderedText = remember(text) { normalizeMarkdownImages(text) }
     com.mikepenz.markdown.m3.Markdown(
-        content = text,
+        content = renderedText,
         modifier = modifier.fillMaxWidth(),
         colors = colors,
         typography = typography,
         padding = padding,
         dimens = dimens,
+        imageTransformer = imageTransformer,
         components = if (compact) {
             com.mikepenz.markdown.compose.components.markdownComponents(
                 codeFence = { model -> ChatCodeFenceBlock(model, indented = false) },
