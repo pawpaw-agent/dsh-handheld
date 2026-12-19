@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +52,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +93,7 @@ internal fun NativeMobileChatScreen(
 ) {
     val p = LocalDshPalette.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var title by remember(session.sessionId) { mutableStateOf(session.title) }
@@ -311,6 +315,13 @@ internal fun NativeMobileChatScreen(
             nowMs = System.currentTimeMillis()
             delay(1_000)
         }
+    }
+
+    // 键盘弹出/高度变化（含弹出动画逐帧增高、候选栏）或带着键盘切回对话时，保持最底部会话在键盘上方可见；
+    // 这不会影响「上翻阅读」：键盘高度不变时新事件仍按 chatAtBottom() 判断是否跟随。
+    val imeBottom = WindowInsets.ime.getBottom(density)
+    LaunchedEffect(imeBottom, chatView) {
+        if (imeBottom > 0 && chatView == "chat") forceScrollTick++
     }
 
     // ── 自动跟随底部（打开会话必到底部；用户上翻阅读时新事件不强拉）──────

@@ -43,6 +43,7 @@
   - composer：聚焦输入 `abc`、退格清空、键盘弹出时列表/统计条/停止键重新布局，未发送 prompt；
   - 修复：Hero 默认模型缺少推理等级（`models/catalog.default` 未带 `reasoningEffort` 时回退模型 `defaultEffort`），Hero 显示 `DeepSeek V4.1 Flash (latest) High`。
   - 未在模拟器点验：点赞/点踩 toast、分支（避免真实分叉）、归档/重命名、加载更早后的对话页底部、旋转/深色切换（深色已在真机验证）；`NativeChatModelTest` 之外未加 Compose 交互测试。
+- **键盘弹出遮挡最底部会话（2026-12-19 修复 + 模拟器复验）**：根因：键盘弹出使聊天页高度收缩，但列表未重新落到底部，尾部消息/运行中行被挤到 composer/键盘下方。修复：用 `WindowInsets.ime.getBottom` 监听键盘可见与高度变化（含弹出动画/候选栏），以及带键盘切回「对话」tab 时递增 `forceScrollTick`，统一触发滚底（等布局+`canScrollForward`/`scrollBy` 校正）；键盘高度不变时新事件仍按 `chatAtBottom()` 判断是否跟随，不影响上翻阅读。模拟器复验：运行中 Mobile 会话点输入框弹出键盘后，`深度求索中，用时 3分14秒 …` 行与停止键均在键盘上方可见；已完成 Victory 会话弹键盘后最终回答末尾+操作行（`用量 144K tok 09:00`）完整可见；收起键盘后仍停在底部，无崩溃。
 - **打开会话默认到底部（2026-12-19 修复 + 模拟器复验）**：用户反馈打开会话不总是底部。根因：① 切换会话时 `rememberLazyListState` 复用旧滚动位置；② `scrollToItem(tail)` 对超长 Markdown 行先按预估行高布局，`canScrollForward` 短暂为 false，之后真实行高重排时才暴露出更多内容，导致停在长回答中段（Victory 会话 39699 长回答即复现）。修复：`key(session.sessionId)` 重建整页/滚动状态；首次 snapshot 无条件触发滚底；`chatAtBottom()` 以尾部 spacer 可见为准（长行内部滚动不会误判贴底）；事件追加前记录是否贴底用于跟随；滚底后再等最多 20 帧 + `canScrollForward`/`scrollBy` 二次校正到真正末尾。模拟器复验（x86_64 Android 15）：Mobile（运行中）打开/切回均在底部且运行中计时/停止键可见；Victory 超长回答打开后停在最终操作行（`用量 144K tok 09:00`）；上翻阅读后新事件到达步数/统计增长但阅读位置不动；再次切换会话后新事件继续贴底跟随。注：在已打开的会话上再次点抽屉里同一行不会重置滚动（仍是原阅读位置）；切到别的会话再切回会到底部。
 - 测试：审批/提问卡有 Roborazzi golden 与交互单测并已重录浅色基线；其它新页面尚无 Robolectric 回归；真机（尤其终端 IME/旋转/重连）待全面回归。
 - 模拟器验证约束：未发送新 prompt、未改归档/重命名/设置写回等真实数据（保护用户会话与配置）；归档确认/撤销、设置写入、终端重连等写路径需在隔离环境或真机补测。
