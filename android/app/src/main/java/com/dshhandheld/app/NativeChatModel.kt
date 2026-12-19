@@ -125,6 +125,8 @@ internal data class QueuedInput(
 /** 一个正在流式生成中的内容块（文本/思考/工具调用参数），按 Host stream chunk index 排序。 */
 internal data class ChatStreamingBlock(
     val kind: String,
+    /** Host StreamChunk content block index；作为 transient 行稳定 key，避免其他块出现/过滤导致整行重建。 */
+    val index: Int = 0,
     val text: String = "",
     val toolCallId: String = "",
     val toolName: String = "",
@@ -197,11 +199,11 @@ internal fun parseQueuedInput(message: JSONObject): QueuedInput? {
 internal fun streamingChatRows(streaming: ChatStreamingState?): List<ChatRow> {
     if (streaming == null) return emptyList()
     val out = ArrayList<ChatRow>()
-    streaming.blocks.forEachIndexed { index, block ->
+    streaming.blocks.forEach { block ->
         when (block.kind) {
             "reasoning" -> if (block.text.isNotBlank()) {
                 out += ChatRow(
-                    key = "stream:" + streaming.attemptId + ":r:" + index,
+                    key = "stream:" + streaming.attemptId + ":r:" + block.index,
                     seq = 0L,
                     kind = ChatRowKind.Reasoning,
                     turn = streaming.turn,
@@ -211,7 +213,7 @@ internal fun streamingChatRows(streaming: ChatStreamingState?): List<ChatRow> {
             }
             "text" -> if (block.text.isNotBlank()) {
                 out += ChatRow(
-                    key = "stream:" + streaming.attemptId + ":a:" + index,
+                    key = "stream:" + streaming.attemptId + ":a:" + block.index,
                     seq = 0L,
                     kind = ChatRowKind.Assistant,
                     turn = streaming.turn,
@@ -222,7 +224,7 @@ internal fun streamingChatRows(streaming: ChatStreamingState?): List<ChatRow> {
             "tool" -> if (block.toolName.isNotBlank() || block.toolArgs.isNotBlank()) {
                 val subCalls = emptyList<ChatSubCall>()
                 out += ChatRow(
-                    key = "stream:" + streaming.attemptId + ":t:" + block.toolCallId.ifBlank { index.toString() },
+                    key = "stream:" + streaming.attemptId + ":t:" + block.toolCallId.ifBlank { "idx:" + block.index },
                     seq = 0L,
                     kind = ChatRowKind.Tool,
                     turn = streaming.turn,
@@ -794,13 +796,13 @@ internal class ChatAccumulator {
         val blocks = sortedMapOf<Int, StreamBlockBuilder>()
 
         fun toState(settled: Boolean): ChatStreamingState {
-            val rendered = blocks.values.mapNotNull { block ->
+            val rendered = blocks.mapNotNull { (blockIndex, block) ->
                 when (block.kind) {
                     "reasoning" -> block.text.toString().takeIf { it.isNotBlank() }?.let {
-                        ChatStreamingBlock(kind = "reasoning", text = it)
+                        ChatStreamingBlock(kind = "reasoning", index = blockIndex, text = it)
                     }
                     "text" -> block.text.toString().takeIf { it.isNotBlank() }?.let {
-                        ChatStreamingBlock(kind = "text", text = it)
+                        ChatStreamingBlock(kind = "text", index = blockIndex, text = it)
                     }
                     "tool" -> {
                         val name = block.toolName
@@ -808,6 +810,7 @@ internal class ChatAccumulator {
                         if (name.isNotBlank() || args.isNotBlank()) {
                             ChatStreamingBlock(
                                 kind = "tool",
+                                index = blockIndex,
                                 toolCallId = block.toolCallId,
                                 toolName = name,
                                 toolArgs = args,
