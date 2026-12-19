@@ -176,3 +176,12 @@
   - composer 输入/退格/键盘避让（未发送）；`loadOlder` 调试日志确认后移除。
 - 发现并修复：Hero 默认模型不显示推理等级。根因：`models/catalog.default` 无 `reasoningEffort`，而模型声明了 `reasoning.defaultEffort: "high"`；修复为回退 `defaultEffort` + 展示名，Hero 现显示 `DeepSeek V4.1 Flash (latest) High`。
 - 仍未在模拟器点验：点赞/点踩 toast、分支（避免真实分叉）、归档/重命名、旋转、对话页加载更早后的定位；未加 Compose 交互自动化测试。
+
+## 追加：打开会话默认落到底部（2026-12-19）
+
+用户反馈「打开会话不是默认到最底部吗？」。复现与修复：
+- 根因 A：会话切换时 rememberLazyListState 没按 sessionId 重建，沿用上一个会话的滚动位置；修复：根壳 key(session.sessionId) 包裹 NativeMobileChatScreen，整页状态按会话重建。
+- 根因 B：scrollToItem(last) 面对超长 Markdown 行（如 Victory 39699 长回答，单行 2378px 超过一屏）先按预估行高布局，canScrollForward 短暂为 false；待真实行高重排后内容继续向下，原先只等 2 帧/单次检查会停在回答中段。修复：首次 snapshot 无条件滚底；chatAtBottom() 改为「尾部 spacer 可见」判断（避免长行内滚动误判贴底）；事件追加前先记录是否贴底再决定跟随；scrollToItem(tail) 后等待最多 20 帧暴露可滚动空间，再用 canScrollForward + scrollBy 循环校正到真正底部；回连 snapshot 仅在原本贴底时滚底。
+- 模拟器验证（AVD dsh-test x86_64 / Android 15，浅色）：Mobile 运行中会话打开/切回落到底部（运行中计时/停止键可见）；Victory 长回答打开后停在最终回答末尾与操作行（用量 144K tok 09:00）；上翻阅读时新事件到达（2095→2096 步、999M→1000M tok）视图不跳；切走再切回后新事件继续贴底跟随（2098 步、1001M tok）。
+- 说明：在已打开会话上再次点同一会话行不会重置滚动位置；切换会话/重新打开才会滚到底部。
+

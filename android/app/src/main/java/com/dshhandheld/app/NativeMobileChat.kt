@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -117,7 +118,17 @@ internal fun NativeMobileChatScreen(
     var renameOpen by remember(session.sessionId) { mutableStateOf(false) }
     var archiveConfirm by remember(session.sessionId) { mutableStateOf(false) }
     var nowMs by remember(session.sessionId) { mutableLongStateOf(System.currentTimeMillis()) }
+    var receivedSnapshot by remember(session.sessionId) { mutableStateOf(false) }
+    var forceScrollTick by remember(session.sessionId) { mutableIntStateOf(0) }
+    var handledForceTick by remember(session.sessionId) { mutableIntStateOf(0) }
     val (pickImage, pickFile) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { pickedImage = it }, onFile = { pickedFile = it })
+
+    // 列表尾部 spacer 可见 ≈ 已贴底（大 Markdown 行内部滚动时 tail 不可见，不会误判）。
+    fun chatAtBottom(): Boolean {
+        val info = listState.layoutInfo
+        if (info.totalItemsCount == 0) return true
+        return info.visibleItemsInfo.lastOrNull()?.index == info.totalItemsCount - 1
+    }
 
     fun publishChat() {
         val current = acc?.state() ?: ChatState()
@@ -146,6 +157,11 @@ internal fun NativeMobileChatScreen(
                         when (frame.optString("type")) {
                             "snapshot" -> {
                                 val records = frame.optJSONArray("records")
+                                // 打开会话（首次 snapshot）无条件滚到底部；重连 snapshot 仅在用户原本贴底时才跟随。
+                                val wasNearBottom = chatAtBottom()
+                                val firstSnapshot = !receivedSnapshot
+                                receivedSnapshot = true
+                                if (firstSnapshot || wasNearBottom) forceScrollTick++
                                 val nextAcc = parseChatSnapshot(records, frame.optJSONObject("projections"))
                                 olderRows = emptyList()
                                 olderTrajectory = emptyList()
@@ -164,9 +180,12 @@ internal fun NativeMobileChatScreen(
                                 val seq = raw.optLong("seq")
                                 if (seq > lastSeq) {
                                     lastSeq = seq
+                                    // 贴底时才跟随新事件；在事件追加前判断，避免「刚追加导致 tail 不可见」误判为已上翻。
+                                    val shouldFollow = chatView == "chat" && chatAtBottom()
                                     val activeAcc = acc ?: ChatAccumulator().also { acc = it }
                                     activeAcc.applyLive(frame)
                                     publishChat()
+                                    if (shouldFollow) forceScrollTick++
                                     when (raw.optString("type")) {
                                         "turn/start" -> running = true
                                         "turn/end" -> running = false
@@ -294,25 +313,40 @@ internal fun NativeMobileChatScreen(
         }
     }
 
-    // ── 自动跟随底部（用户上翻阅读时不强拉）──────────────────────────
+    // ── 自动跟随底部（打开会话必到底部；用户上翻阅读时新事件不强拉）──────
     val lastRowKey = chatState.rows.lastOrNull()?.key
-    LaunchedEffect(lastRowKey, pending.size, pickedImage, pickedFile, running, chatView, hasMore) {
+    LaunchedEffect(forceScrollTick, lastRowKey, pending.size, pickedImage, pickedFile, running, chatView, hasMore) {
         if (chatView != "chat") return@LaunchedEffect
-        val info = listState.layoutInfo
-        val total = info.totalItemsCount
-        val nearBottom = total == 0 || listState.firstVisibleItemIndex + info.visibleItemsInfo.size >= total - 2
+        val force = forceScrollTick > handledForceTick
+        val nearBottom = chatAtBottom()
         val tail = chatState.rows.lastOrNull()
-        if (nearBottom || tail?.kind == ChatRowKind.User) {
+        if (force || nearBottom || tail?.kind == ChatRowKind.User) {
             // 尾部 spacer 的索引：load-older + empty + rows + running + tail
             val target = (if (hasMore) 1 else 0) + (if (chatState.rows.isEmpty() && !running) 1 else 0) + chatState.rows.size + (if (running) 1 else 0)
-            // 首次打开会话时 snapshot 行刚提交，LazyColumn 可能还没量到新 item；等布局到位再滚到底部。
+            // snapshot 行刚提交时 LazyColumn 可能还没量到新 item；等布局到位。
             var guard = 0
-            while (guard < 12 && listState.layoutInfo.totalItemsCount <= target) {
+            while (guard < 15 && listState.layoutInfo.totalItemsCount <= target) {
                 androidx.compose.runtime.withFrameNanos { }
                 guard++
             }
-            // 贴底跟随用即时跳转：流式事件密集时 animate 会被下一次事件取消，导致总差最后几项。
+            // 先跳到尾部 spacer，再向前滚到真正底部：长 Markdown 行高度远超预估时 scrollToItem 会停在半途。
             runCatching { listState.scrollToItem(target) }
+            // scrollToItem 低到高跳转时可能先按预估行高布局（长 Markdown 行甚至一屏放不下），
+            // 随后 LazyList 才按真实行高重排；此时 canScrollForward 才会变成 true。
+            // 这里等最多约 20 帧（~0.3s）让它暴露出可滚动空间，再滚到真正底部；已在底部时最多多等这一小段。
+            var waitFrames = 0
+            while (waitFrames < 20 && !listState.canScrollForward) {
+                androidx.compose.runtime.withFrameNanos { }
+                waitFrames++
+            }
+            var settle = 0
+            while (settle < 12 && listState.canScrollForward) {
+                runCatching { listState.scrollBy(200_000f) }
+                androidx.compose.runtime.withFrameNanos { }
+                androidx.compose.runtime.withFrameNanos { }
+                settle++
+            }
+            if (force) handledForceTick = forceScrollTick
         }
     }
 
