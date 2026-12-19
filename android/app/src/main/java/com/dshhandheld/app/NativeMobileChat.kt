@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
+import com.dshhandheld.diag.DiagLog
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -129,6 +130,7 @@ internal fun NativeMobileChatScreen(
     onToast: (String) -> Unit,
     onSessionModel: (String, String, String) -> Unit,
     onBackHome: () -> Unit,
+    busyEnter: String = "queue",
 ) {
     val p = LocalDshPalette.current
     val context = LocalContext.current
@@ -148,6 +150,8 @@ internal fun NativeMobileChatScreen(
     var loadingOlder by remember(session.sessionId) { mutableStateOf(false) }
     var streamRetry by remember(session.sessionId) { mutableIntStateOf(0) }
     var streamDown by remember(session.sessionId) { mutableStateOf(false) }
+    var busyEnterMode by remember(session.sessionId) { mutableStateOf(normalizeBusyEnter(busyEnter)) }
+    var queueBusyId by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var input by remember(session.sessionId) { mutableStateOf("") }
     var pickedImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
     var pickedFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
@@ -189,12 +193,53 @@ internal fun NativeMobileChatScreen(
 
     // LazyColumn 尾部 spacer 索引：load-older + empty + rows + turn 尾操作行 + running + tail。
     fun chatTailIndex(): Int =
-        (if (hasMore) 1 else 0) + (if (chatState.rows.isEmpty() && !running) 1 else 0) + chatState.rows.size + turnTails.size + (if (running) 1 else 0)
+        (if (hasMore) 1 else 0) + (if (chatState.rows.isEmpty() && !running) 1 else 0) + chatState.rows.size + turnTails.size +
+            chatState.pendingSteering.size + (if (running) 1 else 0)
 
     fun publishChat() {
         val current = acc?.state() ?: ChatState()
         val rows = if (olderRows.isEmpty()) current.rows else (olderRows + current.rows).distinctBy { it.key }
         chatState = current.copy(rows = rows)
+    }
+
+    /** 发送/队列操作后拉一次 inbox projection 对账（follow 流事件仍是主通道，失败不影响）。 */
+    suspend fun refreshInbox() {
+        val inbox = withContext(Dispatchers.IO) {
+            runCatching { activity.loadSessionInbox(session.sessionId) }.getOrNull()
+        }
+        val activeAcc = acc ?: return
+        if (inbox != null) {
+            activeAcc.replaceInbox(inbox)
+            publishChat()
+        }
+    }
+
+    /** 更新一条排队消息：edit/remove/steer（session/updateQueue），成功后刷新 inbox 对账。 */
+    fun queueUpdate(itemId: String, action: JSONObject, failure: String, onDone: (Boolean) -> Unit = {}) {
+        if (queueBusyId != null) return
+        queueBusyId = itemId
+        DiagLog.i("DshHandheld", "queueUpdate: kind=" + action.optString("kind") + " item=" + itemId.take(8))
+        scope.launch {
+            var ok = false
+            try {
+                withContext(Dispatchers.IO) { activity.updateQueueItem(session.sessionId, itemId, action.toString()) }
+                ok = true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty()
+                val benign = action.optString("kind") == "steer" &&
+                    (msg.contains("session/steer-unavailable") || msg.contains("session/queue-item-not-found"))
+                if (!benign) {
+                    onToast(failure)
+                    DiagLog.w("DshHandheld", "queueUpdate 失败：kind=" + action.optString("kind") + " err=" + msg.take(120))
+                }
+            } finally {
+                queueBusyId = null
+            }
+            runCatching { refreshInbox() }
+            onDone(ok)
+        }
     }
 
     // slash 指令目录：优先在首次 snapshot 后预取；失败时菜单/发送前可重试，未知指令回退为普通消息。
@@ -230,6 +275,11 @@ internal fun NativeMobileChatScreen(
             }
         }
     } else emptyList()
+
+    LaunchedEffect(busyEnter) { busyEnterMode = normalizeBusyEnter(busyEnter) }
+    LaunchedEffect(session.sessionId, activity.clientGeneration) {
+        busyEnterMode = withContext(Dispatchers.IO) { runCatching { activity.loadBusyEnterMode() }.getOrNull() } ?: busyEnterMode
+    }
 
     // 思考过程机器翻译：Host 已启用 cot-translation 时读取已接受的服务/语言/分片上限；未启用则隐藏工具栏。
     LaunchedEffect(session.sessionId, activity.clientGeneration, receivedSnapshot) {
@@ -580,6 +630,12 @@ internal fun NativeMobileChatScreen(
         val image = pickedImage
         val file = pickedFile
         if (text.isEmpty() && image == null && file == null) return
+        val mode = resolvePromptMode(running, busyEnterMode)
+        DiagLog.i(
+            "DshHandheld",
+            "sendNow: mode=" + mode + " busyEnter=" + busyEnterMode + " running=" + running +
+                " textLen=" + text.length + " image=" + (image != null) + " file=" + (file != null),
+        )
         sending = true
         error = null
         scope.launch {
@@ -622,15 +678,17 @@ internal fun NativeMobileChatScreen(
                         var receipt: String? = null
                         if (file != null) receipt = activity.uploadFile(session.sessionId, file.base64, file.name)
                         if (image == null && receipt == null) {
-                            activity.sendPrompt(session.sessionId, text)
+                            activity.sendPrompt(session.sessionId, text, mode)
                         } else {
-                            activity.sendPromptContent(session.sessionId, buildPromptContentJson(text, image, receipt), "queue")
+                            activity.sendPromptContent(session.sessionId, buildPromptContentJson(text, image, receipt), mode)
                         }
                     }
                     input = ""
                     pickedImage = null
                     pickedFile = null
                     running = true
+                    DiagLog.i("DshHandheld", "sendNow: prompt 已接受 mode=" + mode + " textLen=" + text.length)
+                    runCatching { refreshInbox() }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -639,6 +697,7 @@ internal fun NativeMobileChatScreen(
                     onToast("指令执行失败：${t.message ?: t.javaClass.simpleName}")
                 } else {
                     error = "发送失败：${t.message ?: t.javaClass.simpleName}"
+                    DiagLog.w("DshHandheld", "sendNow 失败：" + (t.message ?: t.javaClass.simpleName))
                 }
             } finally {
                 sending = false
@@ -820,6 +879,22 @@ internal fun NativeMobileChatScreen(
                             )
                         }
                     }
+                    items(chatState.pendingSteering, key = { "pending-steer:" + it.id }) { item ->
+                        ChatUserRow(
+                            activity,
+                            session.sessionId,
+                            ChatRow(
+                                key = "pending-steer:" + item.id,
+                                seq = 0L,
+                                kind = ChatRowKind.User,
+                                text = item.text,
+                                images = item.images,
+                                files = item.files,
+                                messageId = item.id,
+                            ),
+                            onCopy = { copyText("消息", it) },
+                        )
+                    }
                     if (running) {
                         val previous = rows.lastOrNull { it.kind != ChatRowKind.TurnHeader }
                         val showDivider = previous != null && previous.kind != ChatRowKind.User
@@ -880,6 +955,26 @@ internal fun NativeMobileChatScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 4.dp),
                 )
             }
+            if (chatState.queuedInputs.isNotEmpty()) {
+                ChatQueueDock(
+                    items = chatState.queuedInputs,
+                    running = running,
+                    busyId = queueBusyId,
+                    onEdit = { itemId, newText, done ->
+                        val action = JSONObject()
+                            .put("kind", "edit")
+                            .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", newText)))
+                        queueUpdate(itemId, action, "编辑失败：这条消息可能已经开始发送。", done)
+                    },
+                    onRemove = { itemId ->
+                        queueUpdate(itemId, JSONObject().put("kind", "remove"), "删除失败：这条消息可能已经开始发送。")
+                    },
+                    onSteer = { itemId ->
+                        queueUpdate(itemId, JSONObject().put("kind", "steer"), "插话发送失败，请重试。")
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 6.dp),
+                )
+            }
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 0.dp)) {
                 MobileComposer(
                     text = input,
@@ -897,6 +992,7 @@ internal fun NativeMobileChatScreen(
                     onPermissionClick = onPermissionClick,
                     running = running,
                     sending = sending,
+                    sendLabelForBusy = if (normalizeBusyEnter(busyEnterMode) == "steer") "插话发送" else "排队发送",
                     onSend = { sendNow() },
                     onStop = { stopNow() },
                     onVoice = { onToast("语音输入暂未支持") },

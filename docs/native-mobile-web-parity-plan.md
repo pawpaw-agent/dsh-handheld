@@ -222,6 +222,16 @@
 - 验证（AVD dsh-test x86_64 Android 15 深色）：`/` 面板、过滤 `/export`→下载日志、`+` 菜单两区；`/目标` 选中后补 `pause` → 光标正确 → 服务端执行 `/goal pause` 并返回错误卡片、草稿保留；`/export` 执行成功；无崩溃。
 - 未做/限制：`/compact`、`/feedback`、`/permission`、`/plan` 未在现有用户会话执行；带附件指令未点验；`@` 引用未实现；`/export` ZIP 下载未接；`/permission` 无预设弹层；未监听 `commands/change`；无 Compose 交互测试。
 
+## 追加：发送与排队对齐 Web（2026-12-20，fix/chat-send-parity）
+
+用户反馈「发送对话和 web 端不一样」并要求检查日志。此前 native 忽略 `ui-conversation.busyEnter`（永远 queue）、不解析 inbox、没有队列条/编辑/删除/插话/pending 插话气泡；旧诊断日志另见 401 并发重复换票与后台隧道重连噪音。
+
+- **发送模式**：`NativeClientActivity.loadBusyEnterMode()`（`settings/describe` 的 ui-conversation.busyEnter）；`resolvePromptMode` 对齐 web resolveSubmitMode(enter)；`sendPrompt/sendPromptContent` 透传 mode；发送按钮 busy 文案「排队发送/插话发送」；`MobileBootstrap` 也带 busyEnter，设置关闭刷新后聊天页同步更新。
+- **inbox/队列 UI**：`NativeChatModel` 解析 snapshot projections.inbox + 实时 `agent/inbox/spliced`；`ChatState.queuedInputs/pendingSteering`；`NativeChatQueueDock.kt` 对齐 web QueueDock（单条/折叠多条、编辑纯文本、删除、插话发送 → `session/updateQueue` with request 包装）；next-step 用户消息显示为 pending 用户气泡（durable user/message 到达后按 message id 去重）；发送/队列操作后 `session/projections` 对账兜底。
+- **日志/401**：sendNow/queueUpdate 写无正文诊断日志；`NativeClientActivity` 增加 `clientEpoch` 401 single-flight（并发 401 只一次换票/重建）。
+- **验证**：`NativeChatQueueTest` 6 项；全量 127 项测试、verify、assemble、comments check 通过；AVD scratch 会话实机验证运行中发送→排队条→编辑/插话→pending 气泡→下一轮消费；busyEnter=steer 完整发送、本地乐观队列行、后台重连噪音与 401 并发未实机覆盖（见 known-issues）。
+
+
 ## 追加：连接页与连接逻辑重新设计（2026-12-19，feat/connect-redesign）
 
 用户提出「重新设计连接页面和逻辑」。经检查旧连接屏是仅存的黑白色 View 页面（MainActivity 约 1900 行 View 代码 + HostSwitcher 约 740 行自绘弹层/进度层 + UiKit），连接状态散布在 Activity 多个布尔/相位字段；保留 SSH 隧道、密码/私钥、多主机、自动重试与 Rust/DshApp 所有权，整体重做为现代 Compose 页面 + 单一状态机。
