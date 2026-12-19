@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
@@ -1091,8 +1092,9 @@ internal fun NativeFilePreviewDialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        val dialogAlpha = rememberDialogEntranceAlpha()
         Box(
-            modifier = Modifier.fillMaxSize().background(p.bgBase)
+            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.bgBase)
                 .windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
         ) {
             NativeFilePreviewContent(

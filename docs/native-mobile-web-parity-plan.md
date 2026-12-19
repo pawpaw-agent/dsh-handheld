@@ -193,3 +193,13 @@
 - 修复：会话页读取 WindowInsets.ime.getBottom；LaunchedEffect(imeBottom, chatView) 在 ime>0 且处于「对话」tab 时递增 forceScrollTick（覆盖键盘弹出动画逐帧增高、候选栏高度变化、带键盘切回对话）；统一走现有滚底链路（首次/强制滚底 + 等真实行高 + canScrollForward/scrollBy 校正）。键盘高度不变时新事件仍按 chatAtBottom() 决定是否跟随，上翻阅读不被强拉。
 - 模拟器验证（AVD dsh-test x86_64 / Android 15，浅色）：运行中 Mobile 会话弹出键盘后，深度求索中计时行、停止键、统计条均在键盘上方可见；已完成 Victory 会话弹出键盘后，最终回答末尾与操作行（用量 144K tok 09:00）完整可见；收起键盘后仍停在底部且无崩溃。
 
+
+## 追加：动画/键盘卡顿优化与 web 动画对齐（2026-12-19）
+
+用户反馈「这个动画效果有点卡，还有其他地方 web 端的动画有差距」。
+- 卡顿根因：① IME inset 逐帧变化在会话页顶层读取，键盘动画期间整页（含 LazyColumn）每帧重组；② `forceScrollTick` 每帧自增反复取消/重启滚底 effect；③ 运行中计时 `nowMs` 放在页面顶层，每秒整页重组。
+- 优化：独立 `ChatImeScrollBridge` 仅在自身 scope 读取 WindowInsets.ime 并合并为「打开即滚底 + 140ms 稳定后校正」两次触发；`ChatRunningRow` 内持有计时/无限动画；滚动 effect 只响应 force/lastRowKey 等必要 key。
+- web 动画对齐：1300ms shimmer（延迟 300ms 的扫光）用于运行中文案与运行中工具根/子调用标题摘要；web `RunningWhaleTail` 轮廓 + 呼吸动画替换通用 spinner；`animateContentSize(160ms, FastOutSlowInEasing)` 用于上下文/思考/工具根/源代码/子调用/结果/轨迹行展开折叠；tab 文本与下划线 140ms 颜色过渡；右侧面板与后台任务面板 240ms 从右滑入/220ms 滑出；会话菜单/视图菜单/重命名/确认/选择器/附件菜单/文件预览/自动化弹窗 160ms 淡入（绘制阶段 alpha，不触发重组）。
+- 模拟器验证（AVD dsh-test x86_64 / Android 15 浅色）：键盘弹出 2s gfxinfo `132 frames / 1 janky (0.76%) / 0 missed vsync / 0 slow UI thread`，95th 26ms，99th 34ms；运行行鲸尾+shimmer 前后 0.45s 帧差 6318 像素；键盘开/收底部保持；右侧面板/后台任务面板滑入退出、菜单淡入、轨迹/对话切换正常无崩溃。
+- 仍缺：菜单/弹层退场动画、设置/自动化全屏页与右栏 tab 切换转场、轨迹额外转场、自动跟随/回到底部平滑动画与回到底部按钮；未做 Compose 动画自动化测试。
+

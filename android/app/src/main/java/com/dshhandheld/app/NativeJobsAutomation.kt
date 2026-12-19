@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -1209,8 +1210,9 @@ private fun AutoDialog(
 ) {
     val p = LocalDshPalette.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val dialogAlpha = rememberDialogEntranceAlpha()
         Box(
-            modifier = Modifier.fillMaxSize().background(p.scrim)
+            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
