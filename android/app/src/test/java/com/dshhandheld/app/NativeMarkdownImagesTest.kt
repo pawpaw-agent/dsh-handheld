@@ -1,47 +1,68 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Markdown 图片：把连续纯图片行/同一行的多张图拆成独立段落，避免行内占位裁切；代码围栏内原样保留。 */
+/** Markdown 图片：纯图片行拆成独立图片组（web imageButton 行内换行），代码围栏/内联图片/普通文本保持文本段。 */
 class NativeMarkdownImagesTest {
     @Test
-    fun consecutiveImageLinesBecomeIndependentParagraphs() {
-        val input = "## 截图\n\n![图一](/tmp/a.png)\n![图二](/tmp/b.png)\n![图三](/tmp/c.png)\n\n说明文字"
-        val output = normalizeMarkdownImages(input)
-        val lines = output.lines()
-        assertEquals("## 截图", lines.first())
-        assertEquals(1, lines.count { it == "![图一](/tmp/a.png)" })
-        assertEquals(1, lines.count { it == "![图二](/tmp/b.png)" })
-        assertEquals(1, lines.count { it == "![图三](/tmp/c.png)" })
-        val i1 = lines.indexOf("![图一](/tmp/a.png)")
-        val i2 = lines.indexOf("![图二](/tmp/b.png)")
-        val i3 = lines.indexOf("![图三](/tmp/c.png)")
-        assertTrue(i2 > i1 && lines[i1 + 1].isEmpty() && lines[i2 - 1].isEmpty())
-        assertTrue(i3 > i2 && lines[i2 + 1].isEmpty() && lines[i3 - 1].isEmpty())
-        assertTrue(lines[i3 + 1].isEmpty())
-        assertTrue(output.endsWith("说明文字"))
+    fun consecutiveImageLinesFormOneGroup() {
+        val input = "## 截图\n\n![图一](/tmp/a.png)\n![图二](/tmp/b.png)\n![图三](/tmp/c.png)\n\n已提交基线。"
+        val segments = splitMarkdownImageGroups(input)
+        assertEquals(3, segments.size)
+        val text1 = segments[0] as MarkdownSegment.Text
+        assertEquals("## 截图", text1.text)
+        val images = segments[1] as MarkdownSegment.Images
+        assertEquals(
+            listOf(
+                MarkdownImageToken("图一", "/tmp/a.png"),
+                MarkdownImageToken("图二", "/tmp/b.png"),
+                MarkdownImageToken("图三", "/tmp/c.png"),
+            ),
+            images.images,
+        )
+        val text2 = segments[2] as MarkdownSegment.Text
+        assertEquals("已提交基线。", text2.text)
     }
 
     @Test
-    fun multipleImagesOnOneLineSplitIntoParagraphs() {
-        val output = normalizeMarkdownImages("![一](/tmp/a.png) ![二](/tmp/b.png)")
-        val tokens = output.lines().filter { it.startsWith("![") }
-        assertEquals(listOf("![一](/tmp/a.png)", "![二](/tmp/b.png)"), tokens)
-        assertTrue(output.contains("![一](/tmp/a.png)\n\n![二](/tmp/b.png)"))
+    fun multipleImagesOnOneLineFormOneGroup() {
+        val segments = splitMarkdownImageGroups("![一](/tmp/a.png) ![二](/tmp/b.png)")
+        assertEquals(1, segments.size)
+        val images = segments.single() as MarkdownSegment.Images
+        assertEquals(
+            listOf(MarkdownImageToken("一", "/tmp/a.png"), MarkdownImageToken("二", "/tmp/b.png")),
+            images.images,
+        )
     }
 
     @Test
-    fun inlineImageAndImageTextInsideCodeFenceAreUntouched() {
+    fun imagesSeparatedByBlankLinesAreSeparateParagraphGroups() {
+        val segments = splitMarkdownImageGroups("![一](/tmp/a.png)\n![二](/tmp/b.png)\n\n![三](/tmp/c.png)")
+        assertEquals(2, segments.size)
+        assertEquals(2, (segments[0] as MarkdownSegment.Images).images.size)
+        assertEquals(listOf(MarkdownImageToken("三", "/tmp/c.png")), (segments[1] as MarkdownSegment.Images).images)
+        assertTrue(segments.none { it is MarkdownSegment.Text })
+    }
+
+    @Test
+    fun inlineAndFencedImagesStayInTextSegments() {
         val inline = "前文 ![图](/tmp/a.png) 后文"
-        assertEquals(inline, normalizeMarkdownImages(inline))
+        val inlineSegments = splitMarkdownImageGroups(inline)
+        assertEquals(listOf(MarkdownSegment.Text(inline)), inlineSegments)
+
         val ticks = "\u0060".repeat(3)
-        val fenced = ticks + "markdown\n![图一](/tmp/a.png)\n![图二](/tmp/b.png)\n" + ticks
-        assertEquals(fenced, normalizeMarkdownImages(fenced))
-        val tilde = "~~~\n![图一](/tmp/a.png)\n![图二](/tmp/b.png)\n~~~"
-        assertEquals(tilde, normalizeMarkdownImages(tilde))
+        val fenced = "说明\n\n" + ticks + "markdown\n![图一](/tmp/a.png)\n![图二](/tmp/b.png)\n" + ticks + "\n\n结尾"
+        val fencedSegments = splitMarkdownImageGroups(fenced)
+        assertEquals(1, fencedSegments.size)
+        assertEquals(fenced, (fencedSegments.single() as MarkdownSegment.Text).text)
+    }
+
+    @Test
+    fun plainTextWithoutImagesIsSingleTextSegment() {
+        val plain = "普通文本\n第二行\n\n![未闭合图片"
+        assertEquals(listOf(MarkdownSegment.Text(plain)), splitMarkdownImageGroups(plain))
     }
 
     @Test
@@ -53,12 +74,9 @@ class NativeMarkdownImagesTest {
         assertEquals(cwd + "/img/a.png", markdownImageSource("img/a.png", cwd, home))
         assertEquals("https://example.com/a.png", markdownImageSource("https://example.com/a.png", cwd, home))
         assertEquals("/tmp/a.png", markdownImageSource("file:///tmp/a.png", cwd, home))
-    }
-
-    @Test
-    fun plainTextPassesThrough() {
-        val plain = "普通文本\n第二行"
-        assertEquals(plain, normalizeMarkdownImages(plain))
-        assertFalse(normalizeMarkdownImages("无图片").contains("!["))
+        assertTrue(markdownImageUnsupported("data:image/png;base64,AAAA"))
+        assertTrue(markdownImageUnsupported("dsh-resource://file/abc"))
+        assertEquals("图一", markdownImageAltText(MarkdownImageToken("图一", "/tmp/a.png")))
+        assertEquals("/tmp/a.png", markdownImageAltText(MarkdownImageToken("", "/tmp/a.png")))
     }
 }

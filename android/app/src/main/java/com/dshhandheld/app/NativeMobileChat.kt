@@ -160,6 +160,7 @@ internal fun NativeMobileChatScreen(
     var hostHome by remember(session.sessionId) { mutableStateOf("") }
     var cotTranslation by remember(session.sessionId) { mutableStateOf<NativeCotTranslationConfig?>(null) }
     var toolPreviewPath by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    var markdownLightbox by remember(session.sessionId) { mutableStateOf<MarkdownLightboxImage?>(null) }
     val sessionCwd = session.workingDirectory.ifBlank { session.cwd }
     val markdownImageContext = remember(activity, session.sessionId, sessionCwd, hostHome) {
         MarkdownImageContext(
@@ -167,11 +168,7 @@ internal fun NativeMobileChatScreen(
             sessionId = session.sessionId,
             cwd = sessionCwd,
             home = hostHome,
-            onPreview = { resolved -> toolPreviewPath = resolved },
-            onOpenUrl = { url ->
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                    .onFailure { onToast("无法打开链接") }
-            },
+            onOpenImage = { bitmap, alt -> markdownLightbox = MarkdownLightboxImage(bitmap, alt) },
         )
     }
     var commandCatalog by remember(session.sessionId) { mutableStateOf<List<NativeCommandDescriptor>>(emptyList()) }
@@ -984,6 +981,14 @@ internal fun NativeMobileChatScreen(
                 },
             )
         }
+    }
+    markdownLightbox?.let { image ->
+        ImageLightboxDialog(
+            bitmap = image.bitmap,
+            alt = image.alt,
+            loading = false,
+            onDismiss = { markdownLightbox = null },
+        )
     }
     toolPreviewPath?.let { path ->
         NativeFilePreviewDialog(activity, session.sessionId, path, onClose = { toolPreviewPath = null })

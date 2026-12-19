@@ -1428,8 +1428,33 @@ private fun MobilePickerDialog(
 
 @Composable
 internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact: Boolean = false, imageContext: MarkdownImageContext? = null) {
-    val p = LocalDshPalette.current
     val imageTransformer = remember(imageContext) { DshMarkdownImageTransformer(imageContext) }
+    val segments = remember(text) { splitMarkdownImageGroups(text) }
+    if (segments.none { it is MarkdownSegment.Images }) {
+        MobileMarkdownBlock(text = text, modifier = modifier, compact = compact, imageTransformer = imageTransformer)
+        return
+    }
+    // 有独立图片组时按段落/图片组顺序拆分渲染：图片组走 web imageButton 的 FlowRow 换行布局。
+    val gap = if (compact) 4.dp else 16.dp
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+        segments.forEach { segment ->
+            when (segment) {
+                is MarkdownSegment.Text -> if (segment.text.isNotBlank()) {
+                    MobileMarkdownBlock(text = segment.text, modifier = Modifier.fillMaxWidth(), compact = compact, imageTransformer = imageTransformer)
+                }
+                is MarkdownSegment.Images -> MarkdownImageGroup(
+                    images = segment.images,
+                    imageContext = imageContext,
+                    compact = compact,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileMarkdownBlock(text: String, modifier: Modifier, compact: Boolean, imageTransformer: DshMarkdownImageTransformer) {
+    val p = LocalDshPalette.current
     val colors = com.mikepenz.markdown.m3.markdownColor(
         text = if (compact) p.textTertiary else p.textPrimary,
         codeBackground = p.codeBg,
@@ -1533,9 +1558,8 @@ internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact
             tableCornerSize = 12.dp,
         )
     }
-    val renderedText = remember(text) { normalizeMarkdownImages(text) }
     com.mikepenz.markdown.m3.Markdown(
-        content = renderedText,
+        content = text,
         modifier = modifier.fillMaxWidth(),
         colors = colors,
         typography = typography,
