@@ -802,7 +802,7 @@ private fun HighlightedText(
 
 /** 彩色文件类型 sheet（替代 web 的 FileTypeIcon；浅/深色下都保持白字对比）。 */
 @Composable
-private fun FileSheetBadge(name: String, modifier: Modifier = Modifier, tileSize: Dp = 26.dp) {
+internal fun FileSheetBadge(name: String, modifier: Modifier = Modifier, tileSize: Dp = 26.dp) {
     val style = remember(name) { fileBadgeStyle(name) }
     val shape = RoundedCornerShape(tileSize * 0.27f)
     Box(

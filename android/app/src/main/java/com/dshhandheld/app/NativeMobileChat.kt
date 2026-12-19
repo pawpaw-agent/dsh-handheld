@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -13,7 +14,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -94,6 +98,16 @@ import uniffi.dsh_core.DshStream
 import uniffi.dsh_core.DshStreamEvent
 import kotlin.math.max
 
+private sealed interface ChatListEntry {
+    val key: String
+    data class RowEntry(val row: ChatRow) : ChatListEntry {
+        override val key: String get() = row.key
+    }
+    data class TailEntry(val tail: ChatTurnTail) : ChatListEntry {
+        override val key: String get() = "turn-tail:${tail.turn}"
+    }
+}
+
 @Composable
 internal fun NativeMobileChatScreen(
     activity: NativeClientActivity,
@@ -144,6 +158,7 @@ internal fun NativeMobileChatScreen(
     var commandsError by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var forceScrollTick by remember(session.sessionId) { mutableIntStateOf(0) }
     var handledForceTick by remember(session.sessionId) { mutableIntStateOf(0) }
+    val  turnTails = remember(chatState.rows) { deriveTurnTails(chatState.rows) }
     val (pickImage, pickFile) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { pickedImage = it }, onFile = { pickedFile = it })
 
     // 列表尾部 spacer 可见 ≈ 已贴底（大 Markdown 行内部滚动时 tail 不可见，不会误判）。
@@ -152,6 +167,10 @@ internal fun NativeMobileChatScreen(
         if (info.totalItemsCount == 0) return true
         return info.visibleItemsInfo.lastOrNull()?.index == info.totalItemsCount - 1
     }
+
+    // LazyColumn 尾部 spacer 索引：load-older + empty + rows + turn 尾操作行 + running + tail。
+    fun chatTailIndex(): Int =
+        (if (hasMore) 1 else 0) + (if (chatState.rows.isEmpty() && !running) 1 else 0) + chatState.rows.size + turnTails.size + (if (running) 1 else 0)
 
     fun publishChat() {
         val current = acc?.state() ?: ChatState()
@@ -382,8 +401,7 @@ internal fun NativeMobileChatScreen(
         val nearBottom = chatAtBottom()
         val tail = chatState.rows.lastOrNull()
         if (force || nearBottom || tail?.kind == ChatRowKind.User) {
-            // 尾部 spacer 的索引：load-older + empty + rows + running + tail
-            val target = (if (hasMore) 1 else 0) + (if (chatState.rows.isEmpty() && !running) 1 else 0) + chatState.rows.size + (if (running) 1 else 0)
+            val target = chatTailIndex()
             // snapshot 行刚提交时 LazyColumn 可能还没量到新 item；等布局到位。
             var guard = 0
             while (guard < 15 && listState.layoutInfo.totalItemsCount <= target) {
@@ -408,6 +426,32 @@ internal fun NativeMobileChatScreen(
                 settle++
             }
             if (force) handledForceTick = forceScrollTick
+        }
+    }
+
+    fun jumpToBottomNow() {
+        scope.launch {
+            val target = chatTailIndex()
+            var guard = 0
+            while (guard < 10 && listState.layoutInfo.totalItemsCount <= target) {
+                androidx.compose.runtime.withFrameNanos { }
+                guard++
+            }
+            // 长会话/高度不均时 animateScrollToItem 可能按估算高度提前停在半途：动画后等布局刷新，
+            // 未真正到尾部就再动画一次（最多 3 次），最后用 scrollBy 校正长行。
+            var attempt = 0
+            while (attempt < 3 && !chatAtBottom()) {
+                runCatching { listState.animateScrollToItem(target) }
+                repeat(3) { androidx.compose.runtime.withFrameNanos { } }
+                attempt++
+            }
+            var settle = 0
+            while (settle < 12 && !chatAtBottom()) {
+                runCatching { listState.scrollBy(200_000f) }
+                androidx.compose.runtime.withFrameNanos { }
+                androidx.compose.runtime.withFrameNanos { }
+                settle++
+            }
         }
     }
 
@@ -645,12 +689,13 @@ internal fun NativeMobileChatScreen(
     }
 
     val rows = chatState.rows
-    val branchableKeys = remember(rows) {
-        val closedTurns = rows.filter { it.kind == ChatRowKind.TurnHeader && it.turnClosed }.map { it.turn }.toSet()
-        rows.filter { it.kind == ChatRowKind.Assistant && it.turnClosedOr(closedTurns) }
-            .groupBy { it.turn }
-            .mapNotNull { (_, list) -> list.lastOrNull { it.text.isNotBlank() }?.key }
-            .toSet()
+    val listEntries = remember(rows, turnTails) {
+        buildList {
+            rows.forEach { r ->
+                add(ChatListEntry.RowEntry(r))
+                turnTails[r.key]?.let { add(ChatListEntry.TailEntry(it)) }
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize().background(p.bgBase)) {
@@ -705,36 +750,49 @@ internal fun NativeMobileChatScreen(
                             }
                         }
                     }
-                    items(rows, key = { it.key }) { row ->
-                        when (row.kind) {
-                            ChatRowKind.TurnHeader -> { if (row.turnClosed) ChatTurnHeaderRow(row) }
-                            ChatRowKind.User -> ChatUserRow(activity, session.sessionId, row, onCopy = { copyText("消息", it) })
-                            ChatRowKind.Context -> ChatContextRow(row)
-                            ChatRowKind.Reasoning -> ChatReasoningRow(row)
-                            ChatRowKind.Tool -> ChatToolRootRow(activity, session.sessionId, row)
-                            ChatRowKind.Assistant -> ChatAssistantRow(
-                                activity = activity,
-                                sessionId = session.sessionId,
-                                row = row,
-                                canBranch = row.key in branchableKeys,
+                    items(listEntries, key = { it.key }) { entry ->
+                        when (entry) {
+                            is ChatListEntry.RowEntry -> {
+                                val row = entry.row
+                                when (row.kind) {
+                                    ChatRowKind.TurnHeader -> ChatTurnHeaderReveal(row.turnClosed) { ChatTurnHeaderRow(row) }
+                                    ChatRowKind.User -> ChatUserRow(activity, session.sessionId, row, onCopy = { copyText("消息", it) })
+                                    ChatRowKind.Context -> ChatContextRow(row)
+                                    ChatRowKind.Reasoning -> ChatReasoningRow(row)
+                                    ChatRowKind.Tool -> ChatToolRootRow(activity, session.sessionId, row)
+                                    ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row)
+                                    ChatRowKind.Deliverables -> NativeDeliverablesSection(
+                                        activity = activity,
+                                        sessionId = session.sessionId,
+                                        files = row.deliverables.map { it.path to it.description },
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                    )
+                                    ChatRowKind.Command -> ChatCommandRow(row)
+                                }
+                            }
+                            is ChatListEntry.TailEntry -> ChatTurnActionsRow(
+                                tail = entry.tail,
                                 onCopy = { copyText("消息", it) },
                                 onBranch = { forkSession() },
+                                onBranchUnavailable = { onToast("仅可从已完成轮次的最后一条消息分支") },
                                 onFeedback = { onToast("消息反馈暂未接入") },
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
                             )
-                            ChatRowKind.Deliverables -> NativeDeliverablesSection(
-                                activity = activity,
-                                sessionId = session.sessionId,
-                                files = row.deliverables.map { it.path to it.description },
-                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                            )
-                            ChatRowKind.Command -> ChatCommandRow(row)
                         }
                     }
                     if (running) {
-                        item(key = "running") { ChatRunningRow(startTime = chatState.runningTurnStart) }
+                        val previous = rows.lastOrNull { it.kind != ChatRowKind.TurnHeader }
+                        val showDivider = previous != null && previous.kind != ChatRowKind.User
+                        item(key = "running") { ChatRunningRow(startTime = chatState.runningTurnStart, showDivider = showDivider) }
                     }
                     item(key = "tail") { Spacer(Modifier.height(1.dp)) }
                 }
+                ChatToBottomButton(
+                    listState = listState,
+                    enabled = receivedSnapshot,
+                    onClick = { jumpToBottomNow() },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 8.dp),
+                )
         }
 
         // 错误/断线提示
@@ -779,10 +837,10 @@ internal fun NativeMobileChatScreen(
                     error = commandsError,
                     onPick = { pickCommand(it) },
                     onRetry = { loadCommands(refresh = true) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = 2.dp, bottom = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 4.dp),
                 )
             }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = 2.dp, bottom = 0.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 0.dp)) {
                 MobileComposer(
                     text = input,
                     onTextChange = { input = it },
@@ -821,12 +879,10 @@ internal fun NativeMobileChatScreen(
         }
     }
 
-    // 会话菜单
-    if (menuOpen) {
-        Dialog(onDismissRequest = { menuOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            val dialogAlpha = rememberDialogEntranceAlpha()
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(16.dp)) {
-                Column(Modifier.align(Alignment.TopEnd).widthIn(max = 300.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(16.dp)).padding(6.dp)) {
+    // 会话菜单（ChatFadeDialog：打开淡入、关闭淡出后再卸载）
+    ChatFadeDialog(visible = menuOpen, onDismissRequest = { menuOpen = false }) {
+        Box(Modifier.fillMaxSize().background(p.scrim).padding(16.dp)) {
+            Column(Modifier.align(Alignment.TopEnd).widthIn(max = 300.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(16.dp)).padding(6.dp)) {
                     ChatMenuItem(R.drawable.lucide_ic_copy, "复制 Session ID") { menuOpen = false; copyText("Session ID", session.sessionId) }
                     ChatMenuItem(R.drawable.lucide_ic_pencil, "重命名") { menuOpen = false; renameOpen = true }
                     ChatMenuItem(R.drawable.lucide_ic_archive, "归档会话") {
@@ -846,13 +902,12 @@ internal fun NativeMobileChatScreen(
                             } catch (ce: CancellationException) { throw ce } catch (t: Throwable) { onToast("归档失败：${t.message ?: "未知错误"}") }
                         }
                     }
-                    ChatMenuItem(R.drawable.lucide_ic_chevron_left, "返回首页") { menuOpen = false; onBackHome() }
-                }
+                ChatMenuItem(R.drawable.lucide_ic_chevron_left, "返回首页") { menuOpen = false; onBackHome() }
             }
         }
     }
-    if (renameOpen) {
-        RenameSessionDialog(initial = title, onDismiss = { renameOpen = false }, onConfirm = { newTitle ->
+    ChatFadeDialog(visible = renameOpen, onDismissRequest = { renameOpen = false }) {
+        RenameSessionContent(initial = title, onDismiss = { renameOpen = false }, onConfirm = { newTitle ->
             scope.launch {
                 try {
                     val accepted = withContext(Dispatchers.IO) { activity.renameSession(session.sessionId, newTitle) }
@@ -863,31 +918,46 @@ internal fun NativeMobileChatScreen(
             }
         })
     }
-    if (archiveConfirm) {
-        MobConfirmDialog(
-            title = "停止并归档此会话？",
-            body = "此会话仍有正在进行的工作。归档会停止当前回合、子代理、后台任务或定时任务，且不会自动恢复。",
-            confirmText = "停止并归档",
-            danger = true,
-            onDismiss = { archiveConfirm = false },
-            onConfirm = {
-                archiveConfirm = false
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            activity.rpcEnvelopeRaw("workspace/archiveSession", JSONObject().put("request", JSONObject().put("sessionId", session.sessionId).put("stopActivity", true)).toString())
-                        }
-                        onToast("已停止并归档")
-                        onSessionsRefresh()
-                        onBackHome()
-                    } catch (ce: CancellationException) { throw ce } catch (t: Throwable) { onToast("归档失败：${t.message ?: "未知错误"}") }
-                }
-            },
-        )
+    ChatFadeDialog(visible = archiveConfirm, onDismissRequest = { archiveConfirm = false }) {
+        Box(Modifier.fillMaxSize().background(p.scrim).padding(24.dp), contentAlignment = Alignment.Center) {
+            MobConfirmCard(
+                title = "停止并归档此会话？",
+                body = "此会话仍有正在进行的工作。归档会停止当前回合、子代理、后台任务或定时任务，且不会自动恢复。",
+                confirmText = "停止并归档",
+                danger = true,
+                onDismiss = { archiveConfirm = false },
+                onConfirm = {
+                    archiveConfirm = false
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                activity.rpcEnvelopeRaw("workspace/archiveSession", JSONObject().put("request", JSONObject().put("sessionId", session.sessionId).put("stopActivity", true)).toString())
+                            }
+                            onToast("已停止并归档")
+                            onSessionsRefresh()
+                            onBackHome()
+                        } catch (ce: CancellationException) { throw ce } catch (t: Throwable) { onToast("归档失败：${t.message ?: "未知错误"}") }
+                    }
+                },
+            )
+        }
     }
 }
 
 private fun ChatRow.turnClosedOr(closedTurns: Set<Int>): Boolean = turn in closedTurns
+
+@Composable
+private fun ChatTurnHeaderReveal(visible: Boolean, content: @Composable () -> Unit) {
+    // 历史消息首次进入视口时不播放展开动画（避免滚动经过每个 Turn 头都展开一次）；
+    // 只有本已组合的运行中 Turn 在关闭时 visible false→true 才淡入+展开。
+    var firstComposition by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) { firstComposition = false }
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (firstComposition) EnterTransition.None else fadeIn(tween(160)) + expandVertically(tween(160)),
+        exit = fadeOut(tween(100)) + shrinkVertically(tween(120)),
+    ) { content() }
+}
 
 // ── 动画辅助：web 同款 shimmer / 鲸尾图标 / 折叠时长 / IME 观察 ──────────
 
@@ -977,23 +1047,33 @@ private fun RunningWhaleTail(color: Color, modifier: Modifier = Modifier) {
 @Composable
 private fun ChatTurnHeaderRow(row: ChatRow) {
     val p = LocalDshPalette.current
-    Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Text(
             turnHeaderLabel(row),
             color = p.textTertiary,
             fontSize = 14.sp,
-            lineHeight = 22.sp,
+            lineHeight = 24.sp,
             modifier = Modifier.padding(bottom = 8.dp),
         )
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL2))
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
     }
 }
 
 @Composable
 private fun ChatUserRow(activity: NativeClientActivity, sessionId: String, row: ChatRow, onCopy: (String) -> Unit) {
     val p = LocalDshPalette.current
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp), horizontalAlignment = Alignment.End) {
-        Column(Modifier.widthIn(max = 300.dp), horizontalAlignment = Alignment.End) {
+    val hasAttachments = row.images.isNotEmpty() || row.files.isNotEmpty()
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp), horizontalAlignment = Alignment.End) {
+        Column(Modifier.fillMaxWidth(0.82f).widthIn(max = 525.dp), horizontalAlignment = Alignment.End) {
+            if (hasAttachments) {
+                ChatUserAttachments(
+                    activity = activity,
+                    sessionId = sessionId,
+                    images = row.images,
+                    files = row.files,
+                    modifier = Modifier.padding(bottom = if (row.text.isNotBlank()) 8.dp else 0.dp),
+                )
+            }
             if (row.text.isNotBlank()) {
                 Text(
                     row.text,
@@ -1003,17 +1083,14 @@ private fun ChatUserRow(activity: NativeClientActivity, sessionId: String, row: 
                     modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(p.userBubble).padding(horizontal = 16.dp, vertical = 10.dp),
                 )
             }
-            row.images.forEach { ref ->
-                MobileAttachmentImage(activity, sessionId, ref, Modifier.padding(top = 6.dp))
-            }
         }
-        if (row.text.isNotBlank()) {
-            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (row.text.isNotBlank() || hasAttachments) {
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val clock = formatMessageClock(row.time)
                 if (clock.isNotBlank()) {
                     Text(clock, color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp))
                 }
-                MobIconButton(R.drawable.lucide_ic_copy, "复制", { onCopy(row.text) }, size = 28.dp, iconSize = 14.dp, tint = p.textTertiary)
+                ChatCopyIconButton(text = row.text, onCopy = onCopy, size = 28.dp, iconSize = 14.dp)
             }
         }
     }
@@ -1347,50 +1424,23 @@ private fun ToolResultRow(activity: NativeClientActivity, sessionId: String, row
 }
 
 @Composable
-private fun ChatAssistantRow(
-    activity: NativeClientActivity,
-    sessionId: String,
-    row: ChatRow,
-    canBranch: Boolean,
-    onCopy: (String) -> Unit,
-    onBranch: () -> Unit,
-    onFeedback: () -> Unit,
-) {
-    val p = LocalDshPalette.current
+private fun ChatAssistantRow(activity: NativeClientActivity, sessionId: String, row: ChatRow) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
         if (row.text.isNotBlank()) MobileMarkdown(row.text)
-        row.images.forEach { ref -> MobileAttachmentImage(activity, sessionId, ref, Modifier.padding(top = 6.dp)) }
-        if (row.text.isNotBlank() || row.images.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                MobIconButton(R.drawable.lucide_ic_copy, "复制", { onCopy(row.text) }, size = 28.dp, iconSize = 15.dp, tint = p.textTertiary)
-                MobIconButton(R.drawable.lucide_ic_like, "有帮助", onFeedback, size = 28.dp, iconSize = 15.dp, tint = p.textTertiary)
-                MobIconButton(R.drawable.lucide_ic_dislike, "没帮助", onFeedback, size = 28.dp, iconSize = 15.dp, tint = p.textTertiary)
-                if (canBranch) {
-                    MobIconButton(R.drawable.lucide_ic_branch, "在新对话中分支", onBranch, size = 28.dp, iconSize = 15.dp, tint = p.textTertiary)
-                }
-                Spacer(Modifier.weight(1f))
-                val usage = row.usageTotal
-                val clock = formatMessageClock(row.time)
-                if (usage != null || clock.isNotBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 6.dp)) {
-                        if (usage != null) {
-                            Icon(painterResource(R.drawable.lucide_ic_database), null, tint = p.textTertiary, modifier = Modifier.size(13.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("用量 ${formatTokenCount(usage)} tok", color = p.textTertiary, fontSize = 11.5.sp, maxLines = 1)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        if (clock.isNotBlank()) {
-                            Text(clock, color = p.textTertiary, fontSize = 11.5.sp, maxLines = 1)
-                        }
-                    }
-                }
-            }
+        if (row.images.isNotEmpty()) {
+            ChatImageGallery(
+                activity = activity,
+                sessionId = sessionId,
+                images = row.images,
+                alignEnd = false,
+                modifier = Modifier.padding(top = if (row.text.isNotBlank()) 8.dp else 0.dp),
+            )
         }
     }
 }
 
 @Composable
-private fun ChatRunningRow(startTime: Long) {
+private fun ChatRunningRow(startTime: Long, showDivider: Boolean) {
     val p = LocalDshPalette.current
     // 计时状态只放在本行内，避免整个会话页每秒重组。
     var now by remember(startTime) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1406,21 +1456,30 @@ private fun ChatRunningRow(startTime: Long) {
     } else {
         "深度求索中…"
     }
-    AnimatedVisibility(
-        visible = true,
-        enter = fadeIn(tween(140)) + slideInVertically(tween(140)) { it / 3 },
+    // 与 Turn 尾操作行同高（28dp + 上下 8/2dp），Turn 结束时互换不跳高；分隔线画在顶部 padding 内，不占高度。
+    Column(
+        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp).drawBehind {
+            if (showDivider) {
+                drawLine(p.runningDivider, Offset(0f, 4.dp.toPx()), Offset(size.width, 4.dp.toPx()), strokeWidth = 0.5.dp.toPx())
+            }
+        },
     ) {
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            RunningWhaleTail(color = p.accent, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(8.dp))
-            ShimmerText(
-                text = label,
-                base = p.accent,
-                highlight = lerp(p.accent, p.textPrimary, 0.35f),
-                fontSize = 13.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-            )
+        AnimatedVisibility(
+            visible = true,
+            enter = fadeIn(tween(140)) + slideInVertically(tween(140)) { it / 3 },
+        ) {
+            Row(Modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                RunningWhaleTail(color = p.deepDiveText, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                ShimmerText(
+                    text = label,
+                    base = p.deepDiveText,
+                    highlight = p.deepDiveShimmer,
+                    fontSize = 12.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
         }
     }
 }
@@ -1656,22 +1715,19 @@ private fun ChatMenuItem(iconRes: Int, text: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RenameSessionDialog(initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+private fun RenameSessionContent(initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     val p = LocalDshPalette.current
     var value by remember { mutableStateOf(initial) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val dialogAlpha = rememberDialogEntranceAlpha()
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(24.dp), contentAlignment = Alignment.Center) {
-            Column(Modifier.fillMaxWidth().widthIn(max = 380.dp).clip(RoundedCornerShape(28.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(28.dp)).padding(24.dp)) {
-                Text("重命名会话", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(14.dp))
-                MobTextField(value, { value = it }, "会话名称", Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.selector).border(1.dp, p.borderL4, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp), textSize = 16)
-                Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    MobButton("取消", onClick = onDismiss, primary = false)
-                    Spacer(Modifier.width(8.dp))
-                    MobButton("重命名", onClick = { if (value.isNotBlank()) onConfirm(value.trim()) }, primary = true, enabled = value.isNotBlank())
-                }
+    Box(Modifier.fillMaxSize().background(p.scrim).padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(Modifier.fillMaxWidth().widthIn(max = 380.dp).clip(RoundedCornerShape(28.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(28.dp)).padding(24.dp)) {
+            Text("重命名会话", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(14.dp))
+            MobTextField(value, { value = it }, "会话名称", Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.selector).border(1.dp, p.borderL4, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp), textSize = 16)
+            Spacer(Modifier.height(20.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                MobButton("取消", onClick = onDismiss, primary = false)
+                Spacer(Modifier.width(8.dp))
+                MobButton("重命名", onClick = { if (value.isNotBlank()) onConfirm(value.trim()) }, primary = true, enabled = value.isNotBlank())
             }
         }
     }

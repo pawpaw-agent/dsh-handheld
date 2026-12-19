@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -62,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -795,23 +797,38 @@ internal fun MobConfirmDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val dialogAlpha = rememberDialogEntranceAlpha()
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(24.dp), contentAlignment = Alignment.Center) {
-            Column(Modifier.fillMaxWidth().widthIn(max = 390.dp).clip(RoundedCornerShape(28.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(28.dp)).padding(24.dp)) {
-                Text(title, color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
-                if (body.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(body, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp)
-                }
-                if (extra != null) {
-                    Spacer(Modifier.height(10.dp))
-                    extra()
-                }
-                Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    MobButton("取消", onClick = onDismiss, primary = false)
-                    Spacer(Modifier.width(8.dp))
-                    MobButton(confirmText, onClick = onConfirm, primary = !danger, danger = danger)
-                }
-            }
+            MobConfirmCard(title = title, body = body, confirmText = confirmText, onConfirm = onConfirm, onDismiss = onDismiss, danger = danger, extra = extra)
+        }
+    }
+}
+
+/** 确认弹层卡片本体（不含 Dialog/遮罩）：供 [MobConfirmDialog] 与聊天页 ChatFadeDialog 复用。 */
+@Composable
+internal fun MobConfirmCard(
+    title: String,
+    body: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    danger: Boolean = false,
+    extra: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().widthIn(max = 390.dp).clip(RoundedCornerShape(28.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(28.dp)).padding(24.dp)) {
+        Text(title, color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+        if (body.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(body, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+        }
+        if (extra != null) {
+            Spacer(Modifier.height(10.dp))
+            extra()
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            MobButton("取消", onClick = onDismiss, primary = false)
+            Spacer(Modifier.width(8.dp))
+            MobButton(confirmText, onClick = onConfirm, primary = !danger, danger = danger)
         }
     }
 }
@@ -1079,9 +1096,14 @@ internal fun MobileComposer(
 ) {
     val p = LocalDshPalette.current
     var attachMenu by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(28.dp)
     val hasDraft = text.isNotBlank() || pickedImage != null || pickedFile != null
-    Column(modifier.fillMaxWidth().clip(shape).background(p.inputMajor).border(1.dp, p.borderL2, shape).padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)) {
+    Column(
+        modifier.fillMaxWidth()
+            .shadow(8.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.07f), spotColor = Color.Black.copy(alpha = 0.07f))
+            .clip(shape).background(p.inputMajor).border(0.5.dp, p.borderL2, shape)
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+    ) {
         if (pickedImage != null || pickedFile != null) {
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pickedImage?.let { img ->
@@ -1126,9 +1148,14 @@ internal fun MobileComposer(
             MobIconButton(R.drawable.lucide_ic_mic, "语音输入", onVoice, size = 30.dp, iconSize = 16.dp, tint = p.textSecondary)
             Spacer(Modifier.width(3.dp))
             val stopMode = running && !hasDraft
+            val sendBg by animateColorAsState(
+                targetValue = if (stopMode || hasDraft) p.infoFill else p.infoFill.copy(alpha = 0.38f),
+                animationSpec = tween(100),
+                label = "send-bg",
+            )
             Box(
                 Modifier.size(32.dp).clip(CircleShape)
-                    .background(if (stopMode || hasDraft) p.infoFill else p.infoFill.copy(alpha = 0.38f))
+                    .background(sendBg)
                     .clickable(enabled = !sending && (stopMode || hasDraft), onClick = { if (stopMode) onStop() else onSend() }),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1140,10 +1167,8 @@ internal fun MobileComposer(
             }
         }
     }
-    if (attachMenu) {
-        Dialog(onDismissRequest = { attachMenu = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            val dialogAlpha = rememberDialogEntranceAlpha()
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(24.dp), contentAlignment = Alignment.BottomCenter) {
+    ChatFadeDialog(visible = attachMenu, onDismissRequest = { attachMenu = false }) {
+        Box(Modifier.fillMaxSize().background(p.scrim).padding(24.dp), contentAlignment = Alignment.BottomCenter) {
                 Column(Modifier.fillMaxWidth().widthIn(max = 420.dp).heightIn(max = 520.dp).verticalScroll(rememberScrollState()).clip(RoundedCornerShape(20.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(8.dp)) {
                     if (showCommandsSection) {
                         Text("添加", color = p.textTertiary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
@@ -1187,7 +1212,6 @@ internal fun MobileComposer(
             }
         }
     }
-}
 
 @Composable
 private fun AttachMenuItem(iconRes: Int, title: String, subtitle: String, onClick: () -> Unit) {
@@ -1410,7 +1434,7 @@ internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier) {
         codeBackground = p.codeBg,
         inlineCodeBackground = p.inlineCodeBg,
         dividerColor = p.borderL2,
-        tableBackground = p.layer1,
+        tableBackground = Color.Transparent,
     )
     val base = TextStyle(fontSize = 14.sp, lineHeight = 24.sp, color = p.textPrimary)
     val typography = com.mikepenz.markdown.m3.markdownTypography(
@@ -1425,29 +1449,32 @@ internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier) {
         ordered = base,
         bullet = base,
         list = base,
-        quote = base.copy(color = p.textSecondary, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
-        code = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 19.sp, color = p.textSecondary),
-        inlineCode = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 13.sp, lineHeight = 22.sp, color = p.textPrimary),
-        table = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, color = p.textSecondary),
-        textLink = androidx.compose.ui.text.TextLinkStyles(style = androidx.compose.ui.text.SpanStyle(color = p.accent, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)),
+        quote = base.copy(color = p.textPrimary),
+        code = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.sp, lineHeight = 19.sp, color = p.textPrimary),
+        inlineCode = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 22.sp, color = p.textPrimary),
+        table = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, color = p.textPrimary),
+        textLink = androidx.compose.ui.text.TextLinkStyles(
+            style = androidx.compose.ui.text.SpanStyle(color = p.link, fontWeight = FontWeight.Medium),
+        ),
     )
+    // 对齐 web MarkdownText：块间距 16；列表上下由块间距承担、项间 6；标题上 32 下 16（ChatMarkdownHeading 补足）；引用左 14、2px 条。
     val padding = com.mikepenz.markdown.model.markdownPadding(
-        block = 7.dp,
-        list = 4.dp,
-        listItemTop = 2.dp,
-        listItemBottom = 2.dp,
-        listIndent = 12.dp,
-        codeBlock = PaddingValues(0.dp),
-        blockQuote = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-        blockQuoteText = PaddingValues(vertical = 2.dp),
-        blockQuoteBar = PaddingValues.Absolute(left = 2.dp, top = 2.dp, right = 2.dp, bottom = 2.dp),
+        block = 16.dp,
+        list = 0.dp,
+        listItemTop = 3.dp,
+        listItemBottom = 3.dp,
+        listIndent = 18.dp,
+        codeBlock = PaddingValues(horizontal = 22.dp, vertical = 8.dp),
+        blockQuote = PaddingValues(start = 14.dp, top = 0.dp, end = 0.dp, bottom = 0.dp),
+        blockQuoteText = PaddingValues(0.dp),
+        blockQuoteBar = PaddingValues.Absolute(left = 0.dp, top = 2.dp, right = 2.dp, bottom = 2.dp),
     )
     val dimens = com.mikepenz.markdown.model.markdownDimens(
-        dividerThickness = 1.dp,
-        codeBackgroundCornerSize = 12.dp,
+        dividerThickness = 0.5.dp,
+        codeBackgroundCornerSize = 16.dp,
         blockQuoteThickness = 2.dp,
         tableCellPadding = 10.dp,
-        tableCornerSize = 10.dp,
+        tableCornerSize = 12.dp,
     )
     com.mikepenz.markdown.m3.Markdown(
         content = text,
@@ -1457,8 +1484,14 @@ internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier) {
         padding = padding,
         dimens = dimens,
         components = com.mikepenz.markdown.compose.components.markdownComponents(
-            codeFence = { com.mikepenz.markdown.compose.elements.MarkdownHighlightedCodeFence(content = it.content, node = it.node, style = it.typography.code, showHeader = true) },
-            codeBlock = { com.mikepenz.markdown.compose.elements.MarkdownHighlightedCodeBlock(content = it.content, node = it.node, style = it.typography.code, showHeader = true) },
+            codeFence = { model -> ChatCodeFenceBlock(model, indented = false) },
+            codeBlock = { model -> ChatCodeFenceBlock(model, indented = true) },
+            heading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
+            heading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
+            heading3 = { model -> ChatMarkdownHeading(model, model.typography.h3) },
+            setextHeading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
+            setextHeading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
+            horizontalRule = { ChatMarkdownRule() },
         ),
     )
 }

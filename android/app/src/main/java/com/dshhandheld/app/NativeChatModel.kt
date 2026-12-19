@@ -32,9 +32,10 @@ internal data class ChatRow(
     val time: Long = 0L,
     val turn: Int = 0,
     val step: Int = 0,
-    // 用户 / 助手文本与图片
+    // 用户 / 助手文本与图片、用户消息携带的文件附件
     val text: String = "",
     val images: List<NativeImageRef> = emptyList(),
+    val files: List<NativeFileAttachment> = emptyList(),
     val deliverables: List<NativeDeliverable> = emptyList(),
     // Turn 头（已完成 / 已停止 / 处理失败；运行中不渲染）
     val turnClosed: Boolean = false,
@@ -256,6 +257,63 @@ internal fun subCallSummary(name: String, argsJson: String): String = describeTo
 internal fun compactPreview(text: String, limit: Int = 140): String {
     val cleaned = text.replace(Regex("\\s+"), " ").trim()
     return if (cleaned.length > limit) cleaned.take(limit) + "…" else cleaned
+}
+
+// ── 会话页展示辅助：附件文件大小/扩展名、Turn 尾操作行派生 ─────────────────
+
+internal fun fileExtensionLabel(name: String): String {
+    val leaf = name.substringAfterLast('/').substringAfterLast('\\')
+    if (leaf.startsWith(".")) return ""
+    val ext = leaf.substringAfterLast('.', "")
+    return if (ext.isBlank() || ext.length > 8 || ext == leaf) "" else ext.uppercase(Locale.ROOT)
+}
+
+internal fun formatAttachmentSize(bytes: Long): String {
+    if (bytes < 0L) return ""
+    if (bytes < 1024L) return "${bytes}B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return if (kb < 10.0) "${(kb * 10).roundToInt() / 10.0}KB" else "${kb.roundToInt()}KB"
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return if (mb < 10.0) "${(mb * 10).roundToInt() / 10.0}MB" else "${mb.roundToInt()}MB"
+    val gb = mb / 1024.0
+    return if (gb < 10.0) "${(gb * 10).roundToInt() / 10.0}GB" else "${gb.roundToInt()}GB"
+}
+
+/** 一个已关闭 Turn 的尾部操作行 owner（web TurnTailNodeView 的本地等价）。 */
+internal data class ChatTurnTail(
+    val turn: Int,
+    val anchorRowKey: String,
+    val text: String = "",
+    val usageTotal: Long? = null,
+    val time: Long = 0L,
+    val branchable: Boolean = false,
+)
+
+/**
+ * 为每个已关闭 Turn 计算唯一的尾部操作行：取该 Turn 最后一条有文本的 Assistant 回复承载复制文本/用量/时间/分支，
+ * 并把操作行挂到该 Turn 最后一行之后。运行中的 Turn 不产出。
+ */
+internal fun deriveTurnTails(rows: List<ChatRow>): Map<String, ChatTurnTail> {
+    val closedTurns = rows.filter { it.kind == ChatRowKind.TurnHeader && it.turnClosed }.map { it.turn }.toSet()
+    if (closedTurns.isEmpty()) return emptyMap()
+    val result = LinkedHashMap<String, ChatTurnTail>()
+    val latestContentTurn = rows.lastOrNull { it.turn > 0 && it.kind != ChatRowKind.TurnHeader && it.kind != ChatRowKind.Command }?.turn
+    for (turn in closedTurns) {
+        val turnRows = rows.filter { it.turn == turn && it.kind != ChatRowKind.TurnHeader && it.kind != ChatRowKind.Command }
+        val anchor = turnRows.lastOrNull() ?: rows.lastOrNull { it.turn == turn } ?: continue
+        val answers = turnRows.filter { it.kind == ChatRowKind.Assistant }
+        val finalAnswer = answers.lastOrNull { it.text.isNotBlank() } ?: answers.lastOrNull()
+        val header = rows.lastOrNull { it.kind == ChatRowKind.TurnHeader && it.turn == turn }
+        result[anchor.key] = ChatTurnTail(
+            turn = turn,
+            anchorRowKey = anchor.key,
+            text = finalAnswer?.text.orEmpty(),
+            usageTotal = finalAnswer?.usageTotal,
+            time = finalAnswer?.time ?: header?.turnEndTime?.takeIf { it > 0L } ?: anchor.time,
+            branchable = finalAnswer != null && finalAnswer.text.isNotBlank() && turn == latestContentTurn,
+        )
+    }
+    return result
 }
 
 // ── slash 指令展示与解析（对齐手机 web 的中文标签/别名，服务端仍只收规范英文名）──────
@@ -612,8 +670,8 @@ internal class ChatAccumulator {
         val parsed = parseContent(data)
         val turn = currentTurnFor(data)
         if (kind == "user" || kind == "user-question-reply") {
-            if (parsed.text.isEmpty() && parsed.images.isEmpty()) return
-            appendRow(ChatRow(key = "$seq:u", seq = seq, kind = ChatRowKind.User, time = time, turn = turn, text = parsed.text, images = parsed.images))
+            if (parsed.text.isEmpty() && parsed.images.isEmpty() && parsed.files.isEmpty()) return
+            appendRow(ChatRow(key = "$seq:u", seq = seq, kind = ChatRowKind.User, time = time, turn = turn, text = parsed.text, images = parsed.images, files = parsed.files))
             lastPromptAt = max(lastPromptAt, time)
             return
         }

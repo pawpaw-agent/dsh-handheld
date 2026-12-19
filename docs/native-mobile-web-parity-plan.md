@@ -222,3 +222,16 @@
 - 验证（AVD dsh-test x86_64 Android 15 深色）：`/` 面板、过滤 `/export`→下载日志、`+` 菜单两区；`/目标` 选中后补 `pause` → 光标正确 → 服务端执行 `/goal pause` 并返回错误卡片、草稿保留；`/export` 执行成功；无崩溃。
 - 未做/限制：`/compact`、`/feedback`、`/permission`、`/plan` 未在现有用户会话执行；带附件指令未点验；`@` 引用未实现；`/export` ZIP 下载未接；`/permission` 无预设弹层；未监听 `commands/change`；无 Compose 交互测试。
 
+## 追加：仅会话页面视觉效果对齐（2026-12-19，feat/chat-visual-parity）
+
+用户指示：「只对齐会话页面效果」。在已批准计划范围内只做会话页视觉/排版/附件呈现/页面内动效；不做输入区 slash/@/导出扩展、不恢复轨迹 tabs、不恢复状态栏退避、不做设置驱动折叠/反馈弹窗/Goal Dock/turn rail/根壳转场等。
+
+- **Markdown**：`MobileMarkdown` 改 14/24、块距 16、标题 32/16、列表 16/6/缩进 18、引用条 2dp+左 14 无斜体、行内代码 0.5 描边、链接 `link` 500 无下划线、表格 borderL2/透明底/圆角 12/单元格 10；新增 `NativeChatMarkdown.kt`：`ChatCodeBlock` 头栏「代码块」/语言名 + 自动换行切换（`lucide_ic_wrap/nowrap`）+ 复制 1.5s 变勾，默认换行、关闭横向滚动，保留 Snips 高亮（`LocalInspectionMode` 同步构建）；h1–h6/setext/hr 自定义组件。
+- **用户消息**：`ParsedContent.files`/`ChatRow.files`（`NativeFileAttachment(name, bytes)`）；parseContent 解析 file attachment，旧数据无 attachment 回退 `[文件]`。新 `NativeChatComponents.kt`：附件行在气泡上方；`ChatFileCard` 240×64dp/圆角 16/`FileSheetBadge`/名称 14-22 Medium/扩展名+大小 12-15/0.5 border；`ChatImageGallery` 单张自然尺寸（≤300×320dp）或多张 64dp 方块（gap 10/圆角 20/cover）；`ChatImageLightbox` 全屏 Dialog、Fit、160ms 淡入、关闭/背景/返回；仅附件也显示时间/复制行；气泡 82% max 525dp。`FileSheetBadge` internal。
+- **Turn 尾操作行**：`ChatTurnTail`/`deriveTurnTails` 仅从关闭的 Turn 派生；每 Turn 末尾一条（复制/点赞/点踩/分支/用量/时间）；文本/用量/时间取最后含文本 Assistant；anchor 为该 Turn 最后非 TurnHeader/Command 行；分支仅最新内容 Turn 可点，其余降透明度并可提示；运行中无 tail；`ChatAssistantRow` 不再自带操作行；running 行与 tail 行同为 38dp（28 + 8/2），Turn 结束等高互换。
+- **运行中/头**：`ChatRunningRow(startTime, showDivider)`：前一行非 User 时顶部 4dp 处画 0.5dp `runningDivider`（在 8dp padding 内不占高）、14dp 鲸尾、12sp/22 tabular 文案、28dp 高、deepDive token、140ms 入场；`ChatTurnHeaderRow` 33dp/0.5dp 边/14-24；`ChatTurnHeaderReveal` 关闭时 fadeIn+expandVertically 160ms，历史首次组合跳过动画避免滚动重播。
+- **回到底部**：`ChatToBottomButton`（derivedStateOf 仅按钮重组，34dp、floatingFill/borderL3/软阴影、24/8 padding、进出淡入淡出）；`jumpToBottomNow` 等待 item 展开后 `animateScrollToItem` 循环最多 3 次（长会话高度不均会提前停）+ `scrollBy` 校正；上翻不自拉。
+- **表面/动效**：`MobileComposer` 圆角 28、0.5 描边、8dp 软阴影、内边距 12、发送色 100ms；新 `ChatFadeDialog` 用于会话菜单/重命名/附件指令弹层/归档确认（`MobConfirmCard` 拆出复用，`MobConfirmDialog` 保持）；`ChatCopyIconButton`、代码复制短暂变勾；`DshPalette` 新增 codeBannerBg/link/floatingFill/imageFrameBg/deepDiveText/deepDiveShimmer/runningDivider。
+- **测试**：`NativeChatModelTest` 12 项（+file 附件、+格式、+tail 派生）；新增 `NativeChatVisualScreenshotTest` 5 项/7 基线（markdown 浅/深、code block wrap/nowrap/无语言、文件卡+tail 浅/深；Robolectric 下语言查询降级为纯文本代码块）；`:app:testDebugUnitTest`/`:app:verifyRoborazziDebug`/`:app:assembleDebug`/`check-kotlin-comments.py` 全过。
+- **模拟器验收（AVD dsh-test x86_64 Android 15，深色）**：用户附件图+文件卡（TXT 49B）在气泡上方、无 `[文件]`；lightbox 打开/返回关闭；代码块「代码块」/「kotlin」、换行切换、复制→勾+系统剪贴板预览；Turn 尾单操作行/旧 Turn 分支禁用；running 分隔线+计时；上翻新事件不位移；回到底部按钮从顶部与运行中上翻位置平滑回底并隐藏；`Reply ok` 实发观察 1s/4s running→5s 关闭后 tail 等高替换且无跳底；重命名/会话菜单/附件菜单进出正常；无崩溃。浅色经 Roborazzi 基线验证（host 外观设置保持深色，未实机切浅色）。
+- **未做/差异**：设置驱动过程折叠/收起时机、性能与用量 detailed 弹窗、消息反馈后端/feedback 弹窗、Goal/Plan dock、turn rail、流式渲染、assistant 图片与文本交错顺序、≤4 列表格铺满、图片缩放、根壳 picker 退场动画、会话头复制 Markdown/下载日志菜单；无 Compose 交互自动化测试。

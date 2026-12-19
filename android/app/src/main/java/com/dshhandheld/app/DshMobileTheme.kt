@@ -67,6 +67,14 @@ internal data class DshPalette(
     val menuSurface: Color,
     val codeBg: Color,
     val inlineCodeBg: Color,
+    // 会话页新增：对齐 web markdown / 浮动按钮 / 运行态 token
+    val codeBannerBg: Color,
+    val link: Color,
+    val floatingFill: Color,
+    val imageFrameBg: Color,
+    val deepDiveText: Color,
+    val deepDiveShimmer: Color,
+    val runningDivider: Color,
 )
 
 internal val DshPaletteLight = DshPalette(
@@ -111,6 +119,13 @@ internal val DshPaletteLight = DshPalette(
     menuSurface = Color(0xB3FCFDFE),
     codeBg = Color(0xFFF9FAFB),
     inlineCodeBg = Color(0xFFFAFAFA),
+    codeBannerBg = Color(0xFFF9FAFB),
+    link = Color(0xFF4176E6),
+    floatingFill = Color(0xFFFFFFFF),
+    imageFrameBg = Color(0xFFF1F3F5),
+    deepDiveText = Color(0xFF345EBA),
+    deepDiveShimmer = Color(0xFF243D80),
+    runningDivider = Color(0x0E000000),
 )
 
 internal val DshPaletteDark = DshPalette(
@@ -155,6 +170,13 @@ internal val DshPaletteDark = DshPalette(
     menuSurface = Color(0xA3303136),
     codeBg = Color(0xFF1B1B1C),
     inlineCodeBg = Color(0xFF292929),
+    codeBannerBg = Color(0xFF2C2C2E),
+    link = Color(0xFF7AAAFF),
+    floatingFill = Color(0xFF2C2C2E),
+    imageFrameBg = Color(0x14FFFFFF),
+    deepDiveText = Color(0xFF7D9ADE),
+    deepDiveShimmer = Color(0xFF8ABCFE),
+    runningDivider = Color(0x13FFFFFF),
 )
 
 internal val LocalDshPalette = staticCompositionLocalOf { DshPaletteLight }

@@ -588,10 +588,16 @@ private fun applyListEvent(
     }
 }
 
+internal data class NativeFileAttachment(
+    val name: String,
+    val bytes: Long = -1L,
+)
+
 internal data class ParsedContent(
     val text: String,
     val images: List<NativeImageRef>,
     val reasoning: String = "",
+    val files: List<NativeFileAttachment> = emptyList(),
 )
 
 internal fun parseContent(message: JSONObject?): ParsedContent {
@@ -600,6 +606,7 @@ internal fun parseContent(message: JSONObject?): ParsedContent {
     val out = StringBuilder()
     val reasoningOut = StringBuilder()
     val images = ArrayList<NativeImageRef>()
+    val files = ArrayList<NativeFileAttachment>()
     for (i in 0 until content.length()) {
         val block = content.optJSONObject(i) ?: continue
         when (jsonText(block, "type")) {
@@ -612,14 +619,24 @@ internal fun parseContent(message: JSONObject?): ParsedContent {
                     out.append("[图片]")
                 }
             }
-            "file" -> out.append("[文件]")
+            "file" -> {
+                val attachment = block.optJSONObject("attachment")
+                if (attachment != null) {
+                    files += NativeFileAttachment(
+                        name = jsonText(attachment, "name").ifBlank { "文件" },
+                        bytes = attachment.optLong("bytes", -1L),
+                    )
+                } else {
+                    out.append("[文件]")
+                }
+            }
             "reasoning" -> {
                 val reasoning = jsonText(block, "text")
                 if (reasoning.isNotEmpty()) reasoningOut.append(reasoning).append("\n")
             }
         }
     }
-    return ParsedContent(out.toString().trim(), images, reasoningOut.toString().trim())
+    return ParsedContent(out.toString().trim(), images, reasoningOut.toString().trim(), files)
 }
 
 internal fun titleFromRecord(record: JSONObject): String? {

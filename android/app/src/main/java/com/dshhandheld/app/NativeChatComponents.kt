@@ -1,0 +1,390 @@
+package com.dshhandheld.app
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** 复制按钮：点击后短暂变为 check（约 1.5s），对齐 web IconActions / 代码块复制反馈。 */
+@Composable
+internal fun ChatCopyIconButton(
+    text: String,
+    onCopy: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    iconSize: Dp = 15.dp,
+) {
+    val p = LocalDshPalette.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+    MobIconButton(
+        iconRes = if (copied) R.drawable.lucide_ic_check else R.drawable.lucide_ic_copy,
+        contentDescription = if (copied) "已复制" else "复制",
+        onClick = {
+            onCopy(text)
+            copied = true
+        },
+        modifier = modifier,
+        size = size,
+        iconSize = iconSize,
+        tint = if (copied) p.accent else p.textTertiary,
+    )
+}
+
+/** 用户消息附件中的文件卡（web 240×64：file badge + 名 + 扩展名/大小）。 */
+@Composable
+internal fun ChatFileCard(file: NativeFileAttachment, modifier: Modifier = Modifier) {
+    val p = LocalDshPalette.current
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier.fillMaxWidth().widthIn(max = 240.dp).heightIn(min = 64.dp)
+            .clip(shape).background(p.inputMajor).border(0.5.dp, p.borderL2, shape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FileSheetBadge(file.name, tileSize = 28.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                file.name,
+                color = p.textPrimary,
+                fontSize = 14.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = listOf(fileExtensionLabel(file.name), formatAttachmentSize(file.bytes)).filter { it.isNotBlank() }.joinToString(" ")
+            if (meta.isNotBlank()) {
+                Text(meta, color = p.textTertiary, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** 用户消息附件区：图片 gallery + 文件卡，右对齐换行（web attachmentRow）。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ChatUserAttachments(
+    activity: NativeClientActivity,
+    sessionId: String,
+    images: List<NativeImageRef>,
+    files: List<NativeFileAttachment>,
+    modifier: Modifier = Modifier,
+) {
+    if (images.isEmpty() && files.isEmpty()) return
+    FlowRow(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (images.isNotEmpty()) {
+            // 图片 gallery 自带宽高约束；放在 FlowRow 中按内容宽度占位。
+            ChatImageGallery(activity, sessionId, images, alignEnd = true, modifier = Modifier)
+        }
+        files.forEach { ChatFileCard(it) }
+    }
+}
+
+/** 消息图片 gallery：单张大图、多张 64dp 方块；点击打开全屏 lightbox。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ChatImageGallery(
+    activity: NativeClientActivity,
+    sessionId: String,
+    images: List<NativeImageRef>,
+    alignEnd: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (images.isEmpty()) return
+    var preview by remember { mutableStateOf<NativeImageRef?>(null) }
+    val tiles = images.size > 1
+    FlowRow(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, if (alignEnd) Alignment.End else Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        images.forEach { ref ->
+            ChatImageTile(activity, sessionId, ref, tile = tiles, onClick = { preview = ref })
+        }
+    }
+    val open = preview
+    if (open != null) {
+        ChatImageLightbox(activity, sessionId, open, onDismiss = { preview = null })
+    }
+}
+
+@Composable
+private fun ChatImageTile(
+    activity: NativeClientActivity,
+    sessionId: String,
+    ref: NativeImageRef,
+    tile: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val density = LocalDensity.current
+    var bitmap by remember(ref.attachmentJson) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var failed by remember(ref.attachmentJson) { mutableStateOf(false) }
+    LaunchedEffect(sessionId, ref.attachmentJson) {
+        val loaded = runCatching { activity.loadImage(sessionId, ref.attachmentJson) }.getOrNull()
+        bitmap = loaded
+        failed = loaded == null
+    }
+    val loaded = bitmap
+    val shape = RoundedCornerShape(20.dp)
+    if (tile) {
+        Box(
+            Modifier.size(64.dp).clip(shape).background(p.imageFrameBg).border(0.5.dp, p.borderL2, shape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (loaded != null) {
+                Image(bitmap = loaded.asImageBitmap(), contentDescription = ref.name.ifBlank { "图片" }, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else if (failed) {
+                Icon(painterResource(R.drawable.lucide_ic_image), null, tint = p.textCaption, modifier = Modifier.size(22.dp))
+            } else {
+                CircularProgressIndicator(color = p.accent, strokeWidth = 1.6.dp, modifier = Modifier.size(16.dp))
+            }
+        }
+    } else {
+        val wDp = if (loaded != null) with(density) { loaded.width.toDp() } else 160.dp
+        val hDp = if (loaded != null) with(density) { loaded.height.toDp() } else 90.dp
+        val scale = if (loaded != null && wDp.value > 0f && hDp.value > 0f) minOf(1f, 300f / wDp.value, 320f / hDp.value) else 1f
+        val targetW = (wDp.value * scale).coerceAtLeast(44f).dp
+        val targetH = (hDp.value * scale).coerceAtLeast(44f).dp
+        Box(
+            Modifier.width(targetW).height(targetH).clip(shape).background(p.imageFrameBg).border(0.5.dp, p.borderL2, shape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (loaded != null) {
+                Image(bitmap = loaded.asImageBitmap(), contentDescription = ref.name.ifBlank { "图片" }, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            } else if (failed) {
+                Icon(painterResource(R.drawable.lucide_ic_image), null, tint = p.textCaption, modifier = Modifier.size(22.dp))
+            } else {
+                CircularProgressIndicator(color = p.accent, strokeWidth = 1.6.dp, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+/** 全屏图片预览（web ImageLightbox）：适应屏幕、点击背景/左上关闭、返回键关闭。 */
+@Composable
+internal fun ChatImageLightbox(
+    activity: NativeClientActivity,
+    sessionId: String,
+    ref: NativeImageRef,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    var bitmap by remember(ref.attachmentJson) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(sessionId, ref.attachmentJson) {
+        bitmap = runCatching { activity.loadImage(sessionId, ref.attachmentJson) }.getOrNull()
+    }
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { alpha.animateTo(1f, tween(160, easing = FastOutSlowInEasing)) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value }
+                .background(Color(0xF20A0A0C))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 56.dp)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
+                contentAlignment = Alignment.Center,
+            ) {
+                val loaded = bitmap
+                if (loaded != null) {
+                    Image(
+                        bitmap = loaded.asImageBitmap(),
+                        contentDescription = ref.name.ifBlank { "图片预览" },
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 900.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                }
+            }
+            MobIconButton(
+                iconRes = R.drawable.lucide_ic_x,
+                contentDescription = "关闭图片预览",
+                onClick = onDismiss,
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 16.dp),
+                tint = Color.White,
+                background = Color(0x66000000),
+                size = 36.dp,
+                iconSize = 18.dp,
+            )
+        }
+    }
+}
+
+/** 回到底部浮动按钮：内部读 derived state，滚动时只重组本组件，不牵动整页。 */
+@Composable
+internal fun ChatToBottomButton(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalDshPalette.current
+    val atBottom by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            info.totalItemsCount == 0 || info.visibleItemsInfo.lastOrNull()?.index == info.totalItemsCount - 1
+        }
+    }
+    AnimatedVisibility(
+        visible = enabled && !atBottom,
+        enter = fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.85f),
+        exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f),
+        modifier = modifier,
+    ) {
+        Box(
+            Modifier.size(34.dp)
+                .shadow(6.dp, CircleShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.10f), spotColor = Color.Black.copy(alpha = 0.10f))
+                .clip(CircleShape).background(p.floatingFill).border(0.5.dp, p.borderL3, CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(R.drawable.lucide_ic_chevron_down), "回到底部", tint = p.textPrimary, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** 已完成 Turn 尾部操作行（web TurnTailNodeView）：每个 Turn 一条，28dp 高。 */
+@Composable
+internal fun ChatTurnActionsRow(
+    tail: ChatTurnTail,
+    onCopy: (String) -> Unit,
+    onBranch: () -> Unit,
+    onBranchUnavailable: () -> Unit,
+    onFeedback: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalDshPalette.current
+    Row(modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+        ChatCopyIconButton(text = tail.text, onCopy = onCopy, size = 28.dp, iconSize = 15.dp)
+        MobIconButton(R.drawable.lucide_ic_like, "有帮助", onFeedback, size = 28.dp, iconSize = 15.dp, tint = p.textTertiary)
+        MobIconButton(R.drawable.lucide_ic_dislike, "没帮助", onFeedback, size = 28.dp, iconSize = 15.dp, tint = p.textTertiary)
+        MobIconButton(
+            iconRes = R.drawable.lucide_ic_branch,
+            contentDescription = if (tail.branchable) "在新对话中分支" else "仅可从已完成轮次的最后一条消息分支",
+            onClick = { if (tail.branchable) onBranch() else onBranchUnavailable() },
+            modifier = if (tail.branchable) Modifier else Modifier.alpha(0.35f),
+            size = 28.dp,
+            iconSize = 15.dp,
+            tint = p.textTertiary,
+        )
+        Spacer(Modifier.weight(1f))
+        val clock = formatMessageClock(tail.time)
+        if (tail.usageTotal != null || clock.isNotBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 6.dp)) {
+                if (tail.usageTotal != null) {
+                    Icon(painterResource(R.drawable.lucide_ic_database), null, tint = p.textTertiary, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("用量 ${formatTokenCount(tail.usageTotal)} tok", color = p.textTertiary, fontSize = 11.5.sp, maxLines = 1)
+                    Spacer(Modifier.width(8.dp))
+                }
+                if (clock.isNotBlank()) Text(clock, color = p.textTertiary, fontSize = 11.5.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** 带入场/退场淡出的会话页 Dialog 宿主：可见性由父状态驱动，关闭时先淡出再卸载。 */
+@Composable
+internal fun ChatFadeDialog(
+    visible: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    var rendered by remember { mutableStateOf(false) }
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            rendered = true
+            alpha.snapTo(0f)
+            alpha.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
+        } else if (rendered) {
+            alpha.animateTo(0f, tween(150, easing = FastOutSlowInEasing))
+            rendered = false
+        }
+    }
+    if (rendered) {
+        Dialog(
+            onDismissRequest = onDismissRequest,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value }) { content() }
+        }
+    }
+}
