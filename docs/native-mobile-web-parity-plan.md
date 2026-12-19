@@ -314,4 +314,14 @@
 - **表面/动效**：`MobileComposer` 圆角 28、0.5 描边、8dp 软阴影、内边距 12、发送色 100ms；新 `ChatFadeDialog` 用于会话菜单/重命名/附件指令弹层/归档确认（`MobConfirmCard` 拆出复用，`MobConfirmDialog` 保持）；`ChatCopyIconButton`、代码复制短暂变勾；`DshPalette` 新增 codeBannerBg/link/floatingFill/imageFrameBg/deepDiveText/deepDiveShimmer/runningDivider。
 - **测试**：`NativeChatModelTest` 12 项（+file 附件、+格式、+tail 派生）；新增 `NativeChatVisualScreenshotTest` 5 项/7 基线（markdown 浅/深、code block wrap/nowrap/无语言、文件卡+tail 浅/深；Robolectric 下语言查询降级为纯文本代码块）；`:app:testDebugUnitTest`/`:app:verifyRoborazziDebug`/`:app:assembleDebug`/`check-kotlin-comments.py` 全过。
 - **模拟器验收（AVD dsh-test x86_64 Android 15，深色）**：用户附件图+文件卡（TXT 49B）在气泡上方、无 `[文件]`；lightbox 打开/返回关闭；代码块「代码块」/「kotlin」、换行切换、复制→勾+系统剪贴板预览；Turn 尾单操作行/旧 Turn 分支禁用；running 分隔线+计时；上翻新事件不位移；回到底部按钮从顶部与运行中上翻位置平滑回底并隐藏；`Reply ok` 实发观察 1s/4s running→5s 关闭后 tail 等高替换且无跳底；重命名/会话菜单/附件菜单进出正常；无崩溃。浅色经 Roborazzi 基线验证（host 外观设置保持深色，未实机切浅色）。
-- **未做/差异**：设置驱动过程折叠/收起时机、性能与用量 detailed 弹窗、消息反馈后端/feedback 弹窗、Goal/Plan dock、turn rail、流式渲染、assistant 图片与文本交错顺序、≤4 列表格铺满、图片缩放、根壳 picker 退场动画、会话头复制 Markdown/下载日志菜单；无 Compose 交互自动化测试。
+- **未做/差异**：设置驱动过程折叠/收起时机、性能与用量 detailed 弹窗、消息反馈后端/feedback 弹窗、Goal/Plan dock、turn rail、assistant 图片与文本交错顺序（流式渲染已于 2026-12-20 补齐）、≤4 列表格铺满、图片缩放、根壳 picker 退场动画、会话头复制 Markdown/下载日志菜单；无 Compose 交互自动化测试。
+
+## 追加：原生流式响应（2026-12-20，fix/native-assistant-stream）
+
+用户反馈「好像没有流式响应」。根因：native `session/follow` 未 opt-in `assistantStream: true`，且 stream 解析忽略 `assistant-stream` 帧、模型不解析 `assistantStream` baseline/帧，只等 durable `assistant/message` 整段出现。
+
+- **协议**：Rust `session_follow_args` 加 `assistantStream: true`；Host follow snapshot 返回 `assistantStream` baseline（activeAttempt.stream 压缩记录 + nextIndex），实时帧 `{type:"assistant-stream", frame:{type:"start"|"chunk"|"end"}}`。
+- **模型**：`ChatStreamingState/ChatStreamingBlock` 按 content block index 聚合 reasoning/text/tool-call-delta；`applyAssistantBaseline` 展开 `text-chunks/reasoning-chunks/tool-call-chunks/chunk` 并恢复 nextIndex；`applyAssistantFrame` 校验密集 index；`end(committed assistant/message)` 保留 settled 临时行到 durable `assistant/message` 落库（按 turn/step 清理），`abandoned`/`assistant/attempt` 立即清理；`step/end`/`turn/end` 兜底清理；`streamingChatRows` 复用 Reasoning/Tool/Assistant 行。
+- **UI**：follow loop 处理 snapshot baseline 与 assistant-stream 帧，每批 publish 并在贴底时跟随；流式行渲染在 durable 行之后、pending 插话/running 行之前；`chatTailIndex`/空态/运行行分隔线同步；`ChatReasoningRow` 增加 `running`，流式思考显示原文+shimmer、隐藏翻译工具栏且不请求翻译；工具调用流式显示部分参数；assistant 文本走现有 MobileMarkdown。
+- **验证**：`NativeChatStreamTest` 5 项、`cargo test -p dsh-core` 23 项；模拟器实测 `Write essay on tea history` 运行中思考行先出现、assistant 英文 Markdown 逐段增长（39s 时仍在运行并显示半句），完成后整段只出现一次；无崩溃。
+- **限制/未实机**：断线重连半截 baseline 恢复、工具调用逐参数流式、流式思考展开、流式翻译未实机验证；流式行无操作行/复制、durable 后才有；流式工具仅名称/参数；流式 Markdown 每 chunk 重算；丢帧会清空临时行依赖重连恢复；无 Compose 交互自动化测试。

@@ -191,10 +191,13 @@ internal fun NativeMobileChatScreen(
         return info.visibleItemsInfo.lastOrNull()?.index == info.totalItemsCount - 1
     }
 
-    // LazyColumn 尾部 spacer 索引：load-older + empty + rows + turn 尾操作行 + running + tail。
-    fun chatTailIndex(): Int =
-        (if (hasMore) 1 else 0) + (if (chatState.rows.isEmpty() && !running) 1 else 0) + chatState.rows.size + turnTails.size +
-            chatState.pendingSteering.size + (if (running) 1 else 0)
+    // LazyColumn 尾部 spacer 索引：load-older + empty + rows + turn 尾操作行 + streaming + pending + running + tail。
+    fun chatTailIndex(): Int {
+        val streamCount = streamingChatRows(chatState.streaming).size
+        val empty = chatState.rows.isEmpty() && streamCount == 0 && chatState.pendingSteering.isEmpty() && !running
+        return (if (hasMore) 1 else 0) + (if (empty) 1 else 0) + chatState.rows.size + turnTails.size +
+            streamCount + chatState.pendingSteering.size + (if (running) 1 else 0)
+    }
 
     fun publishChat() {
         val current = acc?.state() ?: ChatState()
@@ -323,6 +326,7 @@ internal fun NativeMobileChatScreen(
                                 receivedSnapshot = true
                                 if (firstSnapshot || wasNearBottom) forceScrollTick++
                                 val nextAcc = parseChatSnapshot(records, frame.optJSONObject("projections"))
+                                nextAcc.applyAssistantBaseline(frame.optJSONObject("assistantStream"))
                                 olderRows = emptyList()
                                 acc = nextAcc
                                 publishChat()
@@ -351,6 +355,15 @@ internal fun NativeMobileChatScreen(
                                     }
                                     titleFromRecord(frame)?.let { title = it }
                                 }
+                            }
+                            "assistant-stream" -> {
+                                val inner = frame.optJSONObject("frame") ?: continue
+                                val start = chatAtBottom()
+                                val activeAcc = acc ?: ChatAccumulator().also { acc = it }
+                                activeAcc.applyAssistantFrame(inner)
+                                if (inner.optString("type") == "start" || inner.optString("type") == "chunk") running = true
+                                publishChat()
+                                if (start) forceScrollTick++
                             }
                         }
                     }
@@ -777,6 +790,7 @@ internal fun NativeMobileChatScreen(
     }
 
     val rows = chatState.rows
+    val streamRows = remember(chatState.streaming) { streamingChatRows(chatState.streaming) }
     val listEntries = remember(rows, turnTails) {
         buildList {
             rows.forEach { r ->
@@ -829,7 +843,7 @@ internal fun NativeMobileChatScreen(
                             }
                         }
                     }
-                    if (rows.isEmpty() && !running) {
+                    if (rows.isEmpty() && streamRows.isEmpty() && !running) {
                         item(key = "empty") {
                             Column(Modifier.fillMaxWidth().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(painterResource(R.drawable.ic_dsh_whale), null, tint = p.textDimmed, modifier = Modifier.size(46.dp))
@@ -879,6 +893,25 @@ internal fun NativeMobileChatScreen(
                             )
                         }
                     }
+                    items(streamRows, key = { it.key }) { row ->
+                        when (row.kind) {
+                            ChatRowKind.Reasoning -> ChatReasoningRow(activity, session.sessionId, row, cotTranslation, markdownImageContext, running = true)
+                            ChatRowKind.Tool -> ChatToolRootRow(
+                                activity = activity,
+                                sessionId = session.sessionId,
+                                row = row,
+                                cwd = sessionCwd,
+                                home = hostHome,
+                                onOpenFile = { rawPath -> toolPreviewPath = resolveToolPath(rawPath, sessionCwd, hostHome) },
+                                onOpenUrl = { url ->
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                        .onFailure { onToast("无法打开链接") }
+                                },
+                            )
+                            ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row, markdownImageContext)
+                            else -> {}
+                        }
+                    }
                     items(chatState.pendingSteering, key = { "pending-steer:" + it.id }) { item ->
                         ChatUserRow(
                             activity,
@@ -896,7 +929,7 @@ internal fun NativeMobileChatScreen(
                         )
                     }
                     if (running) {
-                        val previous = rows.lastOrNull { it.kind != ChatRowKind.TurnHeader }
+                        val previous = streamRows.lastOrNull() ?: rows.lastOrNull { it.kind != ChatRowKind.TurnHeader }
                         val showDivider = previous != null && previous.kind != ChatRowKind.User
                         item(key = "running") { ChatRunningRow(startTime = chatState.runningTurnStart, showDivider = showDivider) }
                     }
@@ -1277,6 +1310,7 @@ private fun ChatReasoningRow(
     row: ChatRow,
     cotTranslation: NativeCotTranslationConfig?,
     imageContext: MarkdownImageContext?,
+    running: Boolean = false,
 ) {
     var expanded by remember(row.key) { mutableStateOf(false) }
     val summary = row.text.substringBefore('\n').replace("**", "").trim().take(240)
@@ -1290,9 +1324,10 @@ private fun ChatReasoningRow(
     var retryTick by remember(row.key) { mutableIntStateOf(0) }
 
     // 展开后才开始翻译；折叠取消请求并清空本地展示状态（Host 仍保留持久结果，重开时由 translate 复用）。
-    LaunchedEffect(expanded, row.text, config?.provider, config?.effectiveTargetLanguage, config?.maxTextChars, retryTick) {
-        if (!expanded) {
-            translationCache.clear()
+    // 流式中的思考先显示原文，等 durable 行落库后再按既有翻译逻辑处理。
+    LaunchedEffect(expanded, row.text, config?.provider, config?.effectiveTargetLanguage, config?.maxTextChars, retryTick, running) {
+        if (!expanded || running) {
+            if (!expanded) translationCache.clear()
             translatedText = row.text
             pending = false
             failed = false
@@ -1346,10 +1381,11 @@ private fun ChatReasoningRow(
             expanded = expanded,
             expandable = true,
             onClick = { expanded = !expanded },
+            running = running,
         )
         if (expanded) {
             Column(Modifier.fillMaxWidth().padding(start = 22.dp, top = 4.dp, bottom = 4.dp)) {
-                if (config != null) {
+                if (config != null && !running) {
                     val showOriginal = original || failed
                     ReasoningTranslationToolbar(
                         pending = pending,
@@ -1365,7 +1401,7 @@ private fun ChatReasoningRow(
                     )
                 }
                 MobileMarkdown(
-                    text = if (original || failed) row.text else translatedText,
+                    text = if (running || original || failed) row.text else translatedText,
                     compact = true,
                     imageContext = imageContext,
                 )
