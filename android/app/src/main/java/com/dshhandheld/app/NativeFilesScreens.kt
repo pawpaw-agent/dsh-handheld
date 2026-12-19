@@ -1108,7 +1108,7 @@ internal fun NativeFilePreviewDialog(
     }
 }
 
-/** 预览主体：标题栏 + 按类型渲染（文本/代码/Markdown 纯文本、图片 Bitmap、二进制提示）+ 底栏保存/分享/打开方式。 */
+/** 预览主体：标题栏 + 按类型渲染（文本/代码/Markdown 纯文本、图片 Bitmap、二进制提示）+ 底栏保存/分享/打开方式（图片按用户要求不显示底栏三个按钮）。 */
 @Composable
 private fun NativeFilePreviewContent(
     activity: NativeClientActivity,
@@ -1264,13 +1264,15 @@ private fun NativeFilePreviewContent(
                 is PreviewState.Text -> TextPreviewBody(state = s, code = kind == PreviewKind.CODE, onLoadMore = onLoadMore)
             }
         }
-        feedback?.let { StatusLine(it, Modifier.fillMaxWidth()) }
-        PreviewActionBar(
-            enabled = busy == null,
-            onSave = onSave,
-            onShare = onShare,
-            onOpen = onOpen,
-        )
+        if (kind != PreviewKind.IMAGE) {
+            feedback?.let { StatusLine(it, Modifier.fillMaxWidth()) }
+            PreviewActionBar(
+                enabled = busy == null,
+                onSave = onSave,
+                onShare = onShare,
+                onOpen = onOpen,
+            )
+        }
     }
 }
 
