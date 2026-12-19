@@ -3,6 +3,18 @@ package com.dshhandheld.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,20 +56,29 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -93,7 +114,6 @@ internal fun NativeMobileChatScreen(
 ) {
     val p = LocalDshPalette.current
     val context = LocalContext.current
-    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var title by remember(session.sessionId) { mutableStateOf(session.title) }
@@ -121,7 +141,6 @@ internal fun NativeMobileChatScreen(
     var menuOpen by remember(session.sessionId) { mutableStateOf(false) }
     var renameOpen by remember(session.sessionId) { mutableStateOf(false) }
     var archiveConfirm by remember(session.sessionId) { mutableStateOf(false) }
-    var nowMs by remember(session.sessionId) { mutableLongStateOf(System.currentTimeMillis()) }
     var receivedSnapshot by remember(session.sessionId) { mutableStateOf(false) }
     var forceScrollTick by remember(session.sessionId) { mutableIntStateOf(0) }
     var handledForceTick by remember(session.sessionId) { mutableIntStateOf(0) }
@@ -308,21 +327,13 @@ internal fun NativeMobileChatScreen(
         if (chatState.modelId.isNotBlank()) onSessionModel(chatState.modelProvider, chatState.modelId, chatState.modelEffort)
     }
 
-    // 运行中用时：每秒刷新「深度求索中，用时 31分33秒 …」。
-    LaunchedEffect(running, chatState.runningTurnStart) {
-        if (!running) return@LaunchedEffect
-        while (isActive) {
-            nowMs = System.currentTimeMillis()
-            delay(1_000)
-        }
-    }
-
-    // 键盘弹出/高度变化（含弹出动画逐帧增高、候选栏）或带着键盘切回对话时，保持最底部会话在键盘上方可见；
-    // 这不会影响「上翻阅读」：键盘高度不变时新事件仍按 chatAtBottom() 判断是否跟随。
-    val imeBottom = WindowInsets.ime.getBottom(density)
-    LaunchedEffect(imeBottom, chatView) {
-        if (imeBottom > 0 && chatView == "chat") forceScrollTick++
-    }
+    // 键盘观察放到独立 composable：IME 动画逐帧变化只重组观察者，不再让整页/LazyColumn 每帧重组；
+    // 打开时先快速贴底，高度稳定后再校正一次，避免每帧重启滚动 effect。
+    ChatImeScrollBridge(
+        enabled = chatView == "chat",
+        onOpen = { forceScrollTick++ },
+        onSettle = { forceScrollTick++ },
+    )
 
     // ── 自动跟随底部（打开会话必到底部；用户上翻阅读时新事件不强拉）──────
     val lastRowKey = chatState.rows.lastOrNull()?.key
@@ -590,7 +601,7 @@ internal fun NativeMobileChatScreen(
                         }
                     }
                     if (running) {
-                        item(key = "running") { ChatRunningRow(startTime = chatState.runningTurnStart, nowMs = nowMs) }
+                        item(key = "running") { ChatRunningRow(startTime = chatState.runningTurnStart) }
                     }
                     item(key = "tail") { Spacer(Modifier.height(1.dp)) }
                 }
@@ -665,7 +676,8 @@ internal fun NativeMobileChatScreen(
     // 视图更多菜单
     if (viewMenuOpen) {
         Dialog(onDismissRequest = { viewMenuOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(Modifier.fillMaxSize().background(p.scrim).padding(16.dp)) {
+            val dialogAlpha = rememberDialogEntranceAlpha()
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(16.dp)) {
                 Column(Modifier.align(Alignment.TopEnd).widthIn(max = 220.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(16.dp)).padding(6.dp)) {
                     ChatMenuItem(if (chatView == "chat") R.drawable.lucide_ic_check else R.drawable.lucide_ic_message_circle, "对话") { chatView = "chat"; viewMenuOpen = false }
                     ChatMenuItem(if (chatView == "trajectory") R.drawable.lucide_ic_check else R.drawable.lucide_ic_list, "轨迹") { chatView = "trajectory"; viewMenuOpen = false }
@@ -677,7 +689,8 @@ internal fun NativeMobileChatScreen(
     // 会话菜单
     if (menuOpen) {
         Dialog(onDismissRequest = { menuOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(Modifier.fillMaxSize().background(p.scrim).padding(16.dp)) {
+            val dialogAlpha = rememberDialogEntranceAlpha()
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(16.dp)) {
                 Column(Modifier.align(Alignment.TopEnd).widthIn(max = 300.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(16.dp)).padding(6.dp)) {
                     ChatMenuItem(R.drawable.lucide_ic_copy, "复制 Session ID") { menuOpen = false; copyText("Session ID", session.sessionId) }
                     ChatMenuItem(R.drawable.lucide_ic_pencil, "重命名") { menuOpen = false; renameOpen = true }
@@ -741,11 +754,96 @@ internal fun NativeMobileChatScreen(
 
 private fun ChatRow.turnClosedOr(closedTurns: Set<Int>): Boolean = turn in closedTurns
 
+// ── 动画辅助：web 同款 shimmer / 鲸尾图标 / 折叠时长 / IME 观察 ──────────
+
+private val ChatFoldSpec = tween<androidx.compose.ui.unit.IntSize>(160, easing = FastOutSlowInEasing)
+
+/** 独立观察 IME：逐帧 inset 变化只重组本函数；打开时立即贴底，高度稳定后再校正一次。 */
+@Composable
+private fun ChatImeScrollBridge(enabled: Boolean, onOpen: () -> Unit, onSettle: () -> Unit) {
+    val bottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    var lastBottom by remember { mutableIntStateOf(bottom) }
+    var lastEnabled by remember { mutableStateOf(enabled) }
+    val openState = rememberUpdatedState(onOpen)
+    val settleState = rememberUpdatedState(onSettle)
+    LaunchedEffect(bottom, enabled) {
+        val opened = enabled && bottom > 0 && (lastBottom == 0 || !lastEnabled)
+        lastBottom = bottom
+        lastEnabled = enabled
+        if (opened) openState.value()
+        if (enabled && bottom > 0) {
+            delay(140)
+            settleState.value()
+        }
+    }
+}
+
+/** web TextShimmer 的 Compose 版：整体文字颜色做一条斜向高光扫过（浅色加深/深色提亮，与 token 一致）。 */
+@Composable
+private fun rememberShimmerBrush(base: Color, highlight: Color): Brush {
+    val transition = rememberInfiniteTransition(label = "text-shimmer")
+    val x by transition.animateFloat(
+        initialValue = -240f,
+        targetValue = 900f,
+        animationSpec = infiniteRepeatable(tween(1500, delayMillis = 300, easing = LinearEasing)),
+        label = "shimmer-x",
+    )
+    return Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(x, 0f),
+        end = Offset(x + 300f, 0f),
+    )
+}
+
+@Composable
+private fun ShimmerText(
+    text: String,
+    base: Color,
+    highlight: Color,
+    fontSize: TextUnit,
+    lineHeight: TextUnit,
+    fontWeight: FontWeight = FontWeight.Normal,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+) {
+    val brush = rememberShimmerBrush(base, highlight)
+    Text(
+        text = text,
+        style = TextStyle(brush = brush, fontSize = fontSize, lineHeight = lineHeight, fontWeight = fontWeight),
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+/** web 运行中鲸尾图标（APNG 的静态轮廓 + 轻微呼吸动画）。 */
+private const val WHALE_TAIL_PATH = "M8.844 13.742C8.967 12.328 8.45 10.4 8.45 9.65C8.45 8.94 8.88 8.43 9.6 8.43C11.285 8.43 12.106 8.281 12.685 8.104C13.71 7.791 14.585 6.768 15.055 5.945C15.137 5.803 14.99 5.641 14.829 5.671C13.829 5.86 12.828 5.376 11.827 4.978C10.659 4.514 9.491 4.707 8.935 4.876C8.805 4.915 8.658 4.819 8.636 4.686C8.468 3.643 7.405 2.615 5.498 2.238C4.54 2.048 3.748 1.574 3.347 1.202C3.252 1.113 3.088 1.125 3.03 1.242C2.628 2.059 2.168 3.82 5.248 6.115C5.82 6.494 6.31 6.785 6.574 7.637C6.72 8.104 6.157 9.168 6.061 9.368C5.157 11.27 5.089 12.19 4.926 13.742"
+
+@Composable
+private fun RunningWhaleTail(color: Color, modifier: Modifier = Modifier) {
+    val path: Path = remember { PathParser().parsePathString(WHALE_TAIL_PATH).toPath() }
+    val transition = rememberInfiniteTransition(label = "whale-tail")
+    val alpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(460, easing = FastOutSlowInEasing), repeatMode = RepeatMode.Reverse),
+        label = "whale-alpha",
+    )
+    Canvas(modifier) {
+        val s = size.minDimension / 16f
+        scale(s, s, pivot = Offset(8f, 8f)) {
+            drawPath(path, color = color.copy(alpha = alpha))
+        }
+    }
+}
+
 // ── 顶栏/视图 tabs ──────────────────────────────────────────────────────
 
 @Composable
 private fun ChatViewTab(label: String, active: Boolean, onClick: () -> Unit) {
     val p = LocalDshPalette.current
+    val labelColor by animateColorAsState(if (active) p.accent else p.textSecondary, tween(140), label = "tab-color")
+    val underline by animateColorAsState(if (active) p.accent else Color.Transparent, tween(140), label = "tab-underline")
     Column(
         Modifier.height(38.dp).clickable(onClick = onClick).padding(horizontal = 2.dp),
         verticalArrangement = Arrangement.Bottom,
@@ -753,12 +851,12 @@ private fun ChatViewTab(label: String, active: Boolean, onClick: () -> Unit) {
     ) {
         Text(
             label,
-            color = if (active) p.accent else p.textSecondary,
+            color = labelColor,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(bottom = 6.dp),
         )
-        Box(Modifier.width(30.dp).height(2.dp).background(if (active) p.accent else Color.Transparent))
+        Box(Modifier.width(30.dp).height(2.dp).background(underline))
     }
 }
 
@@ -813,7 +911,7 @@ private fun ChatUserRow(activity: NativeClientActivity, sessionId: String, row: 
 private fun ChatContextRow(row: ChatRow) {
     val p = LocalDshPalette.current
     var expanded by remember(row.key) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
         ProcessRowHeader(
             iconRes = R.drawable.lucide_ic_context,
             title = "上下文注入",
@@ -839,7 +937,7 @@ private fun ChatReasoningRow(row: ChatRow) {
     val p = LocalDshPalette.current
     var expanded by remember(row.key) { mutableStateOf(false) }
     val summary = row.text.substringBefore('\n').replace("**", "").trim().take(240)
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
         ProcessRowHeader(
             iconRes = R.drawable.lucide_ic_think,
             title = "思考",
@@ -871,6 +969,8 @@ private fun ProcessRowHeader(
     stateColor: Color? = null,
     showChevron: Boolean = false,
     showSpinner: Boolean = false,
+    titleShimmer: Boolean = false,
+    summaryShimmer: Boolean = false,
     iconTint: Color? = null,
 ) {
     val p = LocalDshPalette.current
@@ -880,7 +980,19 @@ private fun ProcessRowHeader(
     ) {
         Icon(painterResource(iconRes), null, tint = iconTint ?: p.textSecondary, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(7.dp))
-        Text(title, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (titleShimmer) {
+            ShimmerText(
+                text = title,
+                base = p.textSecondary,
+                highlight = lerp(p.textSecondary, p.textPrimary, 0.45f),
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        } else {
+            Text(title, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        }
         if (countSuffix.isNotBlank()) {
             Spacer(Modifier.width(5.dp))
             Text(countSuffix, color = p.textTertiary, fontSize = 12.sp, lineHeight = 20.sp)
@@ -889,7 +1001,18 @@ private fun ProcessRowHeader(
             Spacer(Modifier.width(8.dp))
             Box(Modifier.size(2.dp).clip(CircleShape).background(p.textCaption))
             Spacer(Modifier.width(8.dp))
-            Text(summary, color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (summaryShimmer) {
+                ShimmerText(
+                    text = summary,
+                    base = p.textTertiary,
+                    highlight = lerp(p.textTertiary, p.textPrimary, 0.45f),
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Text(summary, color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            }
         }
         if (stateSuffix.isNotBlank()) {
             Spacer(Modifier.width(6.dp))
@@ -915,7 +1038,7 @@ private fun ChatToolRootRow(activity: NativeClientActivity, sessionId: String, r
     val countSuffix = if (row.subCalls.size > 1) "×${row.subCalls.size}" else ""
     val stateSuffix = if (row.toolError) "失败" else ""
     val rootRunning = !row.toolDone && !row.toolError
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
         ProcessRowHeader(
             iconRes = iconRes,
             title = row.toolTitle.ifBlank { toolDisplayLabel(row.toolName) },
@@ -926,6 +1049,8 @@ private fun ChatToolRootRow(activity: NativeClientActivity, sessionId: String, r
             stateSuffix = stateSuffix,
             stateColor = if (row.toolError) p.error else p.textTertiary,
             showSpinner = rootRunning,
+            titleShimmer = rootRunning,
+            summaryShimmer = rootRunning,
             iconTint = if (row.toolError) p.error else p.textSecondary,
         )
         if (expanded && hasChildren) {
@@ -974,7 +1099,7 @@ private fun ToolSourceCodeRow(row: ChatRow) {
     } else {
         prettyJson(row.toolArgs)
     }
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 28.dp).clip(RoundedCornerShape(8.dp)).clickable { expanded = !expanded }.padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1010,19 +1135,41 @@ private fun ToolSubCallRow(sub: ChatSubCall) {
             append(sub.result)
         }
     }.take(8000)
-    Column(Modifier.fillMaxWidth()) {
+    val subRunning = !sub.done && !sub.isError
+    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 28.dp).clip(RoundedCornerShape(8.dp)).clickable { if (detailText.isNotBlank()) expanded = !expanded }.padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(painterResource(toolIconRes(sub.name)), null, tint = if (sub.isError) p.error else p.textTertiary, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(7.dp))
-            Text(label, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1)
+            if (subRunning) {
+                ShimmerText(
+                    text = label,
+                    base = p.textSecondary,
+                    highlight = lerp(p.textSecondary, p.textPrimary, 0.45f),
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
+            } else {
+                Text(label, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1)
+            }
             if (summary.isNotBlank()) {
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.size(2.dp).clip(CircleShape).background(p.textCaption))
                 Spacer(Modifier.width(8.dp))
-                Text(summary, color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (subRunning) {
+                    ShimmerText(
+                        text = summary,
+                        base = p.textTertiary,
+                        highlight = lerp(p.textTertiary, p.textPrimary, 0.45f),
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Text(summary, color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                }
             } else {
                 Spacer(Modifier.weight(1f))
             }
@@ -1054,7 +1201,7 @@ private fun ToolResultRow(activity: NativeClientActivity, sessionId: String, row
     } else {
         toolFirstLine(row.toolResult, 100)
     }
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 28.dp).clip(RoundedCornerShape(8.dp)).clickable { if (row.toolResult.isNotBlank()) expanded = !expanded }.padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1131,18 +1278,38 @@ private fun ChatAssistantRow(
 }
 
 @Composable
-private fun ChatRunningRow(startTime: Long, nowMs: Long) {
+private fun ChatRunningRow(startTime: Long) {
     val p = LocalDshPalette.current
+    // 计时状态只放在本行内，避免整个会话页每秒重组。
+    var now by remember(startTime) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startTime) {
+        while (isActive) {
+            now = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
     val label = if (startTime > 0L) {
-        val elapsed = max(1000L, nowMs - startTime)
+        val elapsed = max(1000L, now - startTime)
         "深度求索中，用时 ${formatRunDuration(elapsed)} …"
     } else {
         "深度求索中…"
     }
-    Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(color = p.accent, strokeWidth = 1.6.dp, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(label, color = p.accent, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+    AnimatedVisibility(
+        visible = true,
+        enter = fadeIn(tween(140)) + slideInVertically(tween(140)) { it / 3 },
+    ) {
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            RunningWhaleTail(color = p.accent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            ShimmerText(
+                text = label,
+                base = p.accent,
+                highlight = lerp(p.accent, p.textPrimary, 0.35f),
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
     }
 }
 
@@ -1332,7 +1499,7 @@ private fun TrajectoryRow(item: ChatTrajectoryItem, expanded: Boolean, onToggle:
         }
         if (isEmpty() && item.isError) append("失败")
     }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { if (detail.isNotBlank()) onToggle() }.padding(vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec).clip(RoundedCornerShape(8.dp)).clickable { if (detail.isNotBlank()) onToggle() }.padding(vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(24.dp).clip(RoundedCornerShape(7.dp)).background(tile), contentAlignment = Alignment.Center) {
                 Icon(painterResource(icon), null, tint = tint, modifier = Modifier.size(13.dp))
@@ -1404,7 +1571,8 @@ private fun RenameSessionDialog(initial: String, onDismiss: () -> Unit, onConfir
     val p = LocalDshPalette.current
     var value by remember { mutableStateOf(initial) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(p.scrim).padding(24.dp), contentAlignment = Alignment.Center) {
+        val dialogAlpha = rememberDialogEntranceAlpha()
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(24.dp), contentAlignment = Alignment.Center) {
             Column(Modifier.fillMaxWidth().widthIn(max = 380.dp).clip(RoundedCornerShape(28.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(28.dp)).padding(24.dp)) {
                 Text("重命名会话", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(14.dp))

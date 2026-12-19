@@ -1,6 +1,8 @@
 package com.dshhandheld.app
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -37,6 +39,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -478,6 +481,19 @@ internal fun MobileSwitch(
             )
         }
     }
+}
+
+/**
+ * 弹层/菜单入场淡入（web MenuSurface/Modal 的 opacity enter 动画，约 160ms）。
+ * 返回读取当前 alpha 的 lambda，配合 graphicsLayer { alpha = dialogAlpha() } 只在绘制阶段刷新，不触发整页重组。
+ */
+@Composable
+internal fun rememberDialogEntranceAlpha(): () -> Float {
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        alpha.animateTo(1f, animationSpec = tween(160, easing = FastOutSlowInEasing))
+    }
+    return { alpha.value }
 }
 
 /**

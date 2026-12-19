@@ -7,6 +7,13 @@ import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,6 +64,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -296,7 +305,11 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     var automationOpen by remember { mutableStateOf(false) }
     var jobsOpen by remember { mutableStateOf(false) }
     var rightTab by remember { mutableStateOf<MobileRightTab?>(null) }
+    var lastRightTab by remember { mutableStateOf<MobileRightTab?>(null) }
+    var lastRightSession by remember { mutableStateOf<NativeSessionItem?>(null) }
+    var lastJobsSession by remember { mutableStateOf<NativeSessionItem?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(toast) {
         if (toast != null) {
             kotlinx.coroutines.delay(2600)
@@ -420,6 +433,15 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         }
     }
 
+    // 保留关闭动画期间要渲染的目标（右侧面板 / 后台任务面板）：visible 变 false 时仍用最后一次的目标滑动退出。
+    SideEffect {
+        if (rightTab != null) {
+            lastRightTab = rightTab
+            lastRightSession = selectedSession
+        }
+        if (jobsOpen && selectedSession != null) lastJobsSession = selectedSession
+    }
+
     Box(Modifier.fillMaxSize().background(palette.bgBase).windowInsetsPadding(WindowInsets.safeDrawing)) {
         when {
             settingsOpen -> NativeSettingsScreen(activity, themeMode, onThemeModeChange) {
@@ -499,31 +521,44 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                             onToast = { showToast(it) },
                         )
                     }
-                    when (rightTab) {
-                        MobileRightTab.Start -> MobileRightPanelStart(
-                            hasSession = session != null,
-                            onClose = { rightTab = null },
-                            onOpenFiles = { if (session != null) rightTab = MobileRightTab.Files else showToast("请先打开一个会话，再浏览工作区文件") },
-                            onOpenTerminal = { if (session != null) rightTab = MobileRightTab.Terminal else showToast("请先打开一个会话，再新建终端") },
-                            onMoreTools = { showToast("插件市场/扩展页已精简，当前只保留原生核心功能") },
-                        )
-                        MobileRightTab.Files -> {
-                            val s = session
-                            if (s != null) NativeFilesPanel(activity, s.sessionId) { rightTab = null }
+                    AnimatedVisibility(
+                        visible = rightTab != null,
+                        enter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+                        exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
+                    ) {
+                        val shownTab = rightTab ?: lastRightTab
+                        val shownSession = if (rightTab != null) selectedSession else lastRightSession
+                        Box(Modifier.fillMaxSize()) {
+                            when (shownTab) {
+                                MobileRightTab.Start -> MobileRightPanelStart(
+                                    hasSession = shownSession != null,
+                                    onClose = { rightTab = null },
+                                    onOpenFiles = { if (shownSession != null) rightTab = MobileRightTab.Files else showToast("请先打开一个会话，再浏览工作区文件") },
+                                    onOpenTerminal = { if (shownSession != null) rightTab = MobileRightTab.Terminal else showToast("请先打开一个会话，再新建终端") },
+                                    onMoreTools = { showToast("插件市场/扩展页已精简，当前只保留原生核心功能") },
+                                )
+                                MobileRightTab.Files -> {
+                                    if (shownSession != null) NativeFilesPanel(activity, shownSession.sessionId) { rightTab = null }
+                                }
+                                MobileRightTab.Terminal -> {
+                                    if (shownSession != null) NativeTerminalPanel(
+                                        activity = activity,
+                                        sessionId = shownSession.sessionId,
+                                        onClose = { rightTab = null },
+                                        onOpenFiles = { rightTab = MobileRightTab.Files },
+                                    )
+                                }
+                                null -> Unit
+                            }
                         }
-                        MobileRightTab.Terminal -> {
-                            val s = session
-                            if (s != null) NativeTerminalPanel(
-                                activity = activity,
-                                sessionId = s.sessionId,
-                                onClose = { rightTab = null },
-                                onOpenFiles = { rightTab = MobileRightTab.Files },
-                            )
-                        }
-                        null -> Unit
                     }
-                    if (jobsOpen && session != null) {
-                        NativeJobsPanel(activity, session.sessionId) { jobsOpen = false }
+                    AnimatedVisibility(
+                        visible = jobsOpen && session != null,
+                        enter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+                        exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
+                    ) {
+                        val jobsSession = if (jobsOpen) session else lastJobsSession
+                        if (jobsSession != null) NativeJobsPanel(activity, jobsSession.sessionId) { jobsOpen = false }
                     }
                     if (drawerOpen) {
                         NativeSessionDrawer(
@@ -744,7 +779,8 @@ internal fun MobConfirmDialog(
 ) {
     val p = LocalDshPalette.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(p.scrim).padding(24.dp), contentAlignment = Alignment.Center) {
+        val dialogAlpha = rememberDialogEntranceAlpha()
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(24.dp), contentAlignment = Alignment.Center) {
             Column(Modifier.fillMaxWidth().widthIn(max = 390.dp).clip(RoundedCornerShape(28.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(28.dp)).padding(24.dp)) {
                 Text(title, color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
                 if (body.isNotBlank()) {
@@ -1084,7 +1120,8 @@ internal fun MobileComposer(
     }
     if (attachMenu) {
         Dialog(onDismissRequest = { attachMenu = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(Modifier.fillMaxSize().background(p.scrim).padding(24.dp), contentAlignment = Alignment.BottomCenter) {
+            val dialogAlpha = rememberDialogEntranceAlpha()
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(24.dp), contentAlignment = Alignment.BottomCenter) {
                 Column(Modifier.fillMaxWidth().widthIn(max = 420.dp).clip(RoundedCornerShape(20.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(8.dp)) {
                     AttachMenuItem(R.drawable.lucide_ic_image, "添加图片", "从相册选择图片发送") { attachMenu = false; onPickImage() }
                     AttachMenuItem(R.drawable.lucide_ic_file_text, "添加文件", "选择文件上传并发送") { attachMenu = false; onPickFile() }
@@ -1192,7 +1229,8 @@ private fun MobilePickerDialog(
     var chosenModel by remember(kind) { mutableStateOf<MobileModelOption?>(null) }
     var dangerousConfirm by remember(kind) { mutableStateOf<String?>(null) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(p.scrim).padding(horizontal = 16.dp, vertical = 32.dp), contentAlignment = Alignment.Center) {
+        val dialogAlpha = rememberDialogEntranceAlpha()
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(horizontal = 16.dp, vertical = 32.dp), contentAlignment = Alignment.Center) {
             Column(Modifier.fillMaxWidth().widthIn(max = 420.dp).clip(RoundedCornerShape(20.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp)) {
                 val title = when (kind) {
                     MobilePicker.Model -> if (chosenModel == null) "模型" else "推理等级"
