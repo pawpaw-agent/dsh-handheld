@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDateTime
@@ -180,6 +181,83 @@ class NativeChatModelTest {
         assertEquals("12月17日 18:10", formatMessageClock(time, now))
         val sameDayNow = LocalDateTime.of(2026, 12, 17, 22, 30).atZone(zone).toInstant().toEpochMilli()
         assertEquals("18:10", formatMessageClock(time, sameDayNow))
+    }
+
+    @Test
+    fun slashCommandsResolveCanonicalNamesAndLocalizedTokens() {
+        val cmds = listOf(
+            NativeCommandDescriptor(name = "goal", definitionId = "@deepseek-ai/dsh-command-goal", description = "Set goal", inputHint = "[<objective>|clear]", acceptsAttachments = true),
+            NativeCommandDescriptor(name = "plan", definitionId = "@deepseek-ai/dsh-plan-mode", description = "Plan", inputHint = "[off|message]", acceptsAttachments = true),
+            NativeCommandDescriptor(name = "feedback", definitionId = "@deepseek-ai/dsh-command-feedback", description = "Feedback", inputHint = "<text>"),
+            NativeCommandDescriptor(name = "compact", definitionId = "@deepseek-ai/dsh-command-compact", description = "Compact"),
+            NativeCommandDescriptor(name = "permission", definitionId = "@deepseek-ai/dsh-permission-presets", description = "Permission", inputHint = "<preset>"),
+            NativeCommandDescriptor(name = "export", definitionId = "@deepseek-ai/dsh-session-log-export", description = "Export"),
+            NativeCommandDescriptor(name = "deploy", description = "Deploy something", inputHint = "<env>"),
+        )
+        // 菜单排序：内置按 web 顺序，自定义在后
+        assertEquals(listOf("goal", "plan", "feedback", "compact", "permission", "export", "deploy"), orderedCommandDescriptors(cmds.reversed()).map { it.name })
+        assertEquals("目标", chatCommandFace("goal").label)
+        assertEquals("导出", chatCommandFace("export").token)
+        assertEquals("deploy", chatCommandFace("deploy").label)
+        // 中文 token 与英文规范名都能解析，并把参数原样带过去
+        assertEquals("/goal 完成界面", chatCommandInvocation("/目标 完成界面", cmds)?.canonicalLine)
+        assertEquals("/goal 完成界面", chatCommandInvocation("/goal 完成界面", cmds)?.canonicalLine)
+        assertEquals("/plan off", chatCommandInvocation("/计划 off", cmds)?.canonicalLine)
+        assertEquals("/feedback 做得不错", chatCommandInvocation("/反馈 做得不错", cmds)?.canonicalLine)
+        assertEquals("/compact", chatCommandInvocation("/压缩", cmds)?.canonicalLine)
+        assertEquals("/permission danger-full-access", chatCommandInvocation("/权限 danger-full-access", cmds)?.canonicalLine)
+        assertEquals("/export", chatCommandInvocation("/导出", cmds)?.canonicalLine)
+        assertEquals("/deploy prod", chatCommandInvocation("/deploy prod", cmds)?.canonicalLine)
+        assertEquals("deploy", chatCommandInvocation("/deploy prod", cmds)?.descriptor?.name)
+        assertEquals("/compact", chatCommandInvocation("  /compact", cmds)?.canonicalLine)
+        // 未知指令/普通消息/裸斜杠都不算指令（按普通消息发送）
+        assertNull(chatCommandInvocation("/unknown thing", cmds))
+        assertNull(chatCommandInvocation("普通消息 /compact", cmds))
+        assertNull(chatCommandInvocation("/", cmds))
+        // 无 input 的指令只接受裸 token；带参数按普通消息（与 web matchEnter 一致）
+        assertNull(chatCommandInvocation("/compact extra", cmds))
+        assertNull(chatCommandInvocation("/export foo", cmds))
+        assertEquals("/compact", chatCommandInvocation("/compact   ", cmds)?.canonicalLine)
+        assertEquals("/compact", chatCommandInvocation("/压缩   ", cmds)?.canonicalLine)
+        // 自定义指令不接受中文别名撞车
+        assertNull(chatCommandInvocation("/目标", listOf(NativeCommandDescriptor(name = "deploy"))))
+    }
+
+    @Test
+    fun foldsSlashCommandLifecycleIntoCommandRows() {
+        val records = JSONArray()
+        records.put(rec("command/run", 1, 1000, JSONObject().put("commandId", "cmd-1").put("name", "compact").put("args", "")))
+        records.put(rec("command/done", 2, 1800, JSONObject().put("commandId", "cmd-1").put("kind", "success").put("text", "Compacted 12 messages")))
+        records.put(rec("command/run", 3, 2000, JSONObject().put("commandId", "cmd-2").put("name", "goal").put("args", " 完成界面")))
+        records.put(rec("command/done", 4, 2100, JSONObject().put("commandId", "cmd-2").put("kind", "error").put("text", "目标已暂停")))
+        records.put(rec("command/done", 5, 2200, JSONObject().put("commandId", "cmd-3").put("kind", "success").put("text", "only done")))
+        val state = parseChatSnapshot(records, null).state()
+        val commands = state.rows.filter { it.kind == ChatRowKind.Command }
+        assertEquals(3, commands.size)
+        assertEquals("cmd-1", commands[0].commandId)
+        assertEquals("compact", commands[0].commandName)
+        assertTrue(commands[0].commandDone)
+        assertTrue(commands[0].commandOk)
+        assertEquals("Compacted 12 messages", commands[0].commandText)
+        assertEquals("goal", commands[1].commandName)
+        assertEquals("完成界面", commands[1].commandArgs)
+        assertFalse(commands[1].commandOk)
+        assertEquals("目标已暂停", commands[1].commandText)
+        assertEquals("cmd-3", commands[2].commandId)
+        assertTrue(commands[2].commandDone)
+        assertTrue(commands[2].commandOk)
+        assertEquals("only done", commands[2].commandText)
+
+        // 实时配对：先 run 后 done 回填同一行，不新增重复行
+        val live = parseChatSnapshot(JSONArray(), null)
+        live.applyLive(rec("command/run", 10, 3000, JSONObject().put("commandId", "cmd-live").put("name", "feedback").put("args", "good")))
+        assertEquals(1, live.state().rows.count { it.kind == ChatRowKind.Command })
+        assertFalse(live.state().rows.first { it.kind == ChatRowKind.Command }.commandDone)
+        live.applyLive(rec("command/done", 11, 3200, JSONObject().put("commandId", "cmd-live").put("kind", "success").put("text", "ok")))
+        val row = live.state().rows.first { it.kind == ChatRowKind.Command }
+        assertTrue(row.commandDone)
+        assertEquals("ok", row.commandText)
+        assertEquals("good", row.commandArgs)
     }
 
     @Test

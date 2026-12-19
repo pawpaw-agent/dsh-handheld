@@ -72,6 +72,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -735,9 +737,18 @@ internal fun MobTextField(
     textSize: Int = 16,
 ) {
     val p = LocalDshPalette.current
+    // 使用 TextFieldValue 控制选区：外部程序化写入（如选中 slash 指令插入 `/目标 `）后光标落在末尾，
+    // 避免 String 重载保留旧选区导致后续输入参数插到 `/` 后面。用户正常输入时选区由输入法维护。
+    var fieldValue by remember { mutableStateOf(TextFieldValue(value, selection = TextRange(value.length))) }
+    LaunchedEffect(value) {
+        if (fieldValue.text != value) fieldValue = TextFieldValue(value, selection = TextRange(value.length))
+    }
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = fieldValue,
+        onValueChange = { next ->
+            fieldValue = next
+            if (next.text != value) onValueChange(next.text)
+        },
         enabled = enabled,
         singleLine = singleLine,
         minLines = minLines,
@@ -747,7 +758,7 @@ internal fun MobTextField(
         modifier = modifier,
         decorationBox = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) Text(placeholder, color = p.textTertiary, fontSize = textSize.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (fieldValue.text.isEmpty()) Text(placeholder, color = p.textTertiary, fontSize = textSize.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 inner()
             }
         },
@@ -1056,7 +1067,15 @@ internal fun MobileComposer(
     onVoice: () -> Unit = {},
     showModelBadge: Boolean = true,
     modifier: Modifier = Modifier,
-    placeholder: String = "描述你想要构建的内容, / 调用指令, @ 文件或对话",
+    placeholder: String = "描述你想要构建的内容",
+    // 会话页 slash 指令（Hero 无会话时不传，保持仅附件菜单）。
+    showCommandsSection: Boolean = false,
+    commands: List<NativeCommandDescriptor> = emptyList(),
+    commandsLoading: Boolean = false,
+    commandsError: String? = null,
+    onCommandPick: (NativeCommandDescriptor) -> Unit = {},
+    onCommandsOpen: () -> Unit = {},
+    onRetryCommands: () -> Unit = {},
 ) {
     val p = LocalDshPalette.current
     var attachMenu by remember { mutableStateOf(false) }
@@ -1096,7 +1115,7 @@ internal fun MobileComposer(
         )
         Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            MobIconButton(R.drawable.lucide_ic_plus, "添加文件或调用指令", { attachMenu = true }, size = 32.dp, iconSize = 16.dp, tint = p.textPrimary, background = p.selector)
+            MobIconButton(R.drawable.lucide_ic_plus, "添加文件或调用指令", { attachMenu = true; onCommandsOpen() }, size = 32.dp, iconSize = 16.dp, tint = p.textPrimary, background = p.selector)
             Spacer(Modifier.width(2.dp))
             MobChip(permissionLabel, onPermissionClick, iconRes = R.drawable.lucide_ic_shield_alert, trailingChevron = true, showText = false)
             Spacer(Modifier.width(2.dp))
@@ -1125,9 +1144,45 @@ internal fun MobileComposer(
         Dialog(onDismissRequest = { attachMenu = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             val dialogAlpha = rememberDialogEntranceAlpha()
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(24.dp), contentAlignment = Alignment.BottomCenter) {
-                Column(Modifier.fillMaxWidth().widthIn(max = 420.dp).clip(RoundedCornerShape(20.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(8.dp)) {
+                Column(Modifier.fillMaxWidth().widthIn(max = 420.dp).heightIn(max = 520.dp).verticalScroll(rememberScrollState()).clip(RoundedCornerShape(20.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(8.dp)) {
+                    if (showCommandsSection) {
+                        Text("添加", color = p.textTertiary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                    }
                     AttachMenuItem(R.drawable.lucide_ic_image, "添加图片", "从相册选择图片发送") { attachMenu = false; onPickImage() }
                     AttachMenuItem(R.drawable.lucide_ic_file_text, "添加文件", "选择文件上传并发送") { attachMenu = false; onPickFile() }
+                    if (showCommandsSection) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).height(1.dp).background(p.borderL2))
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("指令", color = p.textTertiary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            if (commandsLoading) CircularProgressIndicator(color = p.accent, strokeWidth = 1.4.dp, modifier = Modifier.size(12.dp))
+                        }
+                        val ordered = orderedCommandDescriptors(commands)
+                        if (ordered.isEmpty()) {
+                            when {
+                                commandsError != null -> Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("指令加载失败：$commandsError", color = p.error, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    MobChip("重试", onClick = onRetryCommands, enabled = !commandsLoading)
+                                }
+                                commandsLoading -> Text("正在加载指令…", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                                else -> Text("当前会话没有可用指令", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                            }
+                        } else {
+                            ordered.forEach { cmd ->
+                                val face = chatCommandFace(cmd.name, cmd.definitionId, cmd.description)
+                                val subtitle = buildString {
+                                    append(face.description)
+                                    cmd.inputHint?.let { append(" · ").append(it) }
+                                }
+                                AttachMenuItem(face.iconRes, face.label, subtitle) { attachMenu = false; onCommandPick(cmd) }
+                            }
+                            if (commandsError != null) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("指令列表可能不是最新：$commandsError", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    MobChip("刷新", onClick = onRetryCommands, enabled = !commandsLoading)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

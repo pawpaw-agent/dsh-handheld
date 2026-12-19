@@ -8,11 +8,11 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-// 会话页（对话 / 轨迹）的纯数据模型与事件解析：把 session/follow 的 snapshot 记录、
-// 实时事件与 projections 折叠成可直接渲染的行、Turn 汇总、统计和轨迹条目。
+// 会话页（对话）的纯数据模型与事件解析：把 session/follow 的 snapshot 记录、
+// 实时事件与 projections 折叠成可直接渲染的行、Turn 汇总、统计和 slash 指令卡片。
 // 与手机 web 对齐（顺序：用户气泡 → Turn 头 → 上下文/思考/工具 → 助手回答 → 操作行）。
 
-internal enum class ChatRowKind { TurnHeader, User, Context, Reasoning, Tool, Assistant, Deliverables }
+internal enum class ChatRowKind { TurnHeader, User, Context, Reasoning, Tool, Assistant, Deliverables, Command }
 
 internal data class ChatSubCall(
     val callId: String,
@@ -59,6 +59,13 @@ internal data class ChatRow(
     // 助手消息尾部的用量（Turn 尾操作行显示「用量 N tok」）
     val usageTotal: Long? = null,
     val usageOutput: Long? = null,
+    // slash 指令生命周期（command/run ↔ command/done 按 commandId 配对）
+    val commandId: String = "",
+    val commandName: String = "",
+    val commandArgs: String = "",
+    val commandDone: Boolean = false,
+    val commandOk: Boolean = true,
+    val commandText: String = "",
 )
 
 internal data class ChatStats(
@@ -251,6 +258,84 @@ internal fun compactPreview(text: String, limit: Int = 140): String {
     return if (cleaned.length > limit) cleaned.take(limit) + "…" else cleaned
 }
 
+// ── slash 指令展示与解析（对齐手机 web 的中文标签/别名，服务端仍只收规范英文名）──────
+
+internal data class ChatCommandFace(
+    val label: String,
+    val token: String,
+    val description: String,
+    val iconRes: Int,
+)
+
+internal data class ChatCommandInvocation(
+    val canonicalLine: String,
+    val descriptor: NativeCommandDescriptor,
+)
+
+private data class BuiltinCommandFace(
+    val key: String,
+    val definitionSuffix: String,
+    val label: String,
+    val token: String,
+    val description: String,
+    val iconRes: Int,
+)
+
+// 顺序与 web 指令菜单的「添加」区一致：目标/计划/反馈/压缩/权限/下载日志。
+private val BUILTIN_COMMAND_FACES = listOf(
+    BuiltinCommandFace("goal", "dsh-command-goal", "目标", "目标", "设置或查看长期任务目标", R.drawable.lucide_ic_sparkle),
+    BuiltinCommandFace("plan", "dsh-plan-mode", "计划", "计划", "进入或退出计划模式", R.drawable.lucide_ic_list),
+    BuiltinCommandFace("feedback", "dsh-command-feedback", "反馈", "反馈", "发送关于当前会话的反馈", R.drawable.lucide_ic_message_circle),
+    BuiltinCommandFace("compact", "dsh-command-compact", "压缩", "压缩", "压缩以上对话内容", R.drawable.lucide_ic_archive),
+    BuiltinCommandFace("permission", "dsh-permission-presets", "权限", "权限", "切换权限预设（沙箱模式与审批策略）", R.drawable.lucide_ic_shield_alert),
+    BuiltinCommandFace("export", "dsh-session-log-export", "下载日志", "导出", "将当前会话内容导出为 ZIP", R.drawable.lucide_ic_download),
+)
+
+private fun builtinCommandFace(name: String, definitionId: String = ""): BuiltinCommandFace? =
+    BUILTIN_COMMAND_FACES.firstOrNull { face ->
+        (definitionId.isNotBlank() && definitionId.endsWith(face.definitionSuffix)) || face.key == name
+    }
+
+internal fun chatCommandFace(name: String, definitionId: String = "", description: String = ""): ChatCommandFace {
+    val builtin = builtinCommandFace(name, definitionId)
+    return if (builtin != null) {
+        ChatCommandFace(builtin.label, builtin.token, builtin.description, builtin.iconRes)
+    } else {
+        ChatCommandFace(name, name, description.ifBlank { "自定义指令" }, R.drawable.lucide_ic_terminal)
+    }
+}
+
+/** 菜单/指令卡片的排序：内置指令按 web 顺序，自定义指令排在其后并保持目录顺序。 */
+internal fun orderedCommandDescriptors(commands: List<NativeCommandDescriptor>): List<NativeCommandDescriptor> {
+    val rank = mapOf("goal" to 0, "plan" to 1, "feedback" to 2, "compact" to 3, "permission" to 4, "export" to 5)
+    return commands.sortedBy { builtinCommandFace(it.name, it.definitionId)?.let { face -> rank[face.key] } ?: 99 }
+}
+
+/**
+ * 把输入框里的 slash 行解析为服务端可执行的规范行。
+ * 支持规范英文名与中文别名（如 `/目标 完成界面` → `/goal 完成界面`）；不匹配时返回 null（按普通消息发送）。
+ */
+internal fun chatCommandInvocation(input: String, commands: List<NativeCommandDescriptor>): ChatCommandInvocation? {
+    val trimmed = input.trimStart()
+    if (!trimmed.startsWith("/")) return null
+    val body = trimmed.substring(1)
+    if (body.isEmpty()) return null
+    val ws = body.indexOfFirst { it.isWhitespace() }
+    val token = if (ws < 0) body else body.substring(0, ws)
+    if (token.isEmpty()) return null
+    val rest = if (ws < 0) "" else body.substring(ws)
+    val descriptor = commands.firstOrNull { it.name == token }
+        ?: commands.firstOrNull { cmd ->
+            val face = chatCommandFace(cmd.name, cmd.definitionId, cmd.description)
+            face.token == token || face.label == token
+        }
+        ?: return null
+    // 与 web 一致：无 input 的指令只接受裸 token，带参数的行按普通消息发送。
+    if (descriptor.inputHint == null && rest.isNotBlank()) return null
+    val canonicalRest = if (descriptor.inputHint == null) "" else rest
+    return ChatCommandInvocation("/${descriptor.name}$canonicalRest", descriptor)
+}
+
 /** 把 snapshot 记录与 projections 折叠成状态；支持增量 applyLive。 */
 internal class ChatAccumulator {
     private val rows = ArrayList<ChatRow>()
@@ -406,6 +491,44 @@ internal class ChatAccumulator {
         )
     }
 
+    // slash 指令：command/run 建行；command/done 按 commandId 回填结果（含配对缺失时仅 done 的兜底）。
+    private fun applyCommandRun(data: JSONObject, seq: Long, time: Long) {
+        val id = jsonText(data, "commandId")
+        if (id.isEmpty()) return
+        appendRow(ChatRow(
+            key = "command:$id",
+            seq = seq,
+            kind = ChatRowKind.Command,
+            time = time,
+            commandId = id,
+            commandName = jsonText(data, "name"),
+            commandArgs = data.optString("args").trim(),
+            commandDone = false,
+        ))
+    }
+
+    private fun applyCommandDone(data: JSONObject, seq: Long, time: Long) {
+        val id = jsonText(data, "commandId")
+        if (id.isEmpty()) return
+        val kind = jsonText(data, "kind")
+        val text = jsonText(data, "text").trim()
+        val idx = rows.indexOfLast { it.kind == ChatRowKind.Command && it.commandId == id }
+        if (idx >= 0) {
+            rows[idx] = rows[idx].copy(commandDone = true, commandOk = kind != "error", commandText = text)
+        } else {
+            appendRow(ChatRow(
+                key = "command:$id",
+                seq = seq,
+                kind = ChatRowKind.Command,
+                time = time,
+                commandId = id,
+                commandDone = true,
+                commandOk = kind != "error",
+                commandText = text,
+            ))
+        }
+    }
+
     private fun applyRecord(record: JSONObject, live: Boolean) {
         val event = record.optJSONObject("event") ?: record
         val seq = event.optLong("seq")
@@ -448,6 +571,8 @@ internal class ChatAccumulator {
                 val window = data.optLong("contextWindow", 0L)
                 if (window > 0L) stats = stats.copy(contextWindow = window)
             }
+            "command/run" -> applyCommandRun(data, seq, time)
+            "command/done" -> applyCommandDone(data, seq, time)
             "user/message" -> applyUserMessage(data, seq, time)
             "assistant/message" -> applyAssistantMessage(data, seq, time, live)
             "job/registered" -> {

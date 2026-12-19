@@ -318,6 +318,42 @@ class NativeClientActivity : ComponentActivity() {
 
     fun openFollow(sessionId: String): DshStream = authed { it.sessionFollow(sessionId, false) }
 
+    /** 列出当前会话 Agent 可用的 slash 指令（commands/list）；失败时抛出，由 UI 提示重试。 */
+    internal fun loadCommands(sessionId: String): List<NativeCommandDescriptor> = authed { c ->
+        val raw = c.rpc("commands/list", JSONObject().put("agentId", sessionId).toString())
+        val arr = JSONArray(raw)
+        val result = ArrayList<NativeCommandDescriptor>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val name = jsonText(item, "name")
+            if (name.isEmpty()) continue
+            val input = item.optJSONObject("input")
+            result += NativeCommandDescriptor(
+                name = name,
+                definitionId = jsonText(item, "definitionId"),
+                description = jsonText(item, "description"),
+                inputHint = input?.optString("hint")?.takeIf { it.isNotBlank() },
+                acceptsAttachments = input?.optBoolean("attachments") == true,
+            )
+        }
+        result
+    }
+
+    /** 执行一条 slash 指令（commands/execute）；返回 null 表示未知/格式不匹配（调用方保留草稿）。 */
+    internal fun executeCommand(sessionId: String, line: String, attachments: JSONArray = JSONArray()): NativeCommandExecution? = authed { c ->
+        val args = JSONObject().put("agentId", sessionId).put("line", line).put("submittedAttachments", attachments)
+        val raw = c.rpc("commands/execute", args.toString())
+        if (raw.trim() == "null") return@authed null
+        val obj = JSONObject(raw)
+        val result = obj.optJSONObject("result")
+        val kind = result?.optString("kind").orEmpty()
+        NativeCommandExecution(
+            commandId = jsonText(obj, "commandId"),
+            ok = kind != "error",
+            text = result?.optString("text").orEmpty().trim(),
+        )
+    }
+
     fun sendPrompt(sessionId: String, text: String): String =
         authed { it.sessionPrompt(sessionId, text, "queue") }
 
@@ -455,6 +491,20 @@ private fun parseSessionSummary(item: JSONObject): NativeSessionItem? {
 }
 
 data class NativeWorkspace(val workspaceId: String, val title: String, val path: String, val sessionIds: List<String> = emptyList())
+
+internal data class NativeCommandDescriptor(
+    val name: String,
+    val definitionId: String = "",
+    val description: String = "",
+    val inputHint: String? = null,
+    val acceptsAttachments: Boolean = false,
+)
+
+internal data class NativeCommandExecution(
+    val commandId: String,
+    val ok: Boolean,
+    val text: String,
+)
 
 data class NativePickedImage(val mime: String, val base64: String, val name: String)
 
