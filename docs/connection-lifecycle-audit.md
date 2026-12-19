@@ -75,7 +75,7 @@
 | 回前台 / 网络恢复触发 | Rust nudge（`DshApp` 转发） | `MainActivity.onResume` 保留 nudge + `syncEventsClient()`；原生页回前台 nudge 由原生页接入；不再自跑探针/强制重建 |
 | Token 刷新 | `DshApp.refreshLaunchToken` | 唯一入口；`TokenFetcher` 同步串行 + 真实 `remotePort` |
 | App 级事件流订阅 | `DshApp.syncEventsClient` | 加锁防重复；同基址 nudge 长退避，异基址重建订阅 |
-| 连接屏（含诊断页） | `MainActivity`（观察者） | 不自行重建隧道；冷启动走 `StartupDecision`（auto-connect 标记 / 旧 url 迁移）；连接成功固定打开原生界面；诊断页挂 `root` |
+| 连接屏（含诊断页、主机管理、通知开关） | `ConnectController` + `NativeConnectScreen`/`NativeConnectOverlays`（`MainActivity` 仅窗口/生命周期/系统入口） | 不自行重建隧道；冷启动走 `StartupDecision`（显式自动连接开关，缺省 true / 旧 url 迁移）；连接成功固定打开原生界面；诊断由 `buildConnectDiagnostics` 提供 |
 | 令牌失败 UX / 401 重取 | `NativeClientActivity`（1.5 步）+ `DshApp.refreshLaunchToken` | MainActivity 不再有网页令牌页；token 为空仍打开原生，由原生页自动换票/重试 |
 | `session/follow` / `$events` / 列表自动恢复 | `NativeClientActivity` | 断线后等隧道恢复，再重建 client/重开流；待审批提交在通道未就绪时提示 |
 | 审批 / 提问卡片 | `NativeClientActivity` | 真实 waterfall 渲染 + `$events/result` 回执；Host 重投 pending 按 eventId 去重 |
@@ -101,3 +101,12 @@
 - 流错误横幅的「重试」会强制重建客户端与 token 后再重启流（模拟器验证：杀 SSH 会话 → 错误横幅 → Rust 隧道自动重连 → 重试恢复）。
 - 图片/文件附件端到端验证；PhotoPicker 数字媒体 id 规范为 `image.<ext>`；附件图片固定 280dp 宽、限高 240dp；附件 chip 出现时自动滚到底。
 - 审批/提问卡片真实 waterfall 端到端验证；测试用 scratch 会话 `session-a4054505-fe9a-4862-b595-fdd3acb050be` 保留，测试文件已删除。
+
+## 连接页与连接逻辑重新设计（2026-12-19，feat/connect-redesign）
+
+用户提出「重新设计连接页面和逻辑」。隧道的唯一所有者（Rust `TunnelManager`）、初始失败自动重试（Kotlin `DshApp`）、token 刷新（`DshApp.refreshLaunchToken`）均不变；收口的是「连接屏」这一层的 UI 状态与交互编排：
+
+- 删除旧 `MainActivity` 的 View 建立/更新代码（约 1900 行）、`HostSwitcher`（弹层/进度层/探针/健康记录 UI，约 740 行）、`UiKit` 与旧 `ConnectDecisions` 交互决策；`HostHealth` 抽为独立 `HostHealth.kt`；`MainActivity` 改为 `ComponentActivity` + Compose，仅保留沉浸窗口、生命周期、文件/通知权限入口、剪贴板与诊断文本落地。
+- 新增 `ConnectModels.kt`（单一 `ConnectUiState` + `ConnectPhase` + 表单校验/转换、动作表、文案）、`ConnectController.kt`（连接意图、attempt 代数、隧道/重试观察者、重试 ticker、主机探针/健康记录、自动连接/通知偏好、诊断收集、返回键处理）、`ConnectActions.kt`、`NativeConnectScreen.kt`/`NativeConnectOverlays.kt`。
+- 行为变化（有意）：主机弹层选中另一台只切换并断开旧连接/旧重试，不再自动拨号；已连接时展开表单主按钮为「保存并连接」，另有「保存」可只落盘；自动连接改为显式开关（缺省 true），取消/断开/删除不再改写它；旧 `url` 迁移为 true 后清理；重试期间编辑/添加会停旧自动重试；连接页主题跟随系统。
+- 仍属设计债：初始失败自动重试仍由 Kotlin `DshApp` 驱动（迁 Rust `TunnelPolicy`/`Retry` 事件未做）；UI 取消只作废本地 attempt 并 `closeTunnel()`，挂起拨号迟到回程已有代数守卫但本轮未实机挂起验证；Rust supervisor 稳态重连的 `Reconnecting` 路径未实机强制触发。

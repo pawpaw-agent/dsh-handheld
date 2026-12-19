@@ -222,6 +222,17 @@
 - 验证（AVD dsh-test x86_64 Android 15 深色）：`/` 面板、过滤 `/export`→下载日志、`+` 菜单两区；`/目标` 选中后补 `pause` → 光标正确 → 服务端执行 `/goal pause` 并返回错误卡片、草稿保留；`/export` 执行成功；无崩溃。
 - 未做/限制：`/compact`、`/feedback`、`/permission`、`/plan` 未在现有用户会话执行；带附件指令未点验；`@` 引用未实现；`/export` ZIP 下载未接；`/permission` 无预设弹层；未监听 `commands/change`；无 Compose 交互测试。
 
+## 追加：连接页与连接逻辑重新设计（2026-12-19，feat/connect-redesign）
+
+用户提出「重新设计连接页面和逻辑」。经检查旧连接屏是仅存的黑白色 View 页面（MainActivity 约 1900 行 View 代码 + HostSwitcher 约 740 行自绘弹层/进度层 + UiKit），连接状态散布在 Activity 多个布尔/相位字段；保留 SSH 隧道、密码/私钥、多主机、自动重试与 Rust/DshApp 所有权，整体重做为现代 Compose 页面 + 单一状态机。
+
+- **页面**：`NativeConnectScreen.kt`（Header、HeroCard、HostCard、FormCard、BottomActions）+ `NativeConnectOverlays.kt`（HostPickerModal、PreferencesModal、删除/重置确认、DiagnosticsOverlay）；复用 `DshMobileTheme` 与 `DshMobileComponents`（跟随系统浅/深色），无黑白色旧控件。
+- **模型/控制器**：`ConnectModels.kt`（ConnectPhase/ConnectForm/校验+互转+凭据合并/isHostReady/主次动作/文案/状态）、`ConnectController.kt`（唯一 ConnectUiState、协程拨号与 token、attempt 代数、重试 ticker、主机探针与 HostHealth、通知/自动连接偏好、诊断/诊断文本收集、返回键处理）、`ConnectActions.kt`（无状态回调）。`MainActivity` 改为 ComponentActivity + Compose，只保留窗口/生命周期/文件与权限/剪贴板/诊断文本/启动返回。
+- **行为变更**：主机弹层选中另一台不自动连；编辑表单展开时已连接主按钮为「保存并连接」；新增显式「保存」、删除确认、停止自动重试、取消连接、重试期间编辑即停旧自动重试；自动连接改为显式偏好（缺省 true，取消/断开/删除不再改写）；旧 `url` 迁移为偏好；通知权限流程；移除 `HostSwitcher.kt`/`UiKit.kt`/旧 `ConnectDecisions` 交互决策。
+- **测试/验证**：`ConnectModelsTest` 12 项 + `NativeConnectScreenshotTest` 12 项/12 基线；全量 112 项测试、verify、assemble、comments check 通过；AVD 实机验证自动连接/断开/失败→停止重试→重连/自动重试成功/主机切换/清测添加保存删除/设置开关与权限/诊断，详见 known-issues。
+- **后续**：初始失败自动重试仍由 Kotlin DshApp 持有（迁 Rust TunnelPolicy 仍为设计债）；真机补回归取消挂起拨号、Reconnecting supervisor 路径、权限拒绝/私钥导入/删空主机等。
+
+
 ## 追加：图片预览去掉底栏三按钮（2026-12-19，fix/image-preview-actions）
 
 用户反馈「打开图片不要下面的三个按钮」。PR #58 已将 Markdown/附件/工具图片改为纯 lightbox（无底栏按钮）；本轮补齐文件预览（`NativeFilePreviewDialog`）中的图片类型：

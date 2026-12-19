@@ -36,6 +36,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +53,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -225,6 +227,8 @@ internal fun MobileTextField(
     leadingIcon: Int? = null,
     trailing: (@Composable () -> Unit)? = null,
     isError: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     val p = LocalDshPalette.current
     val shape = RoundedCornerShape(DshRadius.md.dp)
@@ -253,6 +257,8 @@ internal fun MobileTextField(
             lineHeight = lineHeight,
             fontWeight = FontWeight.Normal,
         ),
+        keyboardOptions = keyboardOptions,
+        visualTransformation = visualTransformation,
         cursorBrush = SolidColor(if (enabled) p.accent else p.textTertiary),
         interactionSource = interactionSource,
         decorationBox = { inner ->

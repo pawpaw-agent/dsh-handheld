@@ -11,11 +11,11 @@ object TunnelFailureHints {
         return when {
             // russh/known_hosts: host key mismatch
             r.contains("host key mismatch") ->
-                "这台电脑的 SSH 身份和上次不一样（重装过系统？）。展开「连接设置」，" +
+                "这台电脑的 SSH 身份和上次不一样（重装过系统？）。打开右上角的连接设置，" +
                     "点「重置已信任的电脑身份」之后再连"
             // DshApp.resolveAuth 的判定（带口令的私钥需要口令）
             r.contains("带口令") ->
-                "私钥带口令或口令不正确：请展开「连接设置」填写正确的私钥口令"
+                "私钥带口令或口令不正确：请在连接信息里填写正确的「私钥口令」"
             r.contains("不像是一把 ssh 私钥") ->
                 "选中的文件不是 SSH 私钥"
             r.contains("密钥文件不存在") ->

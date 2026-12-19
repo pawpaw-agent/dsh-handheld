@@ -1,0 +1,30 @@
+package com.dshhandheld.app
+
+/** 连接页的全部回调；默认空实现便于截图/预览测试直接构造。 */
+internal data class ConnectActions(
+    val onPrimary: () -> Unit = {},
+    val onSecondary: () -> Unit = {},
+    val onToggleForm: () -> Unit = {},
+    val onFormChange: (ConnectForm) -> Unit = {},
+    val onSaveForm: () -> Unit = {},
+    val onCancelNewHost: () -> Unit = {},
+    val onDeleteHost: () -> Unit = {},
+    val onImportKey: () -> Unit = {},
+    val onOpenHostPicker: () -> Unit = {},
+    val onCloseHostPicker: () -> Unit = {},
+    val onSelectHost: (String) -> Unit = {},
+    val onStartAddHost: () -> Unit = {},
+    val onOpenPreferences: () -> Unit = {},
+    val onClosePreferences: () -> Unit = {},
+    val onToggleAutoConnect: (Boolean) -> Unit = {},
+    val onToggleNotify: (Boolean) -> Unit = {},
+    val onRequestResetTrust: () -> Unit = {},
+    val onConfirmResetTrust: () -> Unit = {},
+    val onDismissResetTrust: () -> Unit = {},
+    val onOpenDiagnostics: () -> Unit = {},
+    val onCloseDiagnostics: () -> Unit = {},
+    val onCopyDiagnostics: () -> Unit = {},
+    val onRequestDeleteHost: () -> Unit = {},
+    val onConfirmDeleteHost: () -> Unit = {},
+    val onDismissDeleteHost: () -> Unit = {},
+)

@@ -10,11 +10,11 @@ import org.junit.Test
  *
  * 固化的语义：
  *  - 隧道还活着 → 直接打开原生界面；
- *  - 有 auto-connect 标记（或迁移旧 `prefs["url"]` 非空）且 SSH 配置可用 → 自动连接；
- *  - 首次安装 / 显式断开后 / 配置不全 → 停留连接屏。
+ *  - 启动时自动连接开关开着（或迁移旧 `prefs["url"]` 非空）且当前主机配置可用 → 自动连接；
+ *  - 首次安装 / 关闭自动连接开关 / 配置不全 → 停留连接屏。
  *
- * 尤其防两个回归：① 原生连接成功不写 `prefs["url"]` 导致冷启动不自动连；
- * ② 显式断开后旧 `url` 残留导致自动连接「复活」（由 MainActivity 迁移/清理旧键兜住）。
+ * 2026-12-19 连接页重新设计后：自动连接是显式偏好（缺省 true），取消/断开不改写它；
+ * 旧 `url` 迁移逻辑在 ConnectController.start()（转成 autoConnect=true 并删除旧键）。
  */
 class StartupDecisionTest {
 
