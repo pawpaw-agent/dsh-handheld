@@ -925,10 +925,11 @@ class DshApp : Application() {
         const val PREF_NOTIF_TURN = "notif_turn_done"
 
         /**
-         * 冷启动自动连接标记：连接成功时置 true；用户显式「断开连接」/取消连接/删除主机时清 false。
+         * 启动时自动连接偏好（连接页右上角「连接设置」里的开关，缺省 true）。
          *
-         * 旧版 WebView 壳靠 `prefs["url"]` 判断是否冷启动重连，而原生成功路径不写它；
-         * 这个独立标记取代了旧判定（迁移逻辑见 [StartupDecision] / MainActivity.onCreate）。
+         * 2026-12-19 连接页重新设计后改为显式用户偏好：取消连接 / 断开连接不再偷偷把它改成 false，
+         * 只由用户拨动开关；旧版 prefs["url"] 在启动时迁移成 true 并清理（ConnectController.start）。
+         * 冷启动分支见 [StartupDecision]。
          */
         const val PREF_AUTO_CONNECT = "auto_connect"
 
