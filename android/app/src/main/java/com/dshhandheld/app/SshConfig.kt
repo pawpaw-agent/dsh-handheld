@@ -158,6 +158,76 @@ data class SshConfig(
  * 迁移：老版本只有一条 `ssh_json`。首次读列表时若列表为空而旧配置在，就把它包成
  * 一条写回去（并持久化，避免每次读都生成新 id）。
  */
+/** 一台电脑的登录身份：user@host:port（主机名小写、两端去空白）；空/非法返回 null。 */
+internal fun hostEndpointKey(config: SshConfig): String? {
+    val host = config.host.trim().lowercase()
+    val user = config.user.trim()
+    if (host.isEmpty() || user.isEmpty() || config.port !in 1..65535) return null
+    return user + "@" + host + ":" + config.port
+}
+
+/**
+ * 去掉同一台电脑（同一 user@host:port）的重复条目，并映射当前主机 id。
+ * 重复组里优先保留当前主机（其 id/凭据不动），否则保留第一条；名字为空时从同组补一个名字；其余字段以保留者为准。
+ * 地址/账号不完整的旧条目（key=null）不去重，避免误合并两台未填完的电脑。
+ */
+internal fun dedupeHosts(hosts: List<SshConfig>, activeId: String): Pair<List<SshConfig>, String> {
+    val groups = hosts.groupBy { hostEndpointKey(it) }
+    val chosen = HashMap<String, SshConfig>()
+    for ((key, group) in groups) {
+        if (key == null) continue
+        val base = group.firstOrNull { it.id == activeId } ?: group.first()
+        val name = group.firstOrNull { it.name.isNotBlank() }?.name.orEmpty()
+        chosen[key] = if (base.name.isBlank() && name.isNotBlank()) base.copy(name = name) else base
+    }
+    val out = ArrayList<SshConfig>()
+    val seen = HashSet<String>()
+    val seenIds = HashSet<String>()
+    for (host in hosts) {
+        val key = hostEndpointKey(host)
+        if (key == null) {
+            if (seenIds.add(host.id)) out += host
+            continue
+        }
+        if (!seen.add(key)) continue
+        val picked = chosen.getValue(key)
+        seenIds += picked.id
+        out += picked
+    }
+    val active = if (activeId.isNotBlank() && out.any { it.id == activeId }) activeId else out.firstOrNull()?.id.orEmpty()
+    return out to active
+}
+
+/**
+ * 纯逻辑的新增/更新：按 id 就地更新；id 为空但端点已存在 → 复用旧 id 更新（不再多出副本），
+ * 且把同端点的其它副本一并清掉；名字为空的新增/重复端点保留旧名字，编辑当前主机时允许清空名字。
+ * 返回 (新列表, 落库后的主机)；当前项由调用方设为返回的 host.id。
+ */
+internal fun upsertHosts(hosts: List<SshConfig>, config: SshConfig, newId: String): Pair<List<SshConfig>, SshConfig> {
+    val key = hostEndpointKey(config)
+    val duplicate = if (key == null) null else hosts.firstOrNull {
+        hostEndpointKey(it) == key && (config.id.isBlank() || it.id != config.id)
+    }
+    val targetId = when {
+        config.id.isNotBlank() -> config.id
+        duplicate != null -> duplicate.id
+        else -> newId
+    }
+    val name = if (config.id.isBlank() && config.name.isBlank()) duplicate?.name.orEmpty() else config.name
+    val next = config.copy(id = targetId, name = name)
+    val out = ArrayList<SshConfig>()
+    var inserted = false
+    for (host in hosts) {
+        when {
+            host.id == targetId -> { out += next; inserted = true }
+            key != null && hostEndpointKey(host) == key -> Unit
+            else -> out += host
+        }
+    }
+    if (!inserted) out += next
+    return out to next
+}
+
 object SshHosts {
     private const val LIST_KEY = "ssh_hosts_json"
     private const val ACTIVE_KEY = "ssh_active_host"
@@ -209,10 +279,18 @@ object SshHosts {
 
     // ── 带 I/O 的薄封装 ──
 
-    /** 全部主机。空列表 = 还没配过任何主机。 */
+    /** 全部主机（读取时自动去重旧数据并落盘）。空列表 = 还没配过任何主机。 */
     fun list(prefs: SharedPreferences): List<SshConfig> {
         val stored = parseList(SecurePrefs.getString(prefs, LIST_KEY))
-        if (stored.isNotEmpty()) return stored
+        if (stored.isNotEmpty()) {
+            val storedActive = activeId(prefs)
+            val (deduped, active) = dedupeHosts(stored, storedActive)
+            if (deduped != stored || active != storedActive) {
+                DiagLog.i(TAG, "主机列表去重/规范化：${stored.size} 条 → ${deduped.size} 条，当前=${active.ifBlank { "无" }}")
+                save(prefs, deduped, active)
+            }
+            return deduped
+        }
         // 迁移：老版本只有一条 ssh_json
         val legacy = SshConfig.load(prefs) ?: return emptyList()
         val migrated = legacy.copy(id = legacy.id.ifBlank { newId() })
@@ -231,11 +309,11 @@ object SshHosts {
         hosts.firstOrNull { it.id == active }?.let { SshConfig.save(prefs, it) }
     }
 
-    /** 新增或更新（按 id），并设为当前。返回落库后的那条（带 id）。 */
+    /** 新增或更新（按 id；新配置与已有主机同 user@host:port 时更新已有条目），并设为当前。返回落库后的那条（带 id）。 */
     fun upsert(prefs: SharedPreferences, config: SshConfig): SshConfig {
-        val next = config.copy(id = config.id.ifBlank { newId() })
-        save(prefs, merge(list(prefs), next, next.id), next.id)
-        return next
+        val (hosts, saved) = upsertHosts(list(prefs), config, newId())
+        save(prefs, hosts, saved.id)
+        return saved
     }
 
     /** 删除一条；删的若是当前那条，就把列表里第一条接上（没有则清空当前）。 */
@@ -247,8 +325,10 @@ object SshHosts {
         return hosts
     }
 
-    /** 只切当前，不改内容。 */
+    /** 只切当前，不改内容。id 不在列表里时退到第一条（避免 ssh_json 与 active 脱节）。 */
     fun setActive(prefs: SharedPreferences, id: String) {
-        save(prefs, list(prefs), id)
+        val hosts = list(prefs)
+        val active = if (hosts.any { it.id == id }) id else hosts.firstOrNull()?.id.orEmpty()
+        save(prefs, hosts, active)
     }
 }
