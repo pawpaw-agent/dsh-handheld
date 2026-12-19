@@ -158,6 +158,7 @@ internal fun NativeMobileChatScreen(
     var archiveConfirm by remember(session.sessionId) { mutableStateOf(false) }
     var receivedSnapshot by remember(session.sessionId) { mutableStateOf(false) }
     var hostHome by remember(session.sessionId) { mutableStateOf("") }
+    var cotTranslation by remember(session.sessionId) { mutableStateOf<NativeCotTranslationConfig?>(null) }
     var toolPreviewPath by remember(session.sessionId) { mutableStateOf<String?>(null) }
     val sessionCwd = session.workingDirectory.ifBlank { session.cwd }
     var commandCatalog by remember(session.sessionId) { mutableStateOf<List<NativeCommandDescriptor>>(emptyList()) }
@@ -219,6 +220,13 @@ internal fun NativeMobileChatScreen(
             }
         }
     } else emptyList()
+
+    // 思考过程机器翻译：Host 已启用 cot-translation 时读取已接受的服务/语言/分片上限；未启用则隐藏工具栏。
+    LaunchedEffect(session.sessionId, activity.clientGeneration, receivedSnapshot) {
+        cotTranslation = withContext(Dispatchers.IO) {
+            runCatching { activity.cotTranslationLimits() }.getOrNull()
+        }
+    }
 
     // 输入以 / 开头时自动加载目录；面板展开/收起时保持对话底部不被遮挡。
     LaunchedEffect(receivedSnapshot) {
@@ -769,7 +777,7 @@ internal fun NativeMobileChatScreen(
                                     ChatRowKind.TurnHeader -> ChatTurnHeaderReveal(row.turnClosed) { ChatTurnHeaderRow(row) }
                                     ChatRowKind.User -> ChatUserRow(activity, session.sessionId, row, onCopy = { copyText("消息", it) })
                                     ChatRowKind.Context -> ChatContextRow(row)
-                                    ChatRowKind.Reasoning -> ChatReasoningRow(row)
+                                    ChatRowKind.Reasoning -> ChatReasoningRow(activity, session.sessionId, row, cotTranslation)
                                     ChatRowKind.Tool -> ChatToolRootRow(
                                         activity = activity,
                                         sessionId = session.sessionId,
@@ -1149,10 +1157,72 @@ private fun ChatContextRow(row: ChatRow) {
 }
 
 @Composable
-private fun ChatReasoningRow(row: ChatRow) {
-    val p = LocalDshPalette.current
+private fun ChatReasoningRow(
+    activity: NativeClientActivity,
+    sessionId: String,
+    row: ChatRow,
+    cotTranslation: NativeCotTranslationConfig?,
+) {
     var expanded by remember(row.key) { mutableStateOf(false) }
     val summary = row.text.substringBefore('\n').replace("**", "").trim().take(240)
+    val config = cotTranslation
+    val configKey = config?.let { it.provider + "|" + it.effectiveTargetLanguage + "|" + it.maxTextChars }
+    val translationCache = remember(row.key, configKey) { mutableMapOf<String, String>() }
+    var translatedText by remember(row.key, configKey) { mutableStateOf(row.text) }
+    var pending by remember(row.key, configKey) { mutableStateOf(false) }
+    var failed by remember(row.key, configKey) { mutableStateOf(false) }
+    var original by remember(row.key, configKey) { mutableStateOf(false) }
+    var retryTick by remember(row.key) { mutableIntStateOf(0) }
+
+    // 展开后才开始翻译；折叠取消请求并清空本地展示状态（Host 仍保留持久结果，重开时由 translate 复用）。
+    LaunchedEffect(expanded, row.text, config?.provider, config?.effectiveTargetLanguage, config?.maxTextChars, retryTick) {
+        if (!expanded) {
+            translationCache.clear()
+            translatedText = row.text
+            pending = false
+            failed = false
+            original = false
+            return@LaunchedEffect
+        }
+        if (config == null || row.text.isBlank()) {
+            translatedText = row.text
+            pending = false
+            failed = false
+            return@LaunchedEffect
+        }
+        val fragments = reasoningFragments(row.text, running = false, maxTextChars = config.maxTextChars)
+        fun renderedText(): String = buildString {
+            for (fragment in fragments) {
+                val content = if (fragment.complete) translationCache[fragment.text] ?: fragment.text else fragment.text
+                append(content)
+                append(fragment.suffix)
+            }
+        }
+        failed = false
+        translatedText = renderedText()
+        val missing = fragments.filter { it.complete && it.text.isNotBlank() && !translationCache.containsKey(it.text) }
+        if (missing.isEmpty()) {
+            pending = false
+            return@LaunchedEffect
+        }
+        pending = true
+        try {
+            for (fragment in missing) {
+                val translated = withContext(Dispatchers.IO) {
+                    activity.cotTranslationTranslate(sessionId, config, fragment.text)
+                }
+                translationCache[fragment.text] = translated
+                translatedText = renderedText()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            if (isActive) failed = true
+        } finally {
+            pending = false
+        }
+    }
+
     Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec)) {
         ProcessRowHeader(
             iconRes = R.drawable.lucide_ic_think,
@@ -1163,13 +1233,27 @@ private fun ChatReasoningRow(row: ChatRow) {
             onClick = { expanded = !expanded },
         )
         if (expanded) {
-            Text(
-                row.text,
-                color = p.textSecondary,
-                fontSize = 13.sp,
-                lineHeight = 21.sp,
-                modifier = Modifier.fillMaxWidth().padding(start = 22.dp, top = 4.dp, bottom = 4.dp),
-            )
+            Column(Modifier.fillMaxWidth().padding(start = 22.dp, top = 4.dp, bottom = 4.dp)) {
+                if (config != null) {
+                    val showOriginal = original || failed
+                    ReasoningTranslationToolbar(
+                        pending = pending,
+                        failed = failed,
+                        showOriginal = showOriginal,
+                        onToggleOriginal = { if (!failed) original = !showOriginal },
+                        onRetry = {
+                            if (failed) {
+                                failed = false
+                                retryTick++
+                            }
+                        },
+                    )
+                }
+                MobileMarkdown(
+                    text = if (original || failed) row.text else translatedText,
+                    compact = true,
+                )
+            }
         }
     }
 }

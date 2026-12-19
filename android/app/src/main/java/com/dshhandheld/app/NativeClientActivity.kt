@@ -318,6 +318,22 @@ class NativeClientActivity : ComponentActivity() {
 
     fun openFollow(sessionId: String): DshStream = authed { it.sessionFollow(sessionId, false) }
 
+    /** 思考过程机器翻译（web experimental cot-translation）：读取 Host 已接受的服务/语言/分片上限；未启用时抛出，调用方隐藏工具栏。 */
+    internal fun cotTranslationLimits(): NativeCotTranslationConfig? = authed { c ->
+        parseCotTranslationLimits(c.rpc("cotTranslation/limits", "{}"))
+    }
+
+    /** 通过 Host translator 翻译一个完整思考片段；结果按 Session 持久缓存，失败抛出 Remote 错误。 */
+    internal fun cotTranslationTranslate(sessionId: String, config: NativeCotTranslationConfig, text: String): String = authed { c ->
+        val request = JSONObject()
+            .put("text", text)
+            .put("targetLanguage", config.effectiveTargetLanguage)
+            .put("provider", config.provider)
+            .put("sessionId", sessionId)
+        val raw = c.rpc("cotTranslation/translate", JSONObject().put("request", request).toString())
+        parseCotTranslationValue(raw)
+    }
+
     /** 列出当前会话 Agent 可用的 slash 指令（commands/list）；失败时抛出，由 UI 提示重试。 */
     internal fun loadCommands(sessionId: String): List<NativeCommandDescriptor> = authed { c ->
         val raw = c.rpc("commands/list", JSONObject().put("agentId", sessionId).toString())

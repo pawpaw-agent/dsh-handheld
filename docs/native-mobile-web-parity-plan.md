@@ -222,6 +222,19 @@
 - 验证（AVD dsh-test x86_64 Android 15 深色）：`/` 面板、过滤 `/export`→下载日志、`+` 菜单两区；`/目标` 选中后补 `pause` → 光标正确 → 服务端执行 `/goal pause` 并返回错误卡片、草稿保留；`/export` 执行成功；无崩溃。
 - 未做/限制：`/compact`、`/feedback`、`/permission`、`/plan` 未在现有用户会话执行；带附件指令未点验；`@` 引用未实现；`/export` ZIP 下载未接；`/permission` 无预设弹层；未监听 `commands/change`；无 Compose 交互测试。
 
+## 追加：思考过程机器翻译（2026-12-19，feat/cot-translation）
+
+用户反馈「没有思考过程机器翻译功能」，且 web profile 已装载并启用 `@deepseek-ai/dsh-experimental-cot-translation-bundle`（translator + client-ui-cot-translation）。原生按 web 试用同一 Host 能力：
+
+- **协议**：`NativeClientActivity.cotTranslationLimits()` 调 `cotTranslation/limits`（`{}`）解析 `{maxTextChars, preferences:{provider,targetLanguage}, availableProviders}`；`cotTranslationTranslate(sessionId, config, text)` 调 `cotTranslation/translate`，参数 `{request:{provider, targetLanguage, text, sessionId}}`，`auto` 在原生中文界面解析为 `zh`；结果从 result.value JSON 字符串解码。bundle 未启用/limits 失败时隐藏工具栏与设置项。
+- **翻译语义**：`NativeCotTranslation.kt` 移植 web `reasoningFragments`（段落按空行、长段按 maxTextChars/空白/UTF-16 代理对切分，保留空白；running 尾段不译）；`ChatReasoningRow` 展开后串行翻译缺失片段，逐段更新译文并保留缓存；折叠取消协程/清空本地缓存（Host 持久缓存重新展开复用）；失败显示原文+重试，重试只请求未缓存片段；查看原文/查看译文互切。
+- **排版**：`MobileMarkdown(compact=true)` 对齐 web `MarkdownText variant=compact`（13/20 tertiary、标题 600、块距 4、列表缩进 16、引用左 8、行内代码/代码块/链接 token）；展开思考正文始终使用紧凑 Markdown（启用翻译时译文/原文共用）。
+- **工具栏**：`ReasoningTranslationToolbar` 对齐 web TranslationBody——查看原文/查看译文（failed 禁用）、14dp spinner、失败文案「翻译暂不可用，已显示原文」、重试；置于思考正文上方，正文左缩进 22dp。
+- **设置**：原生设置 → 通用 → 会话偏好新增「思考过程机器翻译」（服务来自 availableProviders）与「思考翻译目标语言」（auto/zh/en/ja + 当前自定义值），写回 `settings/mutate` 的 `cot-translation` 命名空间并刷新 limits。顺带修复 `NativeSettingsState.performWrite` 对 `rpcRaw` 返回 namespace view 的解析（之前写回生效但提示失败且不刷新状态），兼容旧 envelope 与 conflict 重试。
+- **测试/验证**：`NativeCotTranslationTest` 5 项 + `NativeCotTranslationScreenshotTest` 2 项/2 基线（cot_reasoning_light/dark.png；pending spinner 不入基线）；全量单测/golden/assemble/comments check 通过。AVD 复验：展开思考→spinner→中文译文→查看原文/查看译文切换；另一思考行译文（含代码块）；设置页服务 Bing/目标 auto，写 zh 成功并恢复 auto，Host cordis.patch.yml 恢复默认；无崩溃。
+- **限制/未做**：Web 插件页的启停、完整隐私/付费说明、自定义语言代码输入未搬进原生（引导 Web 插件页）；原生日志未带 AbortSignal（折叠后 Host 可能继续完成请求）；推理行非流式，未做 running 前缀增量翻译；失败+重试路径未强制触发验证；Google/Bing 可达性取决于 Host 网络；翻译可能改写 Markdown/代码（与 web 相同）。
+
+
 ## 追加：工具调用行对齐 Web（2026-12-19，feat/tool-call-parity）
 
 用户反馈「工具调用还是和网页有区别」。对照 web `dsh-client-ui-tool`（ToolCallTree/ToolRow/ProgramCallRow/ReadBlock/TerminalBlock/FileMutationRow/WebRow 与 DisclosureRow CSS），把会话页工具调用行的默认/展开呈现、标题、摘要、路径、图标、折叠与细节对齐：
