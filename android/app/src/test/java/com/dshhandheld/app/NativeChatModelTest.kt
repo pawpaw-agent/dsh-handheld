@@ -99,16 +99,6 @@ class NativeChatModelTest {
         assertEquals("deepseek/deepseek-v4.1-flash", state.modelId)
         assertEquals("high", state.modelEffort)
         assertEquals(0, state.backgroundJobs)
-        // 轨迹：上下文 + 思考 + run_code 根 + bash 子调用
-        assertEquals(listOf(ChatTrajectoryKind.Context, ChatTrajectoryKind.Reasoning, ChatTrajectoryKind.Tool, ChatTrajectoryKind.SubCall, ChatTrajectoryKind.Reasoning), state.trajectory.map { it.kind })
-        val rootTraj = state.trajectory.first { it.kind == ChatTrajectoryKind.Tool }
-        assertEquals("# run_code", rootTraj.title)
-        assertEquals("Check files", rootTraj.detail)
-        assertEquals("done", rootTraj.result)
-        val subTraj = state.trajectory.first { it.kind == ChatTrajectoryKind.SubCall }
-        assertEquals("bash", subTraj.title)
-        assertEquals("List files", subTraj.detail)
-        assertEquals("a.txt b.txt", subTraj.result)
     }
 
     @Test

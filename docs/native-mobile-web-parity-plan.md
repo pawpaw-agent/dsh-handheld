@@ -203,3 +203,12 @@
 - 模拟器验证（AVD dsh-test x86_64 / Android 15 浅色）：键盘弹出 2s gfxinfo `132 frames / 1 janky (0.76%) / 0 missed vsync / 0 slow UI thread`，95th 26ms，99th 34ms；运行行鲸尾+shimmer 前后 0.45s 帧差 6318 像素；键盘开/收底部保持；右侧面板/后台任务面板滑入退出、菜单淡入、轨迹/对话切换正常无崩溃。
 - 仍缺：菜单/弹层退场动画、设置/自动化全屏页与右栏 tab 切换转场、轨迹额外转场、自动跟随/回到底部平滑动画与回到底部按钮；未做 Compose 动画自动化测试。
 
+
+## 追加：按用户要求移除轨迹视图 + 不做状态栏退避（2026-12-19）
+
+用户指示：「不需要看轨迹，不需要状态栏退避」。这是对 2026-12-18/19 web 对齐方案的两处明确裁剪：
+- **移除轨迹**：会话页删掉「轨迹」视图、整条「对话 / 轨迹 / …」视图 tabs（仅剩对话时不保留空 tab 栏）与视图 `…` 菜单；模型 `NativeChatModel.kt` 删除 `ChatTrajectoryKind`/`ChatTrajectoryItem`/`ChatState.trajectory` 及累积索引；`NativeChatModelTest` 删除轨迹断言（其余 7 项保留）。历史分页仍按 `olderRows` 前插行，不再拼轨迹。
+- **不做状态栏退避**：`NativeClientActivity` 增加与连接屏一致的 `applyImmersive()`（`WindowCompat.setDecorFitsSystemWindows(false)` + 隐藏 statusBars/navigationBars + `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE` + 传统 systemUiVisibility 兜底，`onWindowFocusChanged` 恢复）；根壳 `Box` 的 inset padding 由 `safeDrawing` 改为 `safeDrawing.only(Horizontal + Bottom)`，顶部不再为状态栏留白，仍保留键盘 IME/底部避让。
+- 模拟器验证（AVD dsh-test x86_64 Android 15 浅色）：Hero/抽屉/会话页顶栏贴近屏幕上沿（无状态栏带、无系统栏图标）；会话页无 tabs/轨迹，标题栏下直接是对话；底部运行中行/停止键/统计条/composer 正常；键盘弹出时运行中行/停止键/统计条仍在键盘上方、收起后无崩溃。顶栏按钮坐标变为 y≈65（原 ~160），抽屉内会话首行约 y≈1070。
+- 遗留：其余页面（设置/自动化/文件预览等）如仍使用 `WindowInsets.safeDrawing` 全量 padding，可能仍保留顶部/底部安全区；当前仅根壳与连接屏按需求去掉状态栏退避。
+

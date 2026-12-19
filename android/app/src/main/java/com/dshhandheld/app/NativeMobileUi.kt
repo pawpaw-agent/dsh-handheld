@@ -27,10 +27,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.safeDrawing
@@ -442,7 +444,8 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         if (jobsOpen && selectedSession != null) lastJobsSession = selectedSession
     }
 
-    Box(Modifier.fillMaxSize().background(palette.bgBase).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    // 按用户要求不做状态栏退避：系统栏由 Activity 沉浸隐藏，顶部不留状态栏空白；仅保留左右/底部（IME）避让。
+    Box(Modifier.fillMaxSize().background(palette.bgBase).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
         when {
             settingsOpen -> NativeSettingsScreen(activity, themeMode, onThemeModeChange) {
                 settingsOpen = false
