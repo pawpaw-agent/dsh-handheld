@@ -97,7 +97,8 @@ fn session_address(session_id: &str) -> Value {
 }
 
 fn session_follow_args(session_id: &str, activate: bool) -> Value {
-    json!({ "request": { "address": session_address(session_id), "activate": activate } })
+    // Opt into process-local assistant frames so mobile can render streaming text/reasoning/tool calls.
+    json!({ "request": { "address": session_address(session_id), "activate": activate, "assistantStream": true } })
 }
 
 fn session_events_args(
@@ -1196,6 +1197,7 @@ mod tests {
         assert_eq!(follow["request"]["address"]["kind"], "session");
         assert_eq!(follow["request"]["address"]["sessionId"], "s1");
         assert_eq!(follow["request"]["activate"], true);
+        assert_eq!(follow["request"]["assistantStream"], true);
         let events = session_events_args("s1", Some(10), Some(20), Some(50));
         assert_eq!(events["request"]["address"]["sessionId"], "s1");
         assert_eq!(events["request"]["beforeSeq"], 10);
