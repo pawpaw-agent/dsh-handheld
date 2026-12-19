@@ -61,20 +61,6 @@ internal data class ChatRow(
     val usageOutput: Long? = null,
 )
 
-internal enum class ChatTrajectoryKind { Reasoning, Tool, SubCall, Context }
-
-internal data class ChatTrajectoryItem(
-    val key: String,
-    val seq: Long,
-    val time: Long,
-    val turn: Int,
-    val kind: ChatTrajectoryKind,
-    val title: String,
-    val detail: String = "",
-    val result: String = "",
-    val isError: Boolean = false,
-)
-
 internal data class ChatStats(
     val turns: Int = 0,
     val steps: Int = 0,
@@ -106,7 +92,6 @@ internal data class ChatStats(
 
 internal data class ChatState(
     val rows: List<ChatRow> = emptyList(),
-    val trajectory: List<ChatTrajectoryItem> = emptyList(),
     val stats: ChatStats = ChatStats(),
     val runningTurnStart: Long = 0L,
     val lastPromptAt: Long = 0L,
@@ -269,12 +254,9 @@ internal fun compactPreview(text: String, limit: Int = 140): String {
 /** 把 snapshot 记录与 projections 折叠成状态；支持增量 applyLive。 */
 internal class ChatAccumulator {
     private val rows = ArrayList<ChatRow>()
-    private val trajectory = ArrayList<ChatTrajectoryItem>()
     private val toolIndex = HashMap<String, Int>()
     private val subIndex = HashMap<String, Pair<Int, Int>>()
     private val headerIndex = HashMap<Int, Int>()
-    private val rootTrajIndex = HashMap<String, Int>()
-    private val subTrajIndex = HashMap<String, Int>()
     private val turnStartTimes = HashMap<Int, Long>()
     private val stepStartTimes = HashMap<Pair<Int, Int>, Long>()
     private val activeJobs = LinkedHashSet<String>()
@@ -308,7 +290,6 @@ internal class ChatAccumulator {
         }
         return ChatState(
             rows = rows.toList(),
-            trajectory = trajectory.toList(),
             stats = stats,
             runningTurnStart = runningStart,
             lastPromptAt = lastPromptAt,
@@ -425,16 +406,6 @@ internal class ChatAccumulator {
         )
     }
 
-    private fun addTrajectory(item: ChatTrajectoryItem) {
-        trajectory.add(item)
-    }
-
-    private fun updateTrajectoryResult(indexMap: HashMap<String, Int>, id: String, text: String, isError: Boolean) {
-        val ti = indexMap[id] ?: return
-        if (ti !in trajectory.indices) return
-        trajectory[ti] = trajectory[ti].copy(result = compactPreview(text, 120), isError = isError)
-    }
-
     private fun applyRecord(record: JSONObject, live: Boolean) {
         val event = record.optJSONObject("event") ?: record
         val seq = event.optLong("seq")
@@ -540,7 +511,6 @@ internal class ChatAccumulator {
         }.take(12000)
         ensureTurnHeader(turn, seq, time)
         appendRow(ChatRow(key = "$seq:c", seq = seq, kind = ChatRowKind.Context, time = time, turn = turn, contextSource = label, contextSummary = summary, contextBody = body))
-        addTrajectory(ChatTrajectoryItem(key = "ctx:$seq", seq = seq, time = time, turn = turn, kind = ChatTrajectoryKind.Context, title = "上下文注入", detail = summary))
     }
 
     private fun applyAssistantMessage(data: JSONObject, seq: Long, time: Long, live: Boolean) {
@@ -571,7 +541,6 @@ internal class ChatAccumulator {
         if (turn > 0) ensureTurnHeader(turn, seq, time)
         if (parsed.reasoning.isNotBlank()) {
             appendRow(ChatRow(key = "$seq:r", seq = seq, kind = ChatRowKind.Reasoning, time = time, turn = turn, step = step, text = parsed.reasoning))
-            addTrajectory(ChatTrajectoryItem(key = "reason:$seq", seq = seq, time = time, turn = turn, kind = ChatTrajectoryKind.Reasoning, title = "思考", detail = compactPreview(parsed.reasoning, 160)))
         }
         if (parsed.text.isNotEmpty() || parsed.images.isNotEmpty()) {
             appendRow(ChatRow(key = "$seq:a", seq = seq, kind = ChatRowKind.Assistant, time = time, turn = turn, step = step, text = parsed.text, images = parsed.images, usageTotal = usageTotal, usageOutput = usageOutput))
@@ -601,10 +570,6 @@ internal class ChatAccumulator {
             toolSummary = chatToolSummary(name, args, emptyList()),
         )
         appendRow(row)
-        if (callId.isNotEmpty()) {
-            rootTrajIndex[callId] = trajectory.size
-            addTrajectory(ChatTrajectoryItem(key = "root:$callId", seq = seq, time = time, turn = turn, kind = ChatTrajectoryKind.Tool, title = "# $name", detail = compactPreview(chatToolSummary(name, args, emptyList()), 120).ifBlank { describeToolArgs(name, args) }))
-        }
     }
 
     private fun applyToolResult(data: JSONObject, seq: Long, time: Long) {
@@ -616,7 +581,6 @@ internal class ChatAccumulator {
         val idx = toolIndex[callId] ?: return
         val row = rows[idx]
         rows[idx] = row.copy(toolResult = parsed.text, toolImages = parsed.images, toolError = row.toolError || isError, toolDone = true)
-        updateTrajectoryResult(rootTrajIndex, callId, parsed.text.ifBlank { if (isError) "失败" else "" }, isError)
     }
 
     private fun applyPtcDispatchStart(data: JSONObject, seq: Long, time: Long) {
@@ -637,10 +601,6 @@ internal class ChatAccumulator {
             toolSummary = chatToolSummary(root.toolName, root.toolArgs, nextSubs),
         )
         subIndex[subId] = rootIdx to nextSubs.indexOfFirst { it.callId == subId }
-        val fullArgs = argsObj?.toString() ?: args
-        val summary = subCallSummary(name, fullArgs).ifBlank { compactPreview(fullArgs, 100) }
-        subTrajIndex[subId] = trajectory.size
-        addTrajectory(ChatTrajectoryItem(key = "sub:$subId", seq = seq, time = time, turn = root.turn, kind = ChatTrajectoryKind.SubCall, title = name, detail = summary, result = ""))
     }
 
     private fun applyPtcDispatch(data: JSONObject, seq: Long, time: Long) {
@@ -668,13 +628,6 @@ internal class ChatAccumulator {
         val nextSubs = if (existing >= 0) root.subCalls.toMutableList().also { it[existing] = sub } else root.subCalls + sub
         rows[rootIdx] = root.copy(subCalls = nextSubs, toolTitle = chatToolTitle(root.toolName, root.toolArgs, nextSubs), toolSummary = chatToolSummary(root.toolName, root.toolArgs, nextSubs))
         subIndex[subId] = rootIdx to nextSubs.indexOfFirst { it.callId == subId }
-        if (!subTrajIndex.containsKey(subId)) {
-            val fullArgs = argsObj?.toString() ?: args
-            val summary = subCallSummary(name, fullArgs).ifBlank { compactPreview(fullArgs, 100) }
-            subTrajIndex[subId] = trajectory.size
-            addTrajectory(ChatTrajectoryItem(key = "sub:$subId", seq = seq, time = time, turn = root.turn, kind = ChatTrajectoryKind.SubCall, title = name, detail = summary, result = ""))
-        }
-        updateTrajectoryResult(subTrajIndex, subId, content.text.ifBlank { if (isError) "失败" else "" }, isError)
     }
 
     private fun applyDeliverables(data: JSONObject, seq: Long, time: Long) {

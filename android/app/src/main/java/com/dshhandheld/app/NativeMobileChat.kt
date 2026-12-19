@@ -38,12 +38,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -119,10 +116,7 @@ internal fun NativeMobileChatScreen(
     var title by remember(session.sessionId) { mutableStateOf(session.title) }
     var acc by remember(session.sessionId) { mutableStateOf<ChatAccumulator?>(null) }
     var olderRows by remember(session.sessionId) { mutableStateOf<List<ChatRow>>(emptyList()) }
-    var olderTrajectory by remember(session.sessionId) { mutableStateOf<List<ChatTrajectoryItem>>(emptyList()) }
     var chatState by remember(session.sessionId) { mutableStateOf(ChatState()) }
-    var chatView by remember(session.sessionId) { mutableStateOf("chat") }
-    var viewMenuOpen by remember(session.sessionId) { mutableStateOf(false) }
     var error by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var status by remember(session.sessionId) { mutableStateOf("正在连接会话流…") }
     var running by remember(session.sessionId) { mutableStateOf(session.running) }
@@ -156,8 +150,7 @@ internal fun NativeMobileChatScreen(
     fun publishChat() {
         val current = acc?.state() ?: ChatState()
         val rows = if (olderRows.isEmpty()) current.rows else (olderRows + current.rows).distinctBy { it.key }
-        val trajectory = if (olderTrajectory.isEmpty()) current.trajectory else (olderTrajectory + current.trajectory).distinctBy { it.key }
-        chatState = current.copy(rows = rows, trajectory = trajectory)
+        chatState = current.copy(rows = rows)
     }
 
     // ── follow 流 ──────────────────────────────────────────────────────
@@ -187,7 +180,6 @@ internal fun NativeMobileChatScreen(
                                 if (firstSnapshot || wasNearBottom) forceScrollTick++
                                 val nextAcc = parseChatSnapshot(records, frame.optJSONObject("projections"))
                                 olderRows = emptyList()
-                                olderTrajectory = emptyList()
                                 acc = nextAcc
                                 publishChat()
                                 val parsed = nextAcc.state()
@@ -204,7 +196,7 @@ internal fun NativeMobileChatScreen(
                                 if (seq > lastSeq) {
                                     lastSeq = seq
                                     // 贴底时才跟随新事件；在事件追加前判断，避免「刚追加导致 tail 不可见」误判为已上翻。
-                                    val shouldFollow = chatView == "chat" && chatAtBottom()
+                                    val shouldFollow = chatAtBottom()
                                     val activeAcc = acc ?: ChatAccumulator().also { acc = it }
                                     activeAcc.applyLive(frame)
                                     publishChat()
@@ -330,15 +322,13 @@ internal fun NativeMobileChatScreen(
     // 键盘观察放到独立 composable：IME 动画逐帧变化只重组观察者，不再让整页/LazyColumn 每帧重组；
     // 打开时先快速贴底，高度稳定后再校正一次，避免每帧重启滚动 effect。
     ChatImeScrollBridge(
-        enabled = chatView == "chat",
         onOpen = { forceScrollTick++ },
         onSettle = { forceScrollTick++ },
     )
 
     // ── 自动跟随底部（打开会话必到底部；用户上翻阅读时新事件不强拉）──────
     val lastRowKey = chatState.rows.lastOrNull()?.key
-    LaunchedEffect(forceScrollTick, lastRowKey, pending.size, pickedImage, pickedFile, running, chatView, hasMore) {
-        if (chatView != "chat") return@LaunchedEffect
+    LaunchedEffect(forceScrollTick, lastRowKey, pending.size, pickedImage, pickedFile, running, hasMore) {
         val force = forceScrollTick > handledForceTick
         val nearBottom = chatAtBottom()
         val tail = chatState.rows.lastOrNull()
@@ -459,7 +449,6 @@ internal fun NativeMobileChatScreen(
                 val records = page.optJSONArray("records")
                 val olderState = parseChatSnapshot(records, null).state()
                 olderRows = (olderState.rows + olderRows).distinctBy { it.key }
-                olderTrajectory = (olderState.trajectory + olderTrajectory).distinctBy { it.key }
                 val newOldest = minRecordSeq(records)
                 if (newOldest == null || newOldest >= before) {
                     hasMore = false
@@ -532,23 +521,8 @@ internal fun NativeMobileChatScreen(
             MobIconButton(R.drawable.lucide_ic_panel_right, "打开右侧边栏", onOpenRightPanel, tint = p.textSecondary, size = 36.dp, iconSize = 18.dp)
         }
 
-        // ── 视图 tabs：对话 / 轨迹 / …（手机 web 对齐）──────────────────
-        Row(Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.Bottom) {
-            ChatViewTab("对话", active = chatView == "chat") { chatView = "chat" }
-            Spacer(Modifier.width(24.dp))
-            ChatViewTab("轨迹", active = chatView == "trajectory") { chatView = "trajectory" }
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.padding(bottom = 2.dp).size(32.dp).clip(RoundedCornerShape(8.dp)).clickable { viewMenuOpen = true }, contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.lucide_ic_ellipsis), "更多视图", tint = p.textSecondary, modifier = Modifier.size(16.dp))
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL2))
-
-        // ── 对话 / 轨迹 内容区 ─────────────────────────────────────────
+        // ── 对话内容区（轨迹视图已按用户要求移除，不再保留空 tab 栏）──────
         Box(Modifier.fillMaxWidth().weight(1f)) {
-            if (chatView == "trajectory") {
-                ChatTrajectoryView(state = chatState, loadingOlder = loadingOlder, hasMore = hasMore, onLoadOlder = { loadOlderNow() })
-            } else {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -605,7 +579,6 @@ internal fun NativeMobileChatScreen(
                     }
                     item(key = "tail") { Spacer(Modifier.height(1.dp)) }
                 }
-            }
         }
 
         // 错误/断线提示
@@ -667,22 +640,9 @@ internal fun NativeMobileChatScreen(
             }
         }
 
-        // ── 底部统计条（对话/轨迹共用；来自 snapshot projections）──────
+        // ── 底部统计条（来自 snapshot projections）────────────────────────
         if (chatState.stats.hasContent) {
             ChatStatsBar(chatState.stats)
-        }
-    }
-
-    // 视图更多菜单
-    if (viewMenuOpen) {
-        Dialog(onDismissRequest = { viewMenuOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            val dialogAlpha = rememberDialogEntranceAlpha()
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = dialogAlpha() }.background(p.scrim).padding(16.dp)) {
-                Column(Modifier.align(Alignment.TopEnd).widthIn(max = 220.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.layer2).border(1.dp, p.borderL2, RoundedCornerShape(16.dp)).padding(6.dp)) {
-                    ChatMenuItem(if (chatView == "chat") R.drawable.lucide_ic_check else R.drawable.lucide_ic_message_circle, "对话") { chatView = "chat"; viewMenuOpen = false }
-                    ChatMenuItem(if (chatView == "trajectory") R.drawable.lucide_ic_check else R.drawable.lucide_ic_list, "轨迹") { chatView = "trajectory"; viewMenuOpen = false }
-                }
-            }
         }
     }
 
@@ -760,18 +720,16 @@ private val ChatFoldSpec = tween<androidx.compose.ui.unit.IntSize>(160, easing =
 
 /** 独立观察 IME：逐帧 inset 变化只重组本函数；打开时立即贴底，高度稳定后再校正一次。 */
 @Composable
-private fun ChatImeScrollBridge(enabled: Boolean, onOpen: () -> Unit, onSettle: () -> Unit) {
+private fun ChatImeScrollBridge(onOpen: () -> Unit, onSettle: () -> Unit) {
     val bottom = WindowInsets.ime.getBottom(LocalDensity.current)
     var lastBottom by remember { mutableIntStateOf(bottom) }
-    var lastEnabled by remember { mutableStateOf(enabled) }
     val openState = rememberUpdatedState(onOpen)
     val settleState = rememberUpdatedState(onSettle)
-    LaunchedEffect(bottom, enabled) {
-        val opened = enabled && bottom > 0 && (lastBottom == 0 || !lastEnabled)
+    LaunchedEffect(bottom) {
+        val opened = bottom > 0 && lastBottom == 0
         lastBottom = bottom
-        lastEnabled = enabled
         if (opened) openState.value()
-        if (enabled && bottom > 0) {
+        if (bottom > 0) {
             delay(140)
             settleState.value()
         }
@@ -838,27 +796,6 @@ private fun RunningWhaleTail(color: Color, modifier: Modifier = Modifier) {
 }
 
 // ── 顶栏/视图 tabs ──────────────────────────────────────────────────────
-
-@Composable
-private fun ChatViewTab(label: String, active: Boolean, onClick: () -> Unit) {
-    val p = LocalDshPalette.current
-    val labelColor by animateColorAsState(if (active) p.accent else p.textSecondary, tween(140), label = "tab-color")
-    val underline by animateColorAsState(if (active) p.accent else Color.Transparent, tween(140), label = "tab-underline")
-    Column(
-        Modifier.height(38.dp).clickable(onClick = onClick).padding(horizontal = 2.dp),
-        verticalArrangement = Arrangement.Bottom,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            label,
-            color = labelColor,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(bottom = 6.dp),
-        )
-        Box(Modifier.width(30.dp).height(2.dp).background(underline))
-    }
-}
 
 // ── 对话行 ─────────────────────────────────────────────────────────────
 
@@ -1375,161 +1312,6 @@ private fun ChatStatsBar(stats: ChatStats) {
                 Spacer(Modifier.width(3.dp))
                 Text("$ctx%", color = p.textTertiary, fontSize = tiny, maxLines = 1)
             }
-        }
-    }
-}
-
-// ── 轨迹视图（简化版：按轮次/调用/子调用筛选 + 搜索；对齐 web 轨迹的阅读方式）──
-
-@Composable
-private fun ChatTrajectoryView(state: ChatState, loadingOlder: Boolean, hasMore: Boolean, onLoadOlder: () -> Unit) {
-    val p = LocalDshPalette.current
-    var search by remember { mutableStateOf("") }
-    var showTurns by remember { mutableStateOf(true) }
-    var showTools by remember { mutableStateOf(true) }
-    var showSubcalls by remember { mutableStateOf(true) }
-    val expanded = remember { mutableStateMapOf<String, Boolean>() }
-    val filtered = state.trajectory.filter { item ->
-        val matches = search.isBlank() || item.title.contains(search, true) || item.detail.contains(search, true) || item.result.contains(search, true)
-        val kindShown = when (item.kind) {
-            ChatTrajectoryKind.Reasoning, ChatTrajectoryKind.Context -> showTurns
-            ChatTrajectoryKind.Tool -> showTools
-            ChatTrajectoryKind.SubCall -> showSubcalls
-        }
-        matches && kindShown
-    }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TrajectoryToggle("轮次", R.drawable.lucide_ic_list, showTurns) { showTurns = !showTurns }
-            Spacer(Modifier.width(4.dp))
-            TrajectoryToggle("调用", R.drawable.lucide_ic_wrench, showTools) { showTools = !showTools }
-            Spacer(Modifier.width(4.dp))
-            TrajectoryToggle("子调用", R.drawable.lucide_ic_branch, showSubcalls) { showSubcalls = !showSubcalls }
-            Spacer(Modifier.width(8.dp))
-            Row(
-                Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(9.dp)).background(p.selector).border(1.dp, p.borderL2, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(painterResource(R.drawable.lucide_ic_search), null, tint = p.textTertiary, modifier = Modifier.size(13.dp))
-                Spacer(Modifier.width(4.dp))
-                MobTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    placeholder = "搜索",
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    textSize = 13,
-                )
-            }
-        }
-        if (hasMore) {
-            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    if (loadingOlder) "加载中…" else "加载更早的历史",
-                    color = p.accent,
-                    fontSize = 13.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !loadingOlder, onClick = onLoadOlder).padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-        }
-        if (filtered.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (search.isBlank()) "暂无轨迹" else "没有匹配的轨迹", color = p.textTertiary, fontSize = 13.sp)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                itemsIndexed(filtered, key = { _, item -> item.key }) { index, item ->
-                    val prevTurn = filtered.getOrNull(index - 1)?.turn
-                    if (showTurns && prevTurn != item.turn) {
-                        Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(4.dp).clip(CircleShape).background(p.borderL4))
-                            Spacer(Modifier.width(6.dp))
-                            Text("轮次 ${item.turn}", color = p.textCaption, fontSize = 10.5.sp)
-                            Spacer(Modifier.width(8.dp))
-                            Box(Modifier.weight(1f).height(1.dp).background(p.borderL2))
-                        }
-                    }
-                    TrajectoryRow(item = item, expanded = expanded[item.key] == true, onToggle = { expanded[item.key] = expanded[item.key] != true })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TrajectoryToggle(label: String, iconRes: Int, enabled: Boolean, onClick: () -> Unit) {
-    val p = LocalDshPalette.current
-    Row(
-        Modifier.height(28.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(iconRes), null, tint = if (enabled) p.textSecondary else p.textCaption, modifier = Modifier.size(12.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(label, color = if (enabled) p.textSecondary else p.textCaption, fontSize = 12.sp, fontWeight = if (enabled) FontWeight.Medium else FontWeight.Normal)
-    }
-}
-
-@Composable
-private fun TrajectoryRow(item: ChatTrajectoryItem, expanded: Boolean, onToggle: () -> Unit) {
-    val p = LocalDshPalette.current
-    val tile = when (item.kind) {
-        ChatTrajectoryKind.Reasoning -> p.accent.copy(alpha = 0.12f)
-        ChatTrajectoryKind.Context -> p.selector
-        ChatTrajectoryKind.Tool, ChatTrajectoryKind.SubCall -> p.warn.copy(alpha = 0.14f)
-    }
-    val tint = when (item.kind) {
-        ChatTrajectoryKind.Reasoning -> p.accent
-        ChatTrajectoryKind.Context -> p.textSecondary
-        ChatTrajectoryKind.Tool, ChatTrajectoryKind.SubCall -> p.warn
-    }
-    val icon = when (item.kind) {
-        ChatTrajectoryKind.Reasoning -> R.drawable.lucide_ic_sparkle
-        ChatTrajectoryKind.Context -> R.drawable.lucide_ic_context
-        ChatTrajectoryKind.Tool, ChatTrajectoryKind.SubCall -> R.drawable.lucide_ic_wrench
-    }
-    val detail = buildString {
-        if (item.detail.isNotBlank()) append(item.detail)
-        if (item.result.isNotBlank()) {
-            if (isNotEmpty()) append("\n\n")
-            append(item.result)
-        }
-        if (isEmpty() && item.isError) append("失败")
-    }
-    Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = ChatFoldSpec).clip(RoundedCornerShape(8.dp)).clickable { if (detail.isNotBlank()) onToggle() }.padding(vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(24.dp).clip(RoundedCornerShape(7.dp)).background(tile), contentAlignment = Alignment.Center) {
-                Icon(painterResource(icon), null, tint = tint, modifier = Modifier.size(13.dp))
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (item.detail.isBlank()) item.title else "${item.title} · ${item.detail}",
-                color = p.textPrimary,
-                fontSize = 12.5.sp,
-                lineHeight = 18.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (item.result.isNotBlank()) {
-                Spacer(Modifier.width(6.dp))
-                Text("→", color = p.textCaption, fontSize = 12.sp)
-                Spacer(Modifier.width(6.dp))
-                Text(item.result, color = if (item.isError) p.error else p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            }
-        }
-        if (expanded && detail.isNotBlank()) {
-            Text(
-                detail.take(6000),
-                color = p.textTertiary,
-                fontSize = 11.5.sp,
-                lineHeight = 17.sp,
-                fontFamily = DshCodeFontFamily,
-                modifier = Modifier.fillMaxWidth().padding(start = 32.dp, top = 4.dp).clip(RoundedCornerShape(8.dp)).background(p.selector).padding(horizontal = 8.dp, vertical = 6.dp),
-            )
         }
     }
 }
