@@ -143,6 +143,8 @@ internal data class MobileBootstrap(
     val defaultPermission: String = "workspace-write",
     val presets: List<MobilePresetOption> = emptyList(),
     val defaultPreset: String = "ptc",
+    /** ui-conversation.busyEnter：运行中 Enter/发送按钮的默认投递方式（queue / steer）。 */
+    val busyEnter: String = "queue",
 )
 
 internal fun mobilePermissionLabel(value: String, options: List<MobilePermissionOption>): String {
@@ -159,6 +161,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
     var themeMode = DshThemeMode.System
     var defaultPermission = "workspace-write"
     var defaultPreset = "ptc"
+    var busyEnter = "queue"
     runCatching {
         val root = JSONObject(activity.rpcRaw("settings/describe", "{}"))
         val namespaces = root.optJSONArray("namespaces") ?: JSONArray()
@@ -174,6 +177,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
                 }
                 "permission" -> value.optString("defaultPreset").takeIf { it.isNotBlank() }?.let { defaultPermission = it }
                 "agent-preset-registry" -> value.optString("selectedDefault").takeIf { it.isNotBlank() }?.let { defaultPreset = it }
+                "ui-conversation" -> busyEnter = normalizeBusyEnter(value.optString("busyEnter"))
             }
         }
     }
@@ -268,7 +272,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
         }
         presets = parsed
     }
-    return MobileBootstrap(themeMode, groups, defaultModel, permissions, defaultPermission, presets, defaultPreset)
+    return MobileBootstrap(themeMode, groups, defaultModel, permissions, defaultPermission, presets, defaultPreset, busyEnter)
 }
 
 // ── 根壳 ────────────────────────────────────────────────────────────────
@@ -499,6 +503,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                 onOpenJobs = { jobsOpen = true },
                                 onSessionsRefresh = { refresh() },
                                 onToast = { showToast(it) },
+                                busyEnter = bootstrap.busyEnter,
                                 onSessionModel = { provider, model, effort ->
                                     val resolved = resolveMobileModelChoice(bootstrap.modelGroups, provider, model, effort)
                                     if (resolved != null && (modelChoice?.provider != resolved.provider || modelChoice?.model != resolved.model || modelChoice?.effort != resolved.effort)) {
@@ -1081,6 +1086,7 @@ internal fun MobileComposer(
     sending: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    sendLabelForBusy: String = "发送",
     onVoice: () -> Unit = {},
     showModelBadge: Boolean = true,
     modifier: Modifier = Modifier,
@@ -1148,6 +1154,7 @@ internal fun MobileComposer(
             MobIconButton(R.drawable.lucide_ic_mic, "语音输入", onVoice, size = 30.dp, iconSize = 16.dp, tint = p.textSecondary)
             Spacer(Modifier.width(3.dp))
             val stopMode = running && !hasDraft
+            val sendLabel = if (running && hasDraft) sendLabelForBusy else "发送"
             val sendBg by animateColorAsState(
                 targetValue = if (stopMode || hasDraft) p.infoFill else p.infoFill.copy(alpha = 0.38f),
                 animationSpec = tween(100),
@@ -1162,7 +1169,7 @@ internal fun MobileComposer(
                 if (sending && !stopMode) {
                     CircularProgressIndicator(color = p.onAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                 } else {
-                    Icon(painterResource(if (stopMode) R.drawable.lucide_ic_square else R.drawable.lucide_ic_arrow_up), if (stopMode) "停止" else "发送", tint = p.onAccent, modifier = Modifier.size(16.dp))
+                    Icon(painterResource(if (stopMode) R.drawable.lucide_ic_square else R.drawable.lucide_ic_arrow_up), if (stopMode) "停止" else sendLabel, tint = p.onAccent, modifier = Modifier.size(16.dp))
                 }
             }
         }

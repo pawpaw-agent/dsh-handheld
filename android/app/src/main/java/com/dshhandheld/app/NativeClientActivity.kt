@@ -93,6 +93,10 @@ class NativeClientActivity : ComponentActivity() {
     var clientGeneration by mutableIntStateOf(0)
         private set
 
+    /** 客户端重建代数：并发 401 只允许第一个失败请求真正换票/重建，其余请求复用新客户端重试。 */
+    @Volatile
+    private var clientEpoch = 0
+
     override fun onStart() {
         super.onStart()
         // 原生页也是前台可见页面：计入 DshApp.visibleActivities，避免前台回合结束仍弹通知。
@@ -157,7 +161,11 @@ class NativeClientActivity : ComponentActivity() {
     }
 
     @Synchronized
-    private fun ensureClient(forceReconnect: Boolean = false): DshClient {
+    private fun ensureClient(forceReconnect: Boolean = false, expectedEpoch: Int? = null): DshClient {
+        if (forceReconnect && expectedEpoch != null && expectedEpoch != clientEpoch && client != null) {
+            // 同一批 401 里，另一个请求已经换票并重建了客户端：直接复用，不再重复刷新 token。
+            return client!!
+        }
         if (forceReconnect) {
             runCatching { client?.close() }
             client = null
@@ -176,6 +184,7 @@ class NativeClientActivity : ComponentActivity() {
         if (token.isEmpty()) throw IllegalStateException("还没有访问令牌，请先在连接屏连接一次")
         val created = DshClient.connect(base, token, "answer")
         client = created
+        clientEpoch++
         if (forceReconnect) {
             runOnUiThread { clientGeneration++ }
         }
@@ -200,12 +209,14 @@ class NativeClientActivity : ComponentActivity() {
     }
 
     private fun <T> authed(block: (DshClient) -> T): T {
+        val current = ensureClient()
+        val epoch = clientEpoch
         try {
-            return block(ensureClient())
+            return block(current)
         } catch (t: Throwable) {
             if (!isUnauthorized(t)) throw t
             DiagLog.w(NATIVE_TAG, "native: dsh API 会话失效（${t.message}），刷新 token 重建客户端后重试")
-            return block(ensureClient(forceReconnect = true))
+            return block(ensureClient(forceReconnect = true, expectedEpoch = epoch))
         }
     }
 
@@ -405,11 +416,49 @@ class NativeClientActivity : ComponentActivity() {
         )
     }
 
-    fun sendPrompt(sessionId: String, text: String): String =
-        authed { it.sessionPrompt(sessionId, text, "queue") }
+    fun sendPrompt(sessionId: String, text: String, mode: String = "queue"): String =
+        authed { it.sessionPrompt(sessionId, text, mode) }
 
     fun sendPromptContent(sessionId: String, contentJson: String, mode: String = "queue"): String =
         authed { it.sessionPromptContent(sessionId, contentJson, mode) }
+
+    /** 修改一条排队消息：edit / remove / steer（session/updateQueue）。 */
+    fun updateQueueItem(sessionId: String, itemId: String, actionJson: String): String = authed { c ->
+        val args = JSONObject().put(
+            "request",
+            JSONObject()
+                .put("sessionId", sessionId)
+                .put("itemId", itemId)
+                .put("action", JSONObject(actionJson)),
+        )
+        c.rpc("session/updateQueue", args.toString())
+    }
+
+    /** 读取会话当前 inbox projection（排队/待插话对账兜底）；不可用返回 null。 */
+    fun loadSessionInbox(sessionId: String): JSONObject? = authed { c ->
+        val args = JSONObject().put("request", JSONObject().put("sessionId", sessionId))
+        val root = JSONObject(c.rpc("session/projections", args.toString()))
+        val values = root.optJSONObject("values") ?: root
+        values.optJSONObject("inbox")
+    }
+
+    /** 读取「繁忙时的发送行为」（ui-conversation.busyEnter：queue / steer）；失败返回 null，由调用方保留已有值。 */
+    fun loadBusyEnterMode(): String? = try {
+        val root = JSONObject(rpcRaw("settings/describe", "{}"))
+        var mode = "queue"
+        val namespaces = root.optJSONArray("namespaces") ?: JSONArray()
+        for (i in 0 until namespaces.length()) {
+            val ns = namespaces.optJSONObject(i) ?: continue
+            if (ns.optString("ns") == "ui-conversation") {
+                val value = ns.optJSONObject("value") ?: continue
+                mode = normalizeBusyEnter(value.optString("busyEnter"))
+                break
+            }
+        }
+        mode
+    } catch (_: Throwable) {
+        null
+    }
 
     fun uploadFile(sessionId: String, dataBase64: String, name: String): String = authed { c ->
         val response = JSONObject(c.fileUpload(sessionId, dataBase64, name))

@@ -60,6 +60,8 @@ internal data class ChatRow(
     // 助手消息尾部的用量（Turn 尾操作行显示「用量 N tok」）
     val usageTotal: Long? = null,
     val usageOutput: Long? = null,
+    // 持久用户消息 id（用于对账 inbox next-step 待插话消息，避免 durable 到达后重复显示）
+    val messageId: String = "",
     // slash 指令生命周期（command/run ↔ command/done 按 commandId 配对）
     val commandId: String = "",
     val commandName: String = "",
@@ -98,6 +100,28 @@ internal data class ChatStats(
         }
 }
 
+/** 排队消息 / 待插话消息里的一段附件（用于队列条与待插话气泡预览）。 */
+internal data class QueuedAttachment(val kind: String, val name: String, val bytes: Long = -1L)
+
+/** inbox 里一条待处理用户输入（next-turn = 排队；next-step = 已插话待下一步消费）。 */
+internal data class QueuedInput(
+    val id: String,
+    val text: String,
+    val editable: Boolean,
+    val images: List<NativeImageRef> = emptyList(),
+    val files: List<NativeFileAttachment> = emptyList(),
+    val attachments: List<QueuedAttachment> = emptyList(),
+    val sourceKind: String = "",
+    val sourceRpcId: String = "",
+) {
+    /** 队列条预览：优先文本，否则列出附件（与 web queue dock 的 preview 对应）。 */
+    val preview: String
+        get() = text.ifBlank {
+            attachments.joinToString(" · ") { it.name.ifBlank { if (it.kind == "image") "图片" else "文件" } }
+                .ifBlank { "（空消息）" }
+        }
+}
+
 internal data class ChatState(
     val rows: List<ChatRow> = emptyList(),
     val stats: ChatStats = ChatStats(),
@@ -107,7 +131,54 @@ internal data class ChatState(
     val modelId: String = "",
     val modelEffort: String = "",
     val backgroundJobs: Int = 0,
+    /** inbox next-turn：排队等下一轮发送的消息（queue dock）。 */
+    val queuedInputs: List<QueuedInput> = emptyList(),
+    /** inbox next-step：运行中已插话、等待下一步消费的用户消息（以 pending 气泡显示）。 */
+    val pendingSteering: List<QueuedInput> = emptyList(),
 )
+
+/** 把 inbox 里一条 wire UserMessage 解析成队列/待插话 UI 模型。 */
+internal fun parseQueuedInput(message: JSONObject): QueuedInput? {
+    val id = message.optString("id")
+    if (id.isBlank()) return null
+    val content = message.optJSONArray("content") ?: JSONArray()
+    val parsed = parseContent(message)
+    var allText = content.length() > 0
+    val attachments = ArrayList<QueuedAttachment>()
+    for (i in 0 until content.length()) {
+        val block = content.optJSONObject(i) ?: continue
+        val type = jsonText(block, "type")
+        if (type != "text") allText = false
+        if (type == "image" || type == "file") {
+            val attachment = block.optJSONObject("attachment")
+            if (attachment != null) {
+                attachments += QueuedAttachment(
+                    kind = type,
+                    name = jsonText(attachment, "name"),
+                    bytes = attachment.optLong("bytes", -1L),
+                )
+            }
+        }
+    }
+    val source = message.optJSONObject("source")
+    return QueuedInput(
+        id = id,
+        text = parsed.text,
+        editable = allText,
+        images = parsed.images,
+        files = parsed.files,
+        attachments = attachments,
+        sourceKind = jsonText(source, "kind"),
+        sourceRpcId = jsonText(source, "rpcId"),
+    )
+}
+
+/** ui-conversation.busyEnter 只认 steer，其余（缺失/未知）按 queue。 */
+internal fun normalizeBusyEnter(raw: String?): String = if (raw?.trim() == "steer") "steer" else "queue"
+
+/** 与 web resolveSubmitMode 的 enter 手势一致：仅运行中且偏好 steer 时走插话；空闲/关闭窗口回退 queue。 */
+internal fun resolvePromptMode(running: Boolean, busyEnter: String?): String =
+    if (running && normalizeBusyEnter(busyEnter) == "steer") "steer" else "queue"
 
 internal fun formatRunDuration(ms: Long): String {
     val total = max(0L, ms / 1000L)
@@ -614,6 +685,8 @@ internal class ChatAccumulator {
     private val turnStartTimes = HashMap<Int, Long>()
     private val stepStartTimes = HashMap<Pair<Int, Int>, Long>()
     private val activeJobs = LinkedHashSet<String>()
+    private val inboxTurn = ArrayList<JSONObject>()
+    private val inboxSteering = ArrayList<JSONObject>()
     private var openTurn = 0
     private var stats = ChatStats()
     private var hasProjectionTurns = false
@@ -636,14 +709,57 @@ internal class ChatAccumulator {
         applyRecord(record, live = true)
     }
 
+    /** 用 session/projections 的 inbox 值整体替换（发送/队列操作后的对账兜底）。 */
+    fun replaceInbox(inbox: JSONObject?) {
+        inboxTurn.clear()
+        inboxSteering.clear()
+        fillInboxList(inboxTurn, inbox?.optJSONArray("next-turn"))
+        fillInboxList(inboxSteering, inbox?.optJSONArray("next-step"))
+    }
+
+    private fun fillInboxList(target: ArrayList<JSONObject>, array: JSONArray?) {
+        if (array == null) return
+        for (i in 0 until array.length()) {
+            array.optJSONObject(i)?.let { target += it }
+        }
+    }
+
+    /** 实时 agent/inbox/spliced：与 Host inbox projection 的 fold 保持同一 splice 语义。 */
+    private fun applyInboxSplice(data: JSONObject) {
+        val list = when (data.optString("target")) {
+            "next-turn" -> inboxTurn
+            "next-step" -> inboxSteering
+            else -> return
+        }
+        val start = data.optInt("start", -1)
+        val removed = data.optInt("removedCount", 0)
+        if (start < 0 || start > list.size || removed < 0 || start + removed > list.size) return
+        repeat(removed) { list.removeAt(start) }
+        val inserted = data.optJSONArray("inserted") ?: return
+        val newItems = ArrayList<JSONObject>()
+        for (i in 0 until inserted.length()) {
+            inserted.optJSONObject(i)?.let { newItems += it }
+        }
+        list.addAll(start, newItems)
+    }
+
     fun state(): ChatState {
         val runningStart = if (openTurn != 0) {
             turnStartTimes[openTurn]?.takeIf { it > 0L } ?: lastPromptAt
         } else {
             lastPromptAt
         }
+        val rowsNow = rows.toList()
+        val durableUserIds = rowsNow.asSequence()
+            .filter { it.kind == ChatRowKind.User }
+            .map { it.messageId }
+            .filter { it.isNotBlank() }
+            .toHashSet()
+        val queued = inboxTurn.mapNotNull(::parseQueuedInput)
+        val steering = inboxSteering.mapNotNull(::parseQueuedInput)
+            .filter { it.sourceKind == "user" && it.id.isNotBlank() && it.id !in durableUserIds }
         return ChatState(
-            rows = rows.toList(),
+            rows = rowsNow,
             stats = stats,
             runningTurnStart = runningStart,
             lastPromptAt = lastPromptAt,
@@ -651,6 +767,8 @@ internal class ChatAccumulator {
             modelId = modelId,
             modelEffort = modelEffort,
             backgroundJobs = activeJobs.size,
+            queuedInputs = queued,
+            pendingSteering = steering,
         )
     }
 
@@ -691,6 +809,7 @@ internal class ChatAccumulator {
             val t = meta.optLong("lastPromptAt", 0L)
             if (t > 0L) lastPromptAt = max(lastPromptAt, t)
         }
+        values.optJSONObject("inbox")?.let { replaceInbox(it) }
     }
 
     private fun appendRow(row: ChatRow) {
@@ -843,6 +962,7 @@ internal class ChatAccumulator {
             "command/run" -> applyCommandRun(data, seq, time)
             "command/done" -> applyCommandDone(data, seq, time)
             "user/message" -> applyUserMessage(data, seq, time)
+            "agent/inbox/spliced" -> if (live) applyInboxSplice(data)
             "assistant/message" -> applyAssistantMessage(data, seq, time, live)
             "job/registered" -> {
                 val id = jsonText(data, "jobId")
@@ -882,7 +1002,7 @@ internal class ChatAccumulator {
         val turn = currentTurnFor(data)
         if (kind == "user" || kind == "user-question-reply") {
             if (parsed.text.isEmpty() && parsed.images.isEmpty() && parsed.files.isEmpty()) return
-            appendRow(ChatRow(key = "$seq:u", seq = seq, kind = ChatRowKind.User, time = time, turn = turn, text = parsed.text, images = parsed.images, files = parsed.files))
+            appendRow(ChatRow(key = "$seq:u", seq = seq, kind = ChatRowKind.User, time = time, turn = turn, text = parsed.text, images = parsed.images, files = parsed.files, messageId = data.optString("id")))
             lastPromptAt = max(lastPromptAt, time)
             return
         }
