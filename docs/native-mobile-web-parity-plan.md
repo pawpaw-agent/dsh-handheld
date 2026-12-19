@@ -222,6 +222,18 @@
 - 验证（AVD dsh-test x86_64 Android 15 深色）：`/` 面板、过滤 `/export`→下载日志、`+` 菜单两区；`/目标` 选中后补 `pause` → 光标正确 → 服务端执行 `/goal pause` 并返回错误卡片、草稿保留；`/export` 执行成功；无崩溃。
 - 未做/限制：`/compact`、`/feedback`、`/permission`、`/plan` 未在现有用户会话执行；带附件指令未点验；`@` 引用未实现；`/export` ZIP 下载未接；`/permission` 无预设弹层；未监听 `commands/change`；无 Compose 交互测试。
 
+## 追加：Markdown 图片展示对齐 Web imageButton/ImageLightbox（2026-12-19，fix/markdown-images-parity）
+
+用户确认「web 图片有两种展示方式」后要求对齐；在上一轮 `fix/markdown-images` 之上补齐三处：
+
+- **共享 lightbox**：`NativeChatComponents.ImageLightboxDialog(bitmap, alt, loading, onDismiss)` 从 `ChatImageLightbox` 抽出；Markdown 图片（组图与内联）点击不再走文件预览，而是全屏暗遮罩 + Fit + 右上关闭（`图片预览`/`关闭图片预览`），无保存/分享/打开方式；`MarkdownImageContext` 改为 `onOpenImage`，`NativeMobileChatScreen` 持有 `MarkdownLightboxImage?` 并在尾部渲染 Dialog；附件/工具图片继续复用；图片文件链接仍 `NativeFilePreviewDialog`，URL 仍浏览器。
+- **多图行内换行**：`splitMarkdownImageGroups` + `MarkdownSegment.Text/Images` 取代 `normalizeMarkdownImages`；纯图片行/同行多图成组，代码围栏、缩进、内联图与普通文本保留文本段；`MobileMarkdown` 在含图片组时按顺序拆成 Column（文本段 `MobileMarkdownBlock`，图片组 `MarkdownImageGroup`，段距 16dp/紧凑 4dp）；`MarkdownImageGroup` 用 FlowRow（水平 4dp；换行 16dp/紧凑 4dp），单张上限 360dp 高、640dp/内容列宽、圆角 12dp、点击 lightbox（1080×2400 → 162×360dp，并排两张、第三张换行）。
+- **失败/alt 回退**：图片组加载失败或不支持协议（`data:`/`dsh-resource://`）显示「图片无法预览 · alt」斜体 tertiary；无 `imageContext` 时退回 alt 斜体文本（空 alt 用 destination）；标签对齐 web locale（图片预览/图片无法预览/关闭图片预览）。
+- **测试**：`NativeMarkdownImagesTest` 6 项；新增 `NativeMarkdownImagesScreenshotTest` 2 项/2 基线（`markdown_images_light/dark.png`，有上下文失败回退 + 无上下文紧凑 alt 回退）；全量 99 项单测、golden verify、assemble、comments check 通过。
+- **模拟器**：当前会话加载更早历史后滚到「截图」段：三张图行内换行布局正确；点击首图纯 lightbox（无文件工具栏、关闭 X、返回关闭）正常；无崩溃。
+- **限制**：文字行内内联图片无失败 alt 回退、包在链接内也开 lightbox；不缓存；无桌面拖拽/缩放；空 alt 失败显示路径。
+
+
 ## 追加：会话页 Markdown 截图/图片渲染（2026-12-19，fix/markdown-images）
 
 用户反馈「会话页面看不见当前会话的截图」。web 通过 `pathImages` 把 Markdown 本地文件改写为图片并在消息内渲染/预览；原生 Mikepenz 默认 `NoOpImageTransformerImpl` 把 `![alt](path)` 丢弃，且连续图片行同处一段落时行内占位裁切。

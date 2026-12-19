@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -232,18 +233,15 @@ private fun ChatImageTile(
 }
 
 /** 全屏图片预览（web ImageLightbox）：适应屏幕、点击背景/左上关闭、返回键关闭。 */
+/** 共享全屏图片 lightbox（web ImageLightbox）：暗遮罩 + 居中 Fit + 右上关闭，点击遮罩/返回关闭；附件图与 Markdown 图片共用。 */
 @Composable
-internal fun ChatImageLightbox(
-    activity: NativeClientActivity,
-    sessionId: String,
-    ref: NativeImageRef,
+internal fun ImageLightboxDialog(
+    bitmap: ImageBitmap?,
+    alt: String,
+    loading: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val p = LocalDshPalette.current
-    var bitmap by remember(ref.attachmentJson) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(sessionId, ref.attachmentJson) {
-        bitmap = runCatching { activity.loadImage(sessionId, ref.attachmentJson) }.getOrNull()
-    }
     val alpha = remember { Animatable(0f) }
     LaunchedEffect(Unit) { alpha.animateTo(1f, tween(160, easing = FastOutSlowInEasing)) }
     Dialog(
@@ -261,15 +259,14 @@ internal fun ChatImageLightbox(
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
                 contentAlignment = Alignment.Center,
             ) {
-                val loaded = bitmap
-                if (loaded != null) {
+                if (bitmap != null) {
                     Image(
-                        bitmap = loaded.asImageBitmap(),
-                        contentDescription = ref.name.ifBlank { "图片预览" },
+                        bitmap = bitmap,
+                        contentDescription = alt.ifBlank { "图片预览" },
                         modifier = Modifier.fillMaxWidth().heightIn(max = 900.dp),
                         contentScale = ContentScale.Fit,
                     )
-                } else {
+                } else if (loading) {
                     CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
                 }
             }
@@ -285,6 +282,25 @@ internal fun ChatImageLightbox(
             )
         }
     }
+}
+
+@Composable
+internal fun ChatImageLightbox(
+    activity: NativeClientActivity,
+    sessionId: String,
+    ref: NativeImageRef,
+    onDismiss: () -> Unit,
+) {
+    var bitmap by remember(ref.attachmentJson) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(sessionId, ref.attachmentJson) {
+        bitmap = runCatching { activity.loadImage(sessionId, ref.attachmentJson) }.getOrNull()
+    }
+    ImageLightboxDialog(
+        bitmap = bitmap?.asImageBitmap(),
+        alt = ref.name.ifBlank { "图片预览" },
+        loading = bitmap == null,
+        onDismiss = onDismiss,
+    )
 }
 
 /** 回到底部浮动按钮：内部读 derived state，滚动时只重组本组件，不牵动整页。 */
