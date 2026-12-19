@@ -1427,55 +1427,111 @@ private fun MobilePickerDialog(
 }
 
 @Composable
-internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier) {
+internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact: Boolean = false) {
     val p = LocalDshPalette.current
     val colors = com.mikepenz.markdown.m3.markdownColor(
-        text = p.textPrimary,
+        text = if (compact) p.textTertiary else p.textPrimary,
         codeBackground = p.codeBg,
         inlineCodeBackground = p.inlineCodeBg,
         dividerColor = p.borderL2,
         tableBackground = Color.Transparent,
     )
-    val base = TextStyle(fontSize = 14.sp, lineHeight = 24.sp, color = p.textPrimary)
-    val typography = com.mikepenz.markdown.m3.markdownTypography(
-        h1 = TextStyle(fontSize = 21.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, color = p.textPrimary),
-        h2 = TextStyle(fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, color = p.textPrimary),
-        h3 = TextStyle(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, color = p.textPrimary),
-        h4 = TextStyle(fontSize = 14.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary),
-        h5 = TextStyle(fontSize = 14.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary),
-        h6 = TextStyle(fontSize = 13.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = p.textTertiary),
-        text = base,
-        paragraph = base,
-        ordered = base,
-        bullet = base,
-        list = base,
-        quote = base.copy(color = p.textPrimary),
-        code = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.sp, lineHeight = 19.sp, color = p.textPrimary),
-        inlineCode = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 22.sp, color = p.textPrimary),
-        table = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, color = p.textPrimary),
-        textLink = androidx.compose.ui.text.TextLinkStyles(
-            style = androidx.compose.ui.text.SpanStyle(color = p.link, fontWeight = FontWeight.Medium),
-        ),
-    )
+    val base = if (compact) {
+        TextStyle(fontSize = 13.sp, lineHeight = 20.sp, color = p.textTertiary)
+    } else {
+        TextStyle(fontSize = 14.sp, lineHeight = 24.sp, color = p.textPrimary)
+    }
+    val typography = if (compact) {
+        // web MarkdownText compact：13/20、继承 tertiary、标题 600、段落/引用/列表 4px 间距、链接继承色并带下划线。
+        val compactBase = base
+        com.mikepenz.markdown.m3.markdownTypography(
+            h1 = compactBase.copy(fontWeight = FontWeight.SemiBold),
+            h2 = compactBase.copy(fontWeight = FontWeight.SemiBold),
+            h3 = compactBase.copy(fontWeight = FontWeight.SemiBold),
+            h4 = compactBase.copy(fontWeight = FontWeight.SemiBold),
+            h5 = compactBase.copy(fontWeight = FontWeight.SemiBold),
+            h6 = compactBase.copy(fontWeight = FontWeight.SemiBold),
+            text = compactBase,
+            paragraph = compactBase,
+            ordered = compactBase,
+            bullet = compactBase,
+            list = compactBase,
+            quote = compactBase,
+            code = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.sp, lineHeight = 19.sp, color = p.textTertiary),
+            inlineCode = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 13.sp, lineHeight = 20.sp, color = p.textTertiary),
+            table = compactBase,
+            textLink = androidx.compose.ui.text.TextLinkStyles(
+                style = androidx.compose.ui.text.SpanStyle(
+                    color = p.textTertiary,
+                    textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+                ),
+            ),
+        )
+    } else {
+        com.mikepenz.markdown.m3.markdownTypography(
+            h1 = TextStyle(fontSize = 21.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, color = p.textPrimary),
+            h2 = TextStyle(fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, color = p.textPrimary),
+            h3 = TextStyle(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, color = p.textPrimary),
+            h4 = TextStyle(fontSize = 14.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary),
+            h5 = TextStyle(fontSize = 14.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary),
+            h6 = TextStyle(fontSize = 13.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = p.textTertiary),
+            text = base,
+            paragraph = base,
+            ordered = base,
+            bullet = base,
+            list = base,
+            quote = base.copy(color = p.textPrimary),
+            code = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.sp, lineHeight = 19.sp, color = p.textPrimary),
+            inlineCode = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 22.sp, color = p.textPrimary),
+            table = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, color = p.textPrimary),
+            textLink = androidx.compose.ui.text.TextLinkStyles(
+                style = androidx.compose.ui.text.SpanStyle(color = p.link, fontWeight = FontWeight.Medium),
+            ),
+        )
+    }
     // 对齐 web MarkdownText：块间距 16；列表上下由块间距承担、项间 6；标题上 32 下 16（ChatMarkdownHeading 补足）；引用左 14、2px 条。
-    val padding = com.mikepenz.markdown.model.markdownPadding(
-        block = 16.dp,
-        list = 0.dp,
-        listItemTop = 3.dp,
-        listItemBottom = 3.dp,
-        listIndent = 18.dp,
-        codeBlock = PaddingValues(horizontal = 22.dp, vertical = 8.dp),
-        blockQuote = PaddingValues(start = 14.dp, top = 0.dp, end = 0.dp, bottom = 0.dp),
-        blockQuoteText = PaddingValues(0.dp),
-        blockQuoteBar = PaddingValues.Absolute(left = 0.dp, top = 2.dp, right = 2.dp, bottom = 2.dp),
-    )
-    val dimens = com.mikepenz.markdown.model.markdownDimens(
-        dividerThickness = 0.5.dp,
-        codeBackgroundCornerSize = 16.dp,
-        blockQuoteThickness = 2.dp,
-        tableCellPadding = 10.dp,
-        tableCornerSize = 12.dp,
-    )
+    val padding = if (compact) {
+        com.mikepenz.markdown.model.markdownPadding(
+            block = 4.dp,
+            list = 0.dp,
+            listItemTop = 1.dp,
+            listItemBottom = 1.dp,
+            listIndent = 16.dp,
+            codeBlock = PaddingValues(0.dp),
+            blockQuote = PaddingValues(start = 8.dp, top = 0.dp, end = 0.dp, bottom = 0.dp),
+            blockQuoteText = PaddingValues(0.dp),
+            blockQuoteBar = PaddingValues.Absolute(left = 0.dp, top = 2.dp, right = 2.dp, bottom = 2.dp),
+        )
+    } else {
+        com.mikepenz.markdown.model.markdownPadding(
+            block = 16.dp,
+            list = 0.dp,
+            listItemTop = 3.dp,
+            listItemBottom = 3.dp,
+            listIndent = 18.dp,
+            codeBlock = PaddingValues(horizontal = 22.dp, vertical = 8.dp),
+            blockQuote = PaddingValues(start = 14.dp, top = 0.dp, end = 0.dp, bottom = 0.dp),
+            blockQuoteText = PaddingValues(0.dp),
+            blockQuoteBar = PaddingValues.Absolute(left = 0.dp, top = 2.dp, right = 2.dp, bottom = 2.dp),
+        )
+    }
+    val dimens = if (compact) {
+        com.mikepenz.markdown.model.markdownDimens(
+            dividerThickness = 0.5.dp,
+            codeBackgroundCornerSize = 12.dp,
+            blockQuoteThickness = 2.dp,
+            tableCellPadding = 6.dp,
+            tableCornerSize = 8.dp,
+        )
+    } else {
+        com.mikepenz.markdown.model.markdownDimens(
+            dividerThickness = 0.5.dp,
+            codeBackgroundCornerSize = 16.dp,
+            blockQuoteThickness = 2.dp,
+            tableCellPadding = 10.dp,
+            tableCornerSize = 12.dp,
+        )
+    }
     com.mikepenz.markdown.m3.Markdown(
         content = text,
         modifier = modifier.fillMaxWidth(),
@@ -1483,16 +1539,23 @@ internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier) {
         typography = typography,
         padding = padding,
         dimens = dimens,
-        components = com.mikepenz.markdown.compose.components.markdownComponents(
-            codeFence = { model -> ChatCodeFenceBlock(model, indented = false) },
-            codeBlock = { model -> ChatCodeFenceBlock(model, indented = true) },
-            heading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
-            heading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
-            heading3 = { model -> ChatMarkdownHeading(model, model.typography.h3) },
-            setextHeading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
-            setextHeading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
-            horizontalRule = { ChatMarkdownRule() },
-        ),
+        components = if (compact) {
+            com.mikepenz.markdown.compose.components.markdownComponents(
+                codeFence = { model -> ChatCodeFenceBlock(model, indented = false) },
+                codeBlock = { model -> ChatCodeFenceBlock(model, indented = true) },
+            )
+        } else {
+            com.mikepenz.markdown.compose.components.markdownComponents(
+                codeFence = { model -> ChatCodeFenceBlock(model, indented = false) },
+                codeBlock = { model -> ChatCodeFenceBlock(model, indented = true) },
+                heading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
+                heading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
+                heading3 = { model -> ChatMarkdownHeading(model, model.typography.h3) },
+                setextHeading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
+                setextHeading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
+                horizontalRule = { ChatMarkdownRule() },
+            )
+        },
     )
 }
 

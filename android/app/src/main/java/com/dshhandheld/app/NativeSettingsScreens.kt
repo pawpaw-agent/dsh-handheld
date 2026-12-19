@@ -282,6 +282,25 @@ private val BUSY_ENTER_OPTIONS = listOf(
     SelectOptionUi("steer", "插话发送"),
 )
 
+// 思考过程机器翻译（web experimental cot-translation bundle；默认 bing + auto=界面语言）
+private val COT_TARGET_LANGUAGE_OPTIONS = listOf(
+    SelectOptionUi("auto", "跟随界面 (auto)"),
+    SelectOptionUi("zh", "中文 (zh)"),
+    SelectOptionUi("en", "English (en)"),
+    SelectOptionUi("ja", "日本語 (ja)"),
+)
+
+private fun cotProviderLabel(value: String): String = when (value) {
+    "bing" -> "Bing"
+    "google" -> "Google"
+    "deepseek-account" -> "DeepSeek Flash · 账号（付费）"
+    "deepseek-official" -> "DeepSeek Flash · 官方 API（付费）"
+    else -> value.ifBlank { "未配置" }
+}
+
+private fun cotLanguageLabel(value: String): String =
+    COT_TARGET_LANGUAGE_OPTIONS.firstOrNull { it.value == value }?.label ?: value.ifBlank { "auto" }
+
 // ── 通用小工具 ──────────────────────────────────────────────────────────
 
 private fun errorText(t: Throwable?): String {
@@ -727,6 +746,7 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
     var hasDocument by mutableStateOf(false)
     var namespaces by mutableStateOf<Map<String, JSONObject>>(emptyMap())
     var savingNamespaces by mutableStateOf<Set<String>>(emptySet())
+    var cotTranslationConfig by mutableStateOf<NativeCotTranslationConfig?>(null)
 
     var modelsLoading by mutableStateOf(false)
     var modelsLoaded by mutableStateOf(false)
@@ -819,6 +839,18 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
             launch { loadPresets() }
             launch { refreshAccount() }
             launch { loadAnySearch() }
+            launch { loadCotTranslationLimits() }
+        }
+    }
+
+    /** 思考过程机器翻译的 Host 限制/可用服务（插件未启用时返回 null；设置页仍可按命名空间隐藏）。 */
+    suspend fun loadCotTranslationLimits() {
+        cotTranslationConfig = try {
+            rpcIo(activity, "cotTranslation/limits").getOrNull()?.let(::parseCotTranslationLimits)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -845,30 +877,48 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
                 val current = namespaces[ns]
                 val revision = current?.let { if (it.has("revision") && !it.isNull("revision")) it.optLong("revision", 0L) else null }
                 val raw = rpcIo(activity, method, build(revision))
-                if (raw.isFailure) return WriteResult(false, null, errorText(raw.exceptionOrNull()))
-                val envelope = parseObjectOrNull(raw.getOrThrow()) ?: return WriteResult(false, null, "无法解析设置响应")
-                if (envelope.optBoolean("ok", false)) {
-                    val view = envelope.optJSONObject("value")
-                    if (view != null) namespaces = namespaces + (ns to view)
-                    return WriteResult(true, view, "")
-                }
-                val err = envelope.optJSONObject("error")
-                val code = jsonText(err, "code")
-                val msg = jsonText(err, "message")
-                val conflict = code == "settings/conflict" || msg.contains("conflict", true) || msg.contains("SETTINGS_CONFLICT", true)
-                if (conflict && !retried) {
-                    retried = true
-                    try {
-                        loadDescribe()
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        return WriteResult(false, null, "设置已在别处更新，重读失败：" + errorText(t))
+                if (raw.isFailure) {
+                    val message = errorText(raw.exceptionOrNull())
+                    if (message.contains("conflict", true) && !retried) {
+                        retried = true
+                        try {
+                            loadDescribe()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            return WriteResult(false, null, "设置已在别处更新，重读失败：" + errorText(t))
+                        }
+                        if (!namespaces.containsKey(ns)) return WriteResult(false, null, "设置已在别处更新，且当前设置项不可用")
+                        continue
                     }
-                    if (!namespaces.containsKey(ns)) return WriteResult(false, null, "设置已在别处更新，且当前设置项不可用")
-                    continue
+                    return WriteResult(false, null, message)
                 }
-                return WriteResult(false, null, msg.ifBlank { code.ifBlank { "保存失败" } })
+                val body = parseObjectOrNull(raw.getOrThrow()) ?: return WriteResult(false, null, "无法解析设置响应")
+                // Host Remote 的 rpcRaw 已解开 server-response：settings/mutate|update 直接返回 namespace view。
+                // 兼容旧式 {ok,value} envelope；冲突错误通常由 rpcRaw 抛出（含 settings/conflict）。
+                val isEnvelope = body.has("ok") && !body.isNull("ok")
+                if (isEnvelope && !body.optBoolean("ok", false)) {
+                    val err = body.optJSONObject("error")
+                    val code = jsonText(err, "code")
+                    val msg = jsonText(err, "message")
+                    val conflict = code == "settings/conflict" || msg.contains("conflict", true) || msg.contains("SETTINGS_CONFLICT", true)
+                    if (conflict && !retried) {
+                        retried = true
+                        try {
+                            loadDescribe()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            return WriteResult(false, null, "设置已在别处更新，重读失败：" + errorText(t))
+                        }
+                        if (!namespaces.containsKey(ns)) return WriteResult(false, null, "设置已在别处更新，且当前设置项不可用")
+                        continue
+                    }
+                    return WriteResult(false, null, msg.ifBlank { code.ifBlank { "保存失败" } })
+                }
+                val view = if (isEnvelope) body.optJSONObject("value") else body
+                if (view != null) namespaces = namespaces + (ns to view)
+                return WriteResult(true, view, "")
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -2746,6 +2796,12 @@ private fun GeneralPage(
     val foldedReplies = state.textValue("ui-chat", listOf("foldedReplies")).ifBlank { "all" }
     val performanceUsage = state.textValue("ui-chat", listOf("performanceUsage")).ifBlank { "detailed" }
     val busyEnter = state.textValue("ui-conversation", listOf("busyEnter")).ifBlank { "queue" }
+    val cotNs = state.hasNamespace("cot-translation")
+    val cotConfig = state.cotTranslationConfig
+    val cotProvider = cotConfig?.provider ?: state.textValue("cot-translation", listOf("provider")).ifBlank { "bing" }
+    val cotTarget = cotConfig?.targetLanguage ?: state.textValue("cot-translation", listOf("targetLanguage")).ifBlank { "auto" }
+    val cotProviderOptions = cotConfig?.availableProviders.orEmpty().map { SelectOptionUi(it, cotProviderLabel(it)) }
+    val cotLanguageOptions = if (COT_TARGET_LANGUAGE_OPTIONS.any { it.value == cotTarget }) COT_TARGET_LANGUAGE_OPTIONS else COT_TARGET_LANGUAGE_OPTIONS + SelectOptionUi(cotTarget, cotLanguageLabel(cotTarget))
 
     fun choose(ns: String, path: String, title: String, options: List<SelectOptionUi>, current: String, successPrefix: String) {
         onOpenSelect(SelectDialogState(
@@ -2857,6 +2913,58 @@ private fun GeneralPage(
                     onClick = { choose("ui-conversation", "busyEnter", "繁忙时的发送行为", BUSY_ENTER_OPTIONS, busyEnter, "已切换为：") },
                     enabled = state.writable,
                 )
+                if (cotNs) {
+                    SettingsDivider()
+                    SettingsSelectRow(
+                        title = "思考过程机器翻译",
+                        description = "展开思考内容时发送给所选翻译服务；可能包含私有代码或对话细节（可在 Web 插件页查看完整说明）",
+                        value = cotProviderLabel(cotProvider),
+                        onClick = {
+                            onOpenSelect(SelectDialogState(
+                                title = "翻译服务",
+                                options = cotProviderOptions,
+                                selected = cotProvider,
+                                onChoose = { value ->
+                                    scope.launch {
+                                        val err = state.writeSet("cot-translation", listOf("provider"), value)
+                                        if (err != null) {
+                                            toast("保存失败：" + err)
+                                        } else {
+                                            toast("已切换翻译服务：" + cotProviderLabel(value))
+                                            state.loadCotTranslationLimits()
+                                        }
+                                    }
+                                },
+                            ))
+                        },
+                        enabled = state.writable && cotProviderOptions.isNotEmpty(),
+                    )
+                    SettingsDivider()
+                    SettingsSelectRow(
+                        title = "思考翻译目标语言",
+                        description = "auto 使用界面语言；原生界面为中文，可选择常用语言代码",
+                        value = cotLanguageLabel(cotTarget),
+                        onClick = {
+                            onOpenSelect(SelectDialogState(
+                                title = "目标语言",
+                                options = cotLanguageOptions,
+                                selected = cotTarget,
+                                onChoose = { value ->
+                                    scope.launch {
+                                        val err = state.writeSet("cot-translation", listOf("targetLanguage"), value)
+                                        if (err != null) {
+                                            toast("保存失败：" + err)
+                                        } else {
+                                            toast("思考翻译目标语言：" + cotLanguageLabel(value))
+                                            state.loadCotTranslationLimits()
+                                        }
+                                    }
+                                },
+                            ))
+                        },
+                        enabled = state.writable,
+                    )
+                }
                 if (state.hasNamespace("action-cards")) {
                     SettingsDivider()
                     SettingsBoundSwitch(
