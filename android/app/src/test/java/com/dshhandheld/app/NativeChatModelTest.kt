@@ -261,6 +261,80 @@ class NativeChatModelTest {
     }
 
     @Test
+    fun userContentParsesFileAttachmentsWithoutPlaceholderText() {
+        val content = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", "see attached"))
+            .put(JSONObject().put("type", "image").put("attachment", JSONObject().put("attachmentId", "a1").put("name", "shot.png")))
+            .put(JSONObject().put("type", "file").put("attachment", JSONObject().put("attachmentId", "f1").put("name", "report.pdf").put("bytes", 2048)))
+        val records = JSONArray().put(
+            rec("user/message", 1, 1000, JSONObject().put("source", JSONObject().put("kind", "user")).put("content", content)),
+        )
+        val row = parseChatSnapshot(records, null).state().rows.single()
+        assertEquals("see attached", row.text)
+        assertEquals(1, row.images.size)
+        assertEquals("shot.png", row.images.single().name)
+        assertEquals(listOf(NativeFileAttachment("report.pdf", 2048)), row.files)
+        assertFalse(row.text.contains("[文件]"))
+
+        // 旧数据缺 attachment 时回退到 [文件] 占位，不崩溃
+        val legacy = JSONArray().put(
+            rec("user/message", 2, 1100, JSONObject().put("source", JSONObject().put("kind", "user")).put("content", JSONArray().put(JSONObject().put("type", "file")))),
+        )
+        assertEquals("[文件]", parseChatSnapshot(legacy, null).state().rows.single().text)
+    }
+
+    @Test
+    fun attachmentNameAndSizeLabelsMatchWebRules() {
+        assertEquals("TXT", fileExtensionLabel("ui-test-file.txt"))
+        assertEquals("GZ", fileExtensionLabel("archive.tar.gz"))
+        assertEquals("", fileExtensionLabel("README"))
+        assertEquals("", fileExtensionLabel(".hidden"))
+        assertEquals("0B", formatAttachmentSize(0))
+        assertEquals("512B", formatAttachmentSize(512))
+        assertEquals("1.0KB", formatAttachmentSize(1024))
+        assertEquals("10KB", formatAttachmentSize(10 * 1024))
+        assertEquals("1.0MB", formatAttachmentSize(1024L * 1024L))
+        assertEquals("1.5GB", formatAttachmentSize(3L * 1024L * 1024L * 512L))
+    }
+
+    @Test
+    fun turnTailsProjectOneActionsRowPerClosedTurn() {
+        fun row(key: String, seq: Long, kind: ChatRowKind, turn: Int, text: String = "", usage: Long? = null, time: Long = 0L, closed: Boolean = false, endTime: Long = 0L) =
+            ChatRow(key = key, seq = seq, kind = kind, turn = turn, text = text, usageTotal = usage, time = time, turnClosed = closed, turnEndTime = endTime)
+        val rows = listOf(
+            row("u1", 1, ChatRowKind.User, 1, text = "q1"),
+            row("h1", 2, ChatRowKind.TurnHeader, 1, closed = true, endTime = 900),
+            row("a1", 3, ChatRowKind.Assistant, 1, text = "draft", usage = 10, time = 500),
+            row("a2", 4, ChatRowKind.Assistant, 1, text = "final", usage = 20, time = 800),
+            // 运行中的 turn 2：不产出 tail，且让 turn 1 的分支不可用（有后续内容）
+            row("u2", 5, ChatRowKind.User, 2, text = "q2"),
+            row("h2", 6, ChatRowKind.TurnHeader, 2),
+        )
+        val open = deriveTurnTails(rows)
+        assertEquals(setOf("a2"), open.keys)
+        val t1 = open.getValue("a2")
+        assertEquals(1, t1.turn)
+        assertEquals("final", t1.text)
+        assertEquals(20L, t1.usageTotal)
+        assertEquals(800L, t1.time)
+        assertFalse(t1.branchable)
+
+        // 工具行结尾的关闭 Turn：tail 挂在最后一行之后，文本/用量取最后一条 assistant 回复
+        val closed = rows.dropLast(2) + listOf(
+            row("t1", 7, ChatRowKind.Tool, 1),
+            row("h2", 8, ChatRowKind.TurnHeader, 2, closed = true, endTime = 1400),
+            row("a3", 9, ChatRowKind.Assistant, 2, text = "answer 2", usage = 30, time = 1300),
+        )
+        val tails = deriveTurnTails(closed)
+        assertEquals(setOf("t1", "a3"), tails.keys)
+        assertEquals("final", tails.getValue("t1").text)
+        assertFalse(tails.getValue("t1").branchable)
+        assertEquals("answer 2", tails.getValue("a3").text)
+        assertEquals(30L, tails.getValue("a3").usageTotal)
+        assertTrue(tails.getValue("a3").branchable)
+    }
+
+    @Test
     fun backgroundJobsTrackedFromRegistrationAndSettlement() {
         val acc = parseChatSnapshot(JSONArray(), null)
         acc.applyLive(rec("job/registered", 1, 100, JSONObject().put("jobId", "j1")))
