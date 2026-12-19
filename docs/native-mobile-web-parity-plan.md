@@ -222,6 +222,16 @@
 - 验证（AVD dsh-test x86_64 Android 15 深色）：`/` 面板、过滤 `/export`→下载日志、`+` 菜单两区；`/目标` 选中后补 `pause` → 光标正确 → 服务端执行 `/goal pause` 并返回错误卡片、草稿保留；`/export` 执行成功；无崩溃。
 - 未做/限制：`/compact`、`/feedback`、`/permission`、`/plan` 未在现有用户会话执行；带附件指令未点验；`@` 引用未实现；`/export` ZIP 下载未接；`/permission` 无预设弹层；未监听 `commands/change`；无 Compose 交互测试。
 
+## 追加：图片预览去掉底栏三按钮（2026-12-19，fix/image-preview-actions）
+
+用户反馈「打开图片不要下面的三个按钮」。PR #58 已将 Markdown/附件/工具图片改为纯 lightbox（无底栏按钮）；本轮补齐文件预览（`NativeFilePreviewDialog`）中的图片类型：
+
+- `NativeFilePreviewContent` 在 `kind == PreviewKind.IMAGE` 时不渲染 `PreviewActionBar`（保存/分享/打开方式）与操作反馈状态行；标题栏（返回/重载/文件名/「图片 · 大小」）和 Bitmap 展示不变；文本/代码/Markdown/二进制/加载失败预览的底栏保持原样。
+- 测试：`:app:testDebugUnitTest`、`:app:verifyRoborazziDebug`、`:app:assembleDebug`、comments check 全过（99 项单测不变）。
+- 模拟器：工作区文件搜索 `cot_reasoning_light.png` → 打开图片预览，确认底部无保存/分享/打开方式；README 预览（Markdown 文件）仍有底栏三按钮，无崩溃。
+- 手机 `100.69.165.113:35911` 仍连接超时，PR #58/#59 未安装；等设备上线后补装。
+
+
 ## 追加：Markdown 图片展示对齐 Web imageButton/ImageLightbox（2026-12-19，fix/markdown-images-parity）
 
 用户确认「web 图片有两种展示方式」后要求对齐；在上一轮 `fix/markdown-images` 之上补齐三处：

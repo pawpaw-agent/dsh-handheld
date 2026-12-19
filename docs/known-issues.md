@@ -90,6 +90,9 @@
   - 测试/验证：`NativeMarkdownImagesTest` 扩为 6 项（连续行成组、同行多图、空行分隔两组、内联/代码围栏留在文本段、普通文本、路径解析/不支持协议/alt 回退）；新增 `NativeMarkdownImagesScreenshotTest` 2 项/2 基线 `markdown_images_light/dark.png`（有上下文失败显示「图片无法预览 · alt」；无上下文紧凑 alt 回退；golden 已查看）；全量单测 99 项、`:app:verifyRoborazziDebug`、`:app:assembleDebug`、comments check 通过。
   - 模拟器复验（AVD dsh-test x86_64 Android 15 深色，较长的当前会话需「加载更早」）：上一条最终回答「截图」段三张图按 web 布局显示——前两张 162×360dp 并排（水平间距 4dp=11px），第三张换到下一行（垂直间距 16dp=42px）；点击首图打开纯 lightbox（scrim 覆盖聊天、图片居中、右上 X，无保存/分享/打开方式；可访问名 `思考过程中文译文`/`图片预览`/`关闭图片预览`）；返回键关闭回到会话；无崩溃。
   - 限制/未做：文字行内内联图片无失败 alt 回退；图片包在链接里（web 不挂 lightbox）点击仍开 lightbox；不落本地缓存；桌面拖拽图片未实现；lightbox 无缩放/旋转（web 同样只有关闭）；空 alt 失败时显示路径。
+- **图片打开移除底栏三按钮（2026-12-19，fix/image-preview-actions）**：用户反馈「打开图片不要下面的三个按钮」。PR #58 已把 Markdown/附件/工具图片改为纯 lightbox、不再有文件工具栏；本轮继续覆盖 `NativeFilePreviewDialog` 的图片类型：`NativeFilePreviewContent` 在 `PreviewKind.IMAGE` 时不渲染 `PreviewActionBar`（保存/分享/打开方式）与操作反馈状态行，仍保留标题栏（返回/重载/标题/「图片 · 大小」）与图片展示；文本/代码/Markdown/二进制/加载失败预览的底栏不变。
+  - 验证：`:app:testDebugUnitTest`、`:app:verifyRoborazziDebug`、`:app:assembleDebug`、comments check 通过；模拟器打开图片文件链接（文件预览）确认底部无保存/分享/打开方式三个按钮；无崩溃。
+  - 说明：Markdown 图片与附件图片仍走纯 lightbox（PR #58），文件预览里的图片现在也没有底栏按钮；手机 `100.69.165.113:35911` 连接超时，PR #58 与 #59 尚未安装到手机。
 - **按用户要求移除轨迹视图 + 不做状态栏退避（2026-12-19）**：
   - 会话页：移除「轨迹」视图、整条视图 tabs（仅剩对话，不再保留空 tab 栏）与视图 `…` 菜单；同时移除 `ChatTrajectoryKind`/`ChatTrajectoryItem`、模型里的轨迹累积与 `ChatState.trajectory`，`NativeChatModelTest` 去掉轨迹断言（仍 7 项）；聊天页结构简化为「顶栏 → 对话列表 → 错误条/接管卡或 composer → 统计条」。
   - 全屏：`NativeClientActivity` 增加与连接屏 `MainActivity` 相同的 `applyImmersive()`（隐藏状态栏/导航栏，`onWindowFocusChanged` 自动恢复，保留老系统 `systemUiVisibility` 兜底）；根壳改为 `windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))`，去掉顶部状态栏退避空白，仍保留底部与键盘 IME 避让。
