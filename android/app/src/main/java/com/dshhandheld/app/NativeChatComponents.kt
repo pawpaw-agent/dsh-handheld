@@ -343,14 +343,29 @@ internal fun ChatTurnActionsRow(
     onCopy: (String) -> Unit,
     onBranch: () -> Unit,
     onBranchUnavailable: () -> Unit,
-    onFeedback: () -> Unit,
+    feedbackRating: String? = null,
+    onFeedback: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
     Row(modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
         ChatCopyIconButton(text = tail.text, onCopy = onCopy, size = 28.dp, iconSize = 15.dp)
-        MobIconButton(R.drawable.lucide_ic_like, "有帮助", onFeedback, size = 28.dp, iconSize = 15.dp, tint = p.textTertiary)
-        MobIconButton(R.drawable.lucide_ic_dislike, "没帮助", onFeedback, size = 28.dp, iconSize = 15.dp, tint = p.textTertiary)
+        MobIconButton(
+            iconRes = R.drawable.lucide_ic_like,
+            contentDescription = if (feedbackRating == "positive") "取消标记" else "好的回答",
+            onClick = { onFeedback("positive") },
+            size = 28.dp,
+            iconSize = 15.dp,
+            tint = if (feedbackRating == "positive") p.accent else p.textTertiary,
+        )
+        MobIconButton(
+            iconRes = R.drawable.lucide_ic_dislike,
+            contentDescription = if (feedbackRating == "negative") "取消标记" else "有问题的回答",
+            onClick = { onFeedback("negative") },
+            size = 28.dp,
+            iconSize = 15.dp,
+            tint = if (feedbackRating == "negative") p.accent else p.textTertiary,
+        )
         MobIconButton(
             iconRes = R.drawable.lucide_ic_branch,
             contentDescription = if (tail.branchable) "在新对话中分支" else "仅可从已完成轮次的最后一条消息分支",

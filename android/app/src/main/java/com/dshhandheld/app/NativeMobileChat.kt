@@ -147,6 +147,8 @@ internal fun NativeMobileChatScreen(
     LaunchedEffect(session.title) {
         if (session.title.isNotBlank() && title != session.title) title = session.title
     }
+    var feedbackItems by remember(session.sessionId) { mutableStateOf<Map<String, NativeMessageFeedbackItem>>(emptyMap()) }
+    var feedbackTarget by remember(session.sessionId) { mutableStateOf<NativeFeedbackTarget?>(null) }
     var acc by remember(session.sessionId) { mutableStateOf<ChatAccumulator?>(null) }
     var olderRows by remember(session.sessionId) { mutableStateOf<List<ChatRow>>(emptyList()) }
     var chatState by remember(session.sessionId) { mutableStateOf(ChatState()) }
@@ -155,6 +157,14 @@ internal fun NativeMobileChatScreen(
     var running by remember(session.sessionId) { mutableStateOf(session.running) }
     // 与 Web 端一致：除 follow 流内的 turn/start|end 外，也消费 App 级 api-session/status，
     // 这样即使当前 follow 流重连/漏事件，手机上的运行中指示也能跟 Host/Web 对齐。
+    LaunchedEffect(session.sessionId, activity) {
+        val raw = withContext(Dispatchers.IO) {
+            runCatching { activity.messageFeedbackList(session.sessionId) }.getOrNull()
+        }
+        val items = raw?.let(::parseMessageFeedbackList)
+        if (items != null) feedbackItems = items.associateBy { it.messageId }
+    }
+
     val hostSessionEvents = remember(activity) { (activity.application as? DshApp)?.hostSessionEvents }
     LaunchedEffect(hostSessionEvents, session.sessionId) {
         hostSessionEvents?.collect { event ->
@@ -165,6 +175,39 @@ internal fun NativeMobileChatScreen(
     }
     var eventsClientId by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var pending by remember(session.sessionId) { mutableStateOf<List<NativeInteraction>>(emptyList()) }
+    // 与 Web 一致：点击已记录的同一评级即撤回；其他情况打开反馈弹窗（切换评级会替换当前项）。
+    fun handleMessageFeedback(messageId: String, rating: String) {
+        if (messageId.isBlank()) {
+            onToast("这条消息不支持反馈")
+            return
+        }
+        val current = feedbackItems[messageId]
+        if (current?.rating == rating) {
+            scope.launch {
+                val raw = withContext(Dispatchers.IO) {
+                    runCatching { activity.messageFeedbackDelete(session.sessionId, messageId, current.version) }.getOrNull()
+                }
+                if (raw == null) {
+                    onToast("反馈保存失败")
+                    return@launch
+                }
+                val result = parseMessageFeedbackDelete(raw)
+                if (result.ok) {
+                    feedbackItems = feedbackItems - messageId
+                    onToast("已取消标记")
+                } else {
+                    if (result.errorCode == "version-conflict") {
+                        val latest = result.current
+                        feedbackItems = if (latest != null) feedbackItems + (messageId to latest) else feedbackItems - messageId
+                    }
+                    onToast(feedbackErrorMessage(result.errorCode))
+                }
+            }
+        } else {
+            feedbackTarget = NativeFeedbackTarget(messageId, rating)
+        }
+    }
+
     var hasMore by remember(session.sessionId) { mutableStateOf(false) }
     var oldestSeq by remember(session.sessionId) { mutableStateOf<Long?>(null) }
     var loadingOlder by remember(session.sessionId) { mutableStateOf(false) }
@@ -1014,7 +1057,8 @@ internal fun NativeMobileChatScreen(
                                 onCopy = { copyText("消息", it) },
                                 onBranch = { forkSession() },
                                 onBranchUnavailable = { onToast("仅可从已完成轮次的最后一条消息分支") },
-                                onFeedback = { onToast("消息反馈暂未接入") },
+                                feedbackRating = feedbackItems[entry.tail.messageId]?.rating,
+                                onFeedback = { rating -> handleMessageFeedback(entry.tail.messageId, rating) },
                                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
                             )
                         }
@@ -1247,6 +1291,23 @@ internal fun NativeMobileChatScreen(
     }
     toolPreviewPath?.let { path ->
         NativeFilePreviewDialog(activity, session.sessionId, path, onClose = { toolPreviewPath = null })
+    }
+    feedbackTarget?.let { target ->
+        NativeFeedbackDialog(
+            activity = activity,
+            sessionId = session.sessionId,
+            target = target,
+            existing = feedbackItems[target.messageId],
+            onUpdated = { item ->
+                feedbackItems = if (item != null) {
+                    feedbackItems + (item.messageId to item)
+                } else {
+                    feedbackItems - target.messageId
+                }
+            },
+            onClose = { feedbackTarget = null },
+            onToast = onToast,
+        )
     }
 }
 
