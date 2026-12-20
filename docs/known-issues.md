@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **HTML 预览块级图片加载（2026-12-21，feat/html-block-images）**：HTML 预览不再一律把图片降级为 alt 占位，块级图片按文档目录加载并可点开 lightbox；仍为静态安全渲染（无 CSS/JS/iframe）。
+  - **白名单/安全**：Jsoup Safelist 保留 `img[src,alt]`，协议仅 http/https，并 `preserveRelativeLinks(true)` 保留工作区相对路径；`javascript:`/`data:` 等仍被剥离，`script`/`iframe`/事件属性仍移除；抽取 `sanitizeHtmlPreview` 供测试。
+  - **图片渲染**：`HtmlPreviewBody` 新增 `imageContext`（预览页按文档目录构造，复用 Markdown 图片上下文/lightbox）；直接位于 body/div 的 `img` 和仅含空白+图片的 `<p>`（含被净化展开的 figure 内容）走 `HtmlBlockImage`：经 `markdownImageSource` + `loadMarkdownImage` 异步加载，最大宽度铺满、高度上限 360dp、圆角，点击打开 lightbox；加载中显示进度，失败显示「[图片无法预览 · alt]」；无上下文回退「[图片: alt]」。修正仅含图片的 HTML 被误判为「空页面」的问题。
+  - **测试/验证**：`NativeFilePreviewRenderersTest` 增加 sanitize 图片源/去 active content 测试与仅图片段落 alt 占位测试；全量 Android **200 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：混合文字段落/链接内的行内图片与表格内图片仍显示 alt 占位；`srcset`/`picture` 忽略；不应用 CSS/布局/脚本；远程图片由 App 直接加载（同 Markdown 图片）；不缓存图片；无上下文时无法加载；HTML 完整渲染仍需受限 WebView（待拍板）。
 - **真实 Host 端到端审计（2026-12-21，feat/live-host-audit）**：用隔离 Host 验证近期 Rust/协议/流式实现，不改动用户 3080 实例。
   - **环境**：`DSH_HOME=/tmp/dsh-audit-home dsh web --no-open --host 127.0.0.1 --port 3099`（独立 profile/数据），临时工作区 `/tmp/dsh-audit-workspace`，含 `watch.txt` 与最小 `audit.docx`。
   - **结果**：既有 `live_dsh_server_smoke` 通过（连接/session list/search/空事件流）。新增 `live_workspace_watch_and_office_smoke`（ignored，需 `DSH_LIVE_BASE`/`DSH_LIVE_TOKEN`，可选 `DSH_LIVE_AUDIT_DIR`）：`session/create` 成功；`workspaceFiles/list` 成功；`workspaceFiles/changes` 真实帧为 `{"kind":"ready"}` 与 `{"kind":"change","change":{"absolutePath":...,"version":...}}`，与 Kotlin `NativeFileWatch` 解析及单测一致；`changes.summary` 无事件时返回 `/api/changes.summary HTTP 404`（对应缺失提示）；`officeKit/render` 返回 `multipart/form-data`（`bytes-0` + metadata），metadata 顶层 `attachments` 路径 `["data"]`，Rust `office_render` 正确写出 11118 字节 `%PDF` 文件并返回 `missingFonts`/generation 元数据。真实响应确认了 #87 对顶层 attachments 的修正与 `bytes-0` 命名假设。

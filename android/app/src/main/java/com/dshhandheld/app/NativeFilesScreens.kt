@@ -1761,6 +1761,7 @@ private fun NativeFilePreviewContent(
                             loadingMore = s.loadingMore,
                             moreError = s.moreError,
                             onLoadMore = onLoadMore,
+                            imageContext = imageContext,
                         )
                         FileRenderer.SVG -> SvgPreviewBody(text = s.text, displayName = displayName)
                         else -> TextPreviewBody(state = s, code = false, onLoadMore = onLoadMore)
