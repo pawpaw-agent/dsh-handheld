@@ -721,12 +721,18 @@ internal class ConnectController(
         if (attempt <= 0) {
             stopRetryTicker()
             val phase = if (state.phase == ConnectPhase.Retrying) ConnectPhase.Failed else state.phase
+            // Rust 耗尽/停止时会带最后错误；失败态也要据此刷新提示，而不是停在旧文案。
+            val hint = if (lastError != null) {
+                connectFailureHint(lastError ?: app.lastTunnelError, state.form.usesKey)
+            } else {
+                state.failureHint
+            }
             state = state.copy(
                 phase = phase,
                 retryAttempt = 0,
                 retrySecondsLeft = 0,
                 retryDialing = false,
-                failureHint = state.failureHint,
+                failureHint = hint,
             )
             return
         }

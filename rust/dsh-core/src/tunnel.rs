@@ -12,12 +12,58 @@ use std::time::{Duration, Instant};
 use crate::ssh::{SshAuth, SshError, SshSession};
 use crate::token::{fetch_launch_token, TokenFetchOutcome};
 
-const MAX_ATTEMPTS: u32 = 3;
-const PROBE_INTERVAL_MS: u64 = 30_000;
-const PROBE_RETRY_MS: u64 = 5_000;
-const PROBE_MISS_LIMIT: u32 = 4;
 const PROBE_CONNECT_MS: u64 = 1_500;
 const PROBE_TIMEOUT_MS: u64 = 8_000;
+
+/// Retry/probe policy shared by the steady supervisor and the initial-failure retry loop.
+/// Defaults equal the previous device-tuned constants/Kotlin DshApp backoff schedule.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TunnelPolicy {
+    pub attempts_per_dial: i32,
+    pub probe_interval_ms: i32,
+    pub probe_retry_ms: i32,
+    pub probe_miss_limit: i32,
+    pub steady_backoff_ms: Vec<i32>,
+    pub initial_backoff_ms: Vec<i32>,
+    pub initial_max_attempts: i32,
+}
+
+impl Default for TunnelPolicy {
+    fn default() -> Self {
+        Self {
+            attempts_per_dial: 3,
+            probe_interval_ms: 30_000,
+            probe_retry_ms: 5_000,
+            probe_miss_limit: 4,
+            steady_backoff_ms: vec![5_000, 15_000, 45_000],
+            initial_backoff_ms: vec![5_000, 15_000, 30_000, 60_000, 120_000, 300_000],
+            initial_max_attempts: 40,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RetryPhase {
+    /// Waiting for the next automatic retry (`next_in_ms` is the remaining delay).
+    Waiting,
+    /// A retry dial is in progress (`next_in_ms = 0`).
+    Dialing,
+    /// An initial-failure retry dial succeeded; `base` is the live local base URL.
+    Succeeded,
+    /// The initial retry sequence reached `initial_max_attempts` without success.
+    Exhausted,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RetrySnapshot {
+    pub phase: RetryPhase,
+    /// 1-based automatic retry attempt number.
+    pub attempt: i32,
+    /// Remaining wait before the next retry; 0 while dialing or terminal.
+    pub next_in_ms: i32,
+    pub last_error: Option<String>,
+    pub base: Option<String>,
+}
 
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum TunnelEvent {
@@ -26,6 +72,8 @@ pub enum TunnelEvent {
     Base { base: String, changed: bool },
     /// Local base URL was cleared after a failed reconnect.
     BaseCleared,
+    /// Initial-failure automatic retry progress; owned by Rust (Kotlin only maps it to UI).
+    Retry { snapshot: RetrySnapshot },
 }
 
 #[derive(Clone)]
@@ -64,6 +112,9 @@ struct TunnelInner {
     nudge_flag: Mutex<bool>,
     nudge_cv: Condvar,
     supervisor: Mutex<Option<JoinHandle<()>>>,
+    policy: TunnelPolicy,
+    /// Latest initial-retry snapshot (only Waiting/Dialing are kept; terminal phases clear it).
+    retry_snapshot: Mutex<Option<RetrySnapshot>>,
 }
 
 #[derive(uniffi::Object)]
@@ -71,12 +122,34 @@ pub struct TunnelManager {
     inner: Arc<TunnelInner>,
 }
 
-fn backoff_ms(consecutive_failures: u32) -> u64 {
-    match consecutive_failures {
-        0 | 1 => 5_000,
-        2 => 15_000,
-        _ => 45_000,
+fn steady_backoff_ms(policy: &TunnelPolicy, consecutive_failures: u32) -> u64 {
+    let list = &policy.steady_backoff_ms;
+    if list.is_empty() {
+        return 0;
     }
+    let index = (consecutive_failures.saturating_sub(1) as usize).min(list.len() - 1);
+    list[index].max(0) as u64
+}
+
+fn initial_backoff_ms(policy: &TunnelPolicy, step: usize) -> u64 {
+    let list = &policy.initial_backoff_ms;
+    if list.is_empty() {
+        return 0;
+    }
+    let index = step.min(list.len() - 1);
+    list[index].max(0) as u64
+}
+
+/// Existing steady-supervisor tuning helper kept for direct unit assertions.
+fn backoff_ms(consecutive_failures: u32) -> u64 {
+    steady_backoff_ms(&TunnelPolicy::default(), consecutive_failures)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitOutcome {
+    Elapsed,
+    Nudged,
+    Stopped,
 }
 
 /// Compare a freshly established base with the last reported one and remember it.
@@ -133,6 +206,35 @@ impl TunnelInner {
         self.emit(TunnelEvent::State { state: state.into() });
     }
 
+    fn emit_retry(&self, snapshot: RetrySnapshot, keep: bool) {
+        {
+            let mut stored = self.retry_snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            *stored = if keep { Some(snapshot.clone()) } else { None };
+        }
+        self.emit(TunnelEvent::Retry { snapshot });
+    }
+
+    fn emit_retry_keep(&self, snapshot: RetrySnapshot) {
+        self.emit_retry(snapshot, true);
+    }
+
+    fn emit_retry_clear(&self, snapshot: RetrySnapshot) {
+        self.emit_retry(snapshot, false);
+    }
+
+    fn clear_retry(&self) {
+        let mut stored = self.retry_snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        *stored = None;
+    }
+
+    fn last_error_text(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_error
+            .clone()
+    }
+
     fn fail(&self, message: String) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.last_error = Some(message.clone());
@@ -155,7 +257,8 @@ impl TunnelInner {
     fn connect_once(&self) -> bool {
         self.emit_state("connecting");
         self.kill_current();
-        for attempt in 1..=MAX_ATTEMPTS {
+        let attempts = self.policy.attempts_per_dial.max(1);
+        for attempt in 1..=attempts {
             if !self.running.load(Ordering::SeqCst) {
                 return false;
             }
@@ -216,7 +319,7 @@ impl TunnelInner {
                     if let Some(candidate) = candidate {
                         candidate.shutdown();
                     }
-                    if attempt == MAX_ATTEMPTS {
+                    if attempt == attempts {
                         self.fail(error.to_string());
                     }
                 }
@@ -236,20 +339,20 @@ impl TunnelInner {
         }
     }
 
-    fn sleep_or_nudge(&self, millis: u64) -> bool {
+    fn wait_or_nudge(&self, millis: u64) -> WaitOutcome {
         let deadline = Instant::now() + Duration::from_millis(millis);
         let mut nudge = self.nudge_flag.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if !self.running.load(Ordering::SeqCst) {
-                return false;
+                return WaitOutcome::Stopped;
             }
             if *nudge {
                 *nudge = false;
-                return true;
+                return WaitOutcome::Nudged;
             }
             let now = Instant::now();
             if now >= deadline {
-                return true;
+                return WaitOutcome::Elapsed;
             }
             let remaining = deadline.duration_since(now);
             let (guard, _) = self
@@ -260,8 +363,88 @@ impl TunnelInner {
         }
     }
 
+    fn sleep_or_nudge(&self, millis: u64) -> bool {
+        !matches!(self.wait_or_nudge(millis), WaitOutcome::Stopped)
+    }
+
+    /// Initial-failure retry ownership: up to policy.initial_max_attempts dials with the
+    /// 5s→15s→30s→60s→120s→300s schedule. A nudge skips the remaining wait and resets the
+    /// next backoff step to 5s (matching the old Kotlin retryNow semantics).
+    fn supervise_initial(&self, mut attempt: i32, mut next_step: usize, mut delay_ms: u64) {
+        loop {
+            match self.wait_or_nudge(delay_ms) {
+                WaitOutcome::Stopped => {
+                    self.clear_retry();
+                    return;
+                }
+                WaitOutcome::Nudged => next_step = 0,
+                WaitOutcome::Elapsed => {}
+            }
+            if !self.running.load(Ordering::SeqCst) {
+                self.clear_retry();
+                return;
+            }
+            let last_error = self.last_error_text();
+            self.emit_retry_keep(RetrySnapshot {
+                phase: RetryPhase::Dialing,
+                attempt,
+                next_in_ms: 0,
+                last_error,
+                base: None,
+            });
+            if self.connect_once() {
+                let base = {
+                    let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.local_base.clone()
+                };
+                self.emit_retry_clear(RetrySnapshot {
+                    phase: RetryPhase::Succeeded,
+                    attempt,
+                    next_in_ms: 0,
+                    last_error: None,
+                    base,
+                });
+                self.supervise();
+                return;
+            }
+            if !self.running.load(Ordering::SeqCst) {
+                self.clear_retry();
+                return;
+            }
+            let last_error = self.last_error_text();
+            let max_attempts = self.policy.initial_max_attempts.max(0);
+            if attempt >= max_attempts {
+                self.emit_retry_clear(RetrySnapshot {
+                    phase: RetryPhase::Exhausted,
+                    attempt,
+                    next_in_ms: 0,
+                    last_error,
+                    base: None,
+                });
+                self.running.store(false, Ordering::SeqCst);
+                return;
+            }
+            attempt += 1;
+            delay_ms = initial_backoff_ms(&self.policy, next_step);
+            next_step = next_step
+                .saturating_add(1)
+                .min(self.policy.initial_backoff_ms.len().saturating_sub(1));
+            let last_error = self.last_error_text();
+            self.emit_retry_keep(RetrySnapshot {
+                phase: RetryPhase::Waiting,
+                attempt,
+                next_in_ms: delay_ms.min(i32::MAX as u64) as i32,
+                last_error,
+                base: None,
+            });
+        }
+    }
+
     fn supervise(&self) {
         let mut misses: u32 = 0;
+        let miss_limit = self.policy.probe_miss_limit.max(1) as u32;
+        let probe_interval = self.policy.probe_interval_ms.max(0) as u64;
+        let probe_retry = self.policy.probe_retry_ms.max(0) as u64;
         while self.running.load(Ordering::SeqCst) {
             let forced = self.force_reconnect.swap(false, Ordering::SeqCst);
             let mut up = self.is_healthy();
@@ -272,7 +455,7 @@ impl TunnelInner {
                 drop(state);
             } else {
                 misses += 1;
-                if forced || misses >= PROBE_MISS_LIMIT {
+                if forced || misses >= miss_limit {
                     misses = 0;
                     self.emit_state("reconnecting");
                     if self.connect_once() {
@@ -296,11 +479,11 @@ impl TunnelInner {
                 break;
             }
             let sleep_ms = if up {
-                PROBE_INTERVAL_MS
+                probe_interval
             } else if consecutive_failures > 0 {
-                backoff_ms(consecutive_failures)
+                steady_backoff_ms(&self.policy, consecutive_failures)
             } else {
-                PROBE_RETRY_MS
+                probe_retry
             };
             if !self.sleep_or_nudge(sleep_ms) {
                 break;
@@ -353,6 +536,8 @@ impl TunnelManager {
                 nudge_flag: Mutex::new(false),
                 nudge_cv: Condvar::new(),
                 supervisor: Mutex::new(None),
+                policy: TunnelPolicy::default(),
+                retry_snapshot: Mutex::new(None),
             }),
         })
     }
@@ -370,11 +555,38 @@ impl TunnelManager {
             if connected { state.local_port } else { 0 }
         };
         if inner.running.load(Ordering::SeqCst) {
-            let worker = inner.clone();
-            let handle = thread::Builder::new()
-                .name("rust-tunnel-supervisor".into())
-                .spawn(move || worker.supervise())
-                .ok();
+            let handle = if connected {
+                inner.clear_retry();
+                let worker = inner.clone();
+                thread::Builder::new()
+                    .name("rust-tunnel-supervisor".into())
+                    .spawn(move || worker.supervise())
+                    .ok()
+            } else if inner.policy.initial_max_attempts.max(0) > 0 {
+                let delay = initial_backoff_ms(&inner.policy, 0);
+                let last_error = inner.last_error_text();
+                inner.emit_retry_keep(RetrySnapshot {
+                    phase: RetryPhase::Waiting,
+                    attempt: 1,
+                    next_in_ms: delay.min(i32::MAX as u64) as i32,
+                    last_error,
+                    base: None,
+                });
+                let worker = inner.clone();
+                let spawned = thread::Builder::new()
+                    .name("rust-tunnel-initial-retry".into())
+                    .spawn(move || worker.supervise_initial(1, 1, delay))
+                    .ok();
+                if spawned.is_none() {
+                    inner.clear_retry();
+                    inner.running.store(false, Ordering::SeqCst);
+                }
+                spawned
+            } else {
+                inner.clear_retry();
+                inner.running.store(false, Ordering::SeqCst);
+                None
+            };
             let mut supervisor = inner
                 .supervisor
                 .lock()
@@ -397,6 +609,20 @@ impl TunnelManager {
 
     pub fn is_healthy(&self) -> bool {
         self.inner.is_healthy()
+    }
+
+    /// Current retry/probe policy (defaults match the device-tuned values; exposed for diagnostics/tests).
+    pub fn policy(&self) -> TunnelPolicy {
+        self.inner.policy.clone()
+    }
+
+    /// Current initial-retry snapshot; Some only while Waiting/Dialing.
+    pub fn retry_snapshot(&self) -> Option<RetrySnapshot> {
+        self.inner
+            .retry_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn local_base_url(&self) -> Option<String> {
@@ -468,6 +694,7 @@ impl TunnelManager {
     pub fn shutdown(&self) {
         self.inner.running.store(false, Ordering::SeqCst);
         self.inner.force_reconnect.store(false, Ordering::SeqCst);
+        self.inner.clear_retry();
         {
             let mut flag = self.inner.nudge_flag.lock().unwrap_or_else(|e| e.into_inner());
             *flag = true;
@@ -544,6 +771,7 @@ mod tests {
                     TunnelEvent::State { state } => states.push(state),
                     TunnelEvent::Base { .. } => bases += 1,
                     TunnelEvent::BaseCleared => {}
+                    TunnelEvent::Retry { .. } => {}
                 }
             }
         }
@@ -610,6 +838,107 @@ mod tests {
         assert!(!track_base_change(&mut last, "http://127.0.0.1:13080"));
         // Returning to the old port is again a change.
         assert!(track_base_change(&mut last, "http://127.0.0.1:3080"));
+    }
+
+    #[test]
+    fn tunnel_policy_defaults_match_previous_device_tuning() {
+        let policy = TunnelPolicy::default();
+        assert_eq!(policy.attempts_per_dial, 3);
+        assert_eq!(policy.probe_interval_ms, 30_000);
+        assert_eq!(policy.probe_retry_ms, 5_000);
+        assert_eq!(policy.probe_miss_limit, 4);
+        assert_eq!(policy.steady_backoff_ms, vec![5_000, 15_000, 45_000]);
+        assert_eq!(
+            policy.initial_backoff_ms,
+            vec![5_000, 15_000, 30_000, 60_000, 120_000, 300_000]
+        );
+        assert_eq!(policy.initial_max_attempts, 40);
+    }
+
+    #[test]
+    fn initial_backoff_schedule_matches_kotlin_retry_engine() {
+        let policy = TunnelPolicy::default();
+        let expected = [5_000u64, 15_000, 30_000, 60_000, 120_000, 300_000, 300_000, 300_000];
+        for (step, want) in expected.into_iter().enumerate() {
+            assert_eq!(initial_backoff_ms(&policy, step), want, "step {step}");
+        }
+        assert_eq!(initial_backoff_ms(&policy, 99), 300_000);
+        // Empty/malformed policies must not panic.
+        let empty = TunnelPolicy {
+            initial_backoff_ms: vec![],
+            steady_backoff_ms: vec![],
+            ..TunnelPolicy::default()
+        };
+        assert_eq!(initial_backoff_ms(&empty, 0), 0);
+        assert_eq!(steady_backoff_ms(&empty, 1), 0);
+    }
+
+    #[test]
+    fn manager_exposes_policy_and_empty_initial_retry_snapshot() {
+        let manager = TunnelManager::new(
+            "127.0.0.1".into(),
+            22,
+            "user".into(),
+            SshAuth::Password {
+                password: "pw".into(),
+            },
+            "/tmp/known_hosts".into(),
+            false,
+            "127.0.0.1".into(),
+            3080,
+            vec![13091],
+        );
+        assert_eq!(manager.policy().initial_max_attempts, 40);
+        assert_eq!(manager.policy().attempts_per_dial, 3);
+        assert!(manager.retry_snapshot().is_none());
+        manager.shutdown();
+    }
+
+    #[test]
+    fn initial_failure_publishes_waiting_retry_and_keeps_manager_retrying() {
+        // 127.0.0.1:1 is closed: the three initial dials fail fast, then start() must return 0
+        // while the manager stays alive with a Waiting snapshot/event for attempt 1 (5s).
+        let manager = TunnelManager::new(
+            "127.0.0.1".into(),
+            1,
+            "nobody".into(),
+            SshAuth::Password {
+                password: "pw".into(),
+            },
+            "/tmp/dsh-tunnel-retry-nonexistent-known-hosts".into(),
+            true,
+            "127.0.0.1".into(),
+            3080,
+            vec![13091],
+        );
+        assert_eq!(manager.start(), 0);
+        let snapshot = manager.retry_snapshot().expect("initial failure should schedule a retry");
+        assert!(matches!(snapshot.phase, RetryPhase::Waiting), "{snapshot:?}");
+        assert_eq!(snapshot.attempt, 1);
+        assert_eq!(snapshot.next_in_ms, 5_000);
+        assert!(snapshot.last_error.is_some(), "{snapshot:?}");
+        assert!(snapshot.base.is_none());
+        let mut states = Vec::new();
+        let mut saw_waiting = false;
+        while let Some(event) = manager.next_event(100) {
+            match event {
+                TunnelEvent::State { state } => states.push(state),
+                TunnelEvent::Retry { snapshot } => {
+                    if matches!(snapshot.phase, RetryPhase::Waiting)
+                        && snapshot.attempt == 1
+                        && snapshot.next_in_ms == 5_000
+                    {
+                        saw_waiting = true;
+                    }
+                }
+                TunnelEvent::Base { .. } | TunnelEvent::BaseCleared => {}
+            }
+        }
+        assert!(saw_waiting, "expected Waiting Retry event");
+        assert!(states.iter().any(|state| state == "connecting"), "{states:?}");
+        assert!(states.iter().any(|state| state.starts_with("failed:")), "{states:?}");
+        manager.shutdown();
+        assert!(manager.retry_snapshot().is_none());
     }
 
     #[test]
