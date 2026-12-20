@@ -293,6 +293,9 @@ internal fun NativeSessionDrawer(
     var workspaceDeleteTarget by remember { mutableStateOf<DrawerWorkspaceTarget?>(null) }
     var workspaceDeleteBusy by remember { mutableStateOf(false) }
     var workspaceDeleteError by remember { mutableStateOf<String?>(null) }
+    var workspaceArchiveTarget by remember { mutableStateOf<DrawerWorkspaceTarget?>(null) }
+    var workspaceArchiveBusy by remember { mutableStateOf(false) }
+    var workspaceArchiveError by remember { mutableStateOf<String?>(null) }
     val renameFocus = remember { FocusRequester() }
     var archiveConfirm by remember { mutableStateOf<DrawerArchiveConfirm?>(null) }
     var archiveConfirmBusy by remember { mutableStateOf(false) }
@@ -636,6 +639,44 @@ internal fun NativeSessionDrawer(
         }
     }
 
+    fun requestWorkspaceArchiveAll(target: DrawerWorkspaceTarget) {
+        workspaceArchiveTarget = target
+        workspaceArchiveError = null
+        workspaceArchiveBusy = false
+    }
+
+    fun submitWorkspaceArchiveAll() {
+        val target = workspaceArchiveTarget ?: return
+        if (workspaceArchiveBusy) return
+        workspaceArchiveBusy = true
+        workspaceArchiveError = null
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) { activity.workspaceArchiveAllSessions(target.workspaceId) }
+                val outcome = parseWorkspaceArchiveAllEnvelope(raw)
+                if (outcome.ok) {
+                    workspaceArchiveTarget = null
+                    workspaceArchiveBusy = false
+                    workspaceArchiveError = null
+                    onSessionsChanged()
+                    showMessage(
+                        if (outcome.newlyArchived > 0) "已归档 " + outcome.newlyArchived + " 个会话"
+                        else "工作区内没有需要归档的会话",
+                    )
+                } else {
+                    workspaceArchiveBusy = false
+                    workspaceArchiveError = workspaceArchiveAllErrorMessage(outcome.errorCode, outcome.errorMessage)
+                }
+            } catch (e: CancellationException) {
+                workspaceArchiveBusy = false
+                throw e
+            } catch (t: Throwable) {
+                workspaceArchiveBusy = false
+                workspaceArchiveError = workspaceArchiveAllErrorMessage(null, t.message)
+            }
+        }
+    }
+
     // ── 搜索防抖 + session/search ────────────────────────────────────────
     LaunchedEffect(searchExpanded, normalizedQuery, searchRetry) {
         if (!searchExpanded || normalizedQuery.isEmpty()) {
@@ -874,6 +915,7 @@ internal fun NativeSessionDrawer(
 
     BackHandler(enabled = open) {
         when {
+            workspaceArchiveTarget != null -> if (!workspaceArchiveBusy) { workspaceArchiveTarget = null; workspaceArchiveError = null }
             workspaceDeleteTarget != null -> if (!workspaceDeleteBusy) { workspaceDeleteTarget = null; workspaceDeleteError = null }
             workspaceRenameTarget != null -> if (!workspaceRenameBusy) { workspaceRenameTarget = null; workspaceRenameError = null }
             addWorkspaceOpen -> if (!addWorkspaceBusy) { addWorkspaceOpen = false; addWorkspaceError = null }
@@ -1175,6 +1217,10 @@ internal fun NativeSessionDrawer(
                                         workspaceMenuId = null
                                         entry.workspaceId?.let { id -> requestWorkspaceRename(DrawerWorkspaceTarget(id, entry.title)) }
                                     },
+                                    onArchiveAll = {
+                                        workspaceMenuId = null
+                                        entry.workspaceId?.let { id -> requestWorkspaceArchiveAll(DrawerWorkspaceTarget(id, entry.title)) }
+                                    },
                                     onDelete = {
                                         workspaceMenuId = null
                                         entry.workspaceId?.let { id -> requestWorkspaceDelete(DrawerWorkspaceTarget(id, entry.title)) }
@@ -1334,6 +1380,46 @@ internal fun NativeSessionDrawer(
                         onClick = { submitWorkspaceRename() },
                         primary = true,
                         enabled = !workspaceRenameBusy && workspaceRenameDraft.trim().isNotEmpty(),
+                    )
+                }
+            }
+        }
+
+        // 归档工作区全部会话确认模态
+        workspaceArchiveTarget?.let { target ->
+            DrawerModalCard(
+                onDismiss = { if (!workspaceArchiveBusy) { workspaceArchiveTarget = null; workspaceArchiveError = null } },
+                dismissible = !workspaceArchiveBusy,
+            ) {
+                Text("归档全部会话？", color = palette.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "将归档「" + target.title + "」下的所有未归档会话；不会删除目录、工作区登记或会话数据，可在“已归档”筛选中恢复。若任一未归档会话仍有进行中的工作，本次不会归档任何会话。",
+                    color = palette.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
+                if (workspaceArchiveBusy) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("正在归档全部会话…", color = palette.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                workspaceArchiveError?.takeIf { it.isNotBlank() }?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(message, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    DrawerButton(
+                        text = "取消",
+                        onClick = { if (!workspaceArchiveBusy) { workspaceArchiveTarget = null; workspaceArchiveError = null } },
+                        enabled = !workspaceArchiveBusy,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    DrawerButton(
+                        text = "归档全部",
+                        onClick = { submitWorkspaceArchiveAll() },
+                        primary = true,
+                        enabled = !workspaceArchiveBusy,
                     )
                 }
             }
@@ -1719,6 +1805,7 @@ private fun DrawerWorkspaceRow(
     onMenuOpen: () -> Unit,
     onMenuDismiss: () -> Unit,
     onRename: () -> Unit,
+    onArchiveAll: () -> Unit,
     onDelete: () -> Unit,
     onToggle: () -> Unit,
 ) {
@@ -1776,6 +1863,11 @@ private fun DrawerWorkspaceRow(
                             label = "重命名工作区",
                             iconRes = R.drawable.lucide_ic_pencil,
                             onClick = onRename,
+                        )
+                        DrawerMenuRow(
+                            label = "归档全部会话",
+                            iconRes = R.drawable.lucide_ic_archive,
+                            onClick = onArchiveAll,
                         )
                         DrawerMenuRow(
                             label = "删除工作区",

@@ -283,6 +283,11 @@ class NativeClientActivity : ComponentActivity() {
         c.rpcEnvelope("workspace/delete", JSONObject().put("request", request).toString())
     }
 
+    fun workspaceArchiveAllSessions(workspaceId: String): String = authed { c ->
+        val request = JSONObject().put("workspaceId", workspaceId)
+        c.rpcEnvelope("workspace/archiveAllSessions", JSONObject().put("request", request).toString())
+    }
+
     fun messageFeedbackList(sessionId: String): String = authed { c ->
         val request = JSONObject().put("sessionId", sessionId)
         c.rpc("messageFeedback/list", JSONObject().put("request", request).toString())

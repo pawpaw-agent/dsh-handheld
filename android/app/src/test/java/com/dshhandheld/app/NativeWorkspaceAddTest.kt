@@ -68,4 +68,42 @@ class NativeWorkspaceAddTest {
         assertEquals("操作失败：Host offline", workspaceMutationErrorMessage("gateway/internal", "Host offline"))
         assertEquals("操作失败，请稍后重试。", workspaceMutationErrorMessage(null, null))
     }
+
+    @Test
+    fun parsesArchiveAllEnvelopeForSuccessEmptyAndErrors() {
+        val archived = parseWorkspaceArchiveAllEnvelope(
+            """{"ok":true,"value":{"archivedSessionIds":["s1","s2"],"newlyArchivedSessionIds":["s1","s2"]}}""",
+        )
+        assertTrue(archived.ok)
+        assertEquals(2, archived.newlyArchived)
+
+        val empty = parseWorkspaceArchiveAllEnvelope(
+            """{"ok":true,"value":{"archivedSessionIds":["s1","s2"],"newlyArchivedSessionIds":[]}}""",
+        )
+        assertTrue(empty.ok)
+        assertEquals(0, empty.newlyArchived)
+
+        val missing = parseWorkspaceArchiveAllEnvelope("""{"ok":true,"value":{"archivedSessionIds":[]}}""")
+        assertFalse(missing.ok)
+        assertEquals("invalid", missing.errorCode)
+
+        val active = parseWorkspaceArchiveAllEnvelope(
+            """{"ok":false,"error":{"code":"workspace/sessions-active","message":"workspace has active sessions","details":{"workspaceId":"ws-1","sessions":[]}}}""",
+        )
+        assertFalse(active.ok)
+        assertEquals("workspace/sessions-active", active.errorCode)
+        assertFalse(parseWorkspaceArchiveAllEnvelope("nope").ok)
+    }
+
+    @Test
+    fun mapsArchiveAllErrorsToChineseCopy() {
+        assertTrue(
+            workspaceArchiveAllErrorMessage("workspace/sessions-active", null)
+                .contains("仍有运行中的工作"),
+        )
+        assertEquals("工作区不存在或已删除，请刷新后重试。", workspaceArchiveAllErrorMessage("workspace/not-found", null))
+        assertEquals("工作区参数无效，请刷新后重试。", workspaceArchiveAllErrorMessage("gateway/bad-request", null))
+        assertEquals("归档全部会话失败：Host offline", workspaceArchiveAllErrorMessage("gateway/internal", "Host offline"))
+        assertEquals("归档全部会话失败，请稍后重试。", workspaceArchiveAllErrorMessage(null, null))
+    }
 }

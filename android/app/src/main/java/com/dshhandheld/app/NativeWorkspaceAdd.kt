@@ -29,6 +29,40 @@ internal fun workspaceMutationErrorMessage(code: String?, message: String?): Str
     else -> message?.trim()?.takeIf { it.isNotEmpty() }?.let { "操作失败：" + it } ?: "操作失败，请稍后重试。"
 }
 
+
+internal data class WorkspaceArchiveAllOutcome(
+    val ok: Boolean,
+    val newlyArchived: Int = 0,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
+/** 解析 workspace/archiveAllSessions：成功要求 value.newlyArchivedSessionIds 数组，失败保留业务错误。 */
+internal fun parseWorkspaceArchiveAllEnvelope(raw: String?): WorkspaceArchiveAllOutcome {
+    val envelope = runCatching { JSONObject(raw.orEmpty()) }.getOrNull()
+        ?: return WorkspaceArchiveAllOutcome(false, errorCode = "invalid", errorMessage = "响应无法解析")
+    if (envelope.optBoolean("ok", false)) {
+        val value = envelope.optJSONObject("value")
+        val newly = value?.optJSONArray("newlyArchivedSessionIds")
+            ?: return WorkspaceArchiveAllOutcome(false, errorCode = "invalid", errorMessage = "响应缺少归档结果")
+        return WorkspaceArchiveAllOutcome(true, newlyArchived = newly.length())
+    }
+    val error = envelope.optJSONObject("error")
+    return WorkspaceArchiveAllOutcome(
+        ok = false,
+        errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+        errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+    )
+}
+
+internal fun workspaceArchiveAllErrorMessage(code: String?, message: String?): String = when (code) {
+    "workspace/sessions-active" ->
+        "工作区内仍有运行中的工作，无法归档全部会话；请先停止相关回合、子代理、后台任务或定时任务后重试。"
+    "workspace/not-found" -> "工作区不存在或已删除，请刷新后重试。"
+    "gateway/bad-request" -> "工作区参数无效，请刷新后重试。"
+    else -> message?.trim()?.takeIf { it.isNotEmpty() }?.let { "归档全部会话失败：" + it } ?: "归档全部会话失败，请稍后重试。"
+}
+
 /** 添加工作区（workspace/create）响应的纯解析结果，便于单测与错误文案映射。 */
 internal data class WorkspaceAddOutcome(
     val ok: Boolean,

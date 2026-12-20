@@ -107,6 +107,12 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **工作区归档全部会话（workspace/archiveAllSessions）（2026-12-21，feat/workspace-archive-all）**：工作区操作菜单增加「归档全部会话」，一次归档该工作区所有未归档会话。
+  - **协议/解析**：`NativeWorkspaceAdd` 新增 `parseWorkspaceArchiveAllEnvelope`（成功校验 `value.newlyArchivedSessionIds` 并计数；缺字段/非法安全失败）、`workspaceArchiveAllErrorMessage`（`workspace/sessions-active` 提示仍有运行中工作、`workspace/not-found`、`gateway/bad-request`、通用文案）；`NativeClientActivity.workspaceArchiveAllSessions(workspaceId)` 走 `rpcEnvelope`。
+  - **UI**：工作区省略号菜单增加「归档全部会话」；确认模态说明「将归档该工作区全部未归档会话；不删除目录/工作区登记/会话数据，可在已归档筛选中恢复；若任一未归档会话仍有进行中的工作，本次不会归档任何会话」；提交中/内联错误/取消/归档全部；成功后关闭、`onSessionsChanged()` 刷新，并按 `newlyArchivedSessionIds` 数量提示「已归档 N 个会话」或「工作区内没有需要归档的会话」；BackHandler 覆盖该模态。
+  - **真实 Host 验证**：隔离 Host（3099）：创建 workspace 后经 `workspaceId` 创建的 session 被正确归属；`workspace/archiveAllSessions` 返回 `{archivedSessionIds:[...],newlyArchivedSessionIds:[session-…]}`；对已全部归档/无归属会话的 workspace 再次调用返回 `newlyArchivedSessionIds:[]`；缺失 workspace 返回 `workspace/not-found`；与解析器/错误映射一致；临时 Host/目录已清理，3080 未触碰。
+  - **测试/验证**：`NativeWorkspaceAddTest` 新增 2 项（archiveAll 成功/空新归档/缺字段/sessions-active/非法、错误中文映射）；全量 Android **237 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改（67 passed / 5 ignored）。
+  - **限制/后续**：Host `archiveAllSessions` 无 stopActivity 选项，存在运行中会话时只提示失败，不提供“停止并归档全部”；未做批量取消归档；该接口按工作区会话归属（通过 workspaceId 创建的 session 才计入，仅 cwd 创建的会话可能不归属）；成功依赖刷新列表；未真机验证。
 - **工作区重命名/删除（workspace/rename|delete）（2026-12-21，feat/workspace-rename-delete）**：在工作区头部补齐操作菜单：重命名、删除登记；继续对齐 Web 侧栏工作区管理。
   - **协议/解析**：`NativeWorkspaceAdd` 新增 `parseWorkspaceMutationEnvelope`（rename/delete 成功仅需 ok，失败保留错误码/消息）与 `workspaceMutationErrorMessage`（`workspace/not-found`、`workspace/name-conflict`、`gateway/bad-request`、通用文案）；`NativeClientActivity` 增 `workspaceRename(workspaceId,title)`/`workspaceDelete(workspaceId)`，均走 `rpcEnvelope`。
   - **UI**：`DrawerWorkspaceRow` 给真实 `workspaceId` 的组加省略号菜单（未分组无菜单），菜单项「重命名工作区」「删除工作区（危险色）」；重命名模态显示原名、自动聚焦输入框、Done 提交、提交中/内联错误/取消/重命名；删除确认模态说明「仅移除侧栏工作区登记，不删除磁盘目录或会话，会话回到未分组」、提交中/内联错误/取消/删除（危险）；成功后关闭模态、调用 `onSessionsChanged()` 刷新并提示「已重命名工作区 / 已删除工作区」；BackHandler 覆盖菜单与两模态。
