@@ -155,6 +155,7 @@ class NativeClientActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { client?.shutdown() }
         runCatching { client?.close() }
         client = null
         super.onDestroy()
@@ -167,6 +168,7 @@ class NativeClientActivity : ComponentActivity() {
             return client!!
         }
         if (forceReconnect) {
+            runCatching { client?.shutdown() }
             runCatching { client?.close() }
             client = null
         }
@@ -192,21 +194,7 @@ class NativeClientActivity : ComponentActivity() {
     }
 
     /** dsh 的 /connect cookie 会过期（实测约 20 分钟），RPC 返回 401/403 时刷新 token 并重建客户端后重试一次。 */
-    private fun isUnauthorized(t: Throwable): Boolean {
-        var cur: Throwable? = t
-        var depth = 0
-        while (cur != null && depth < 6) {
-            val msg = cur.message.orEmpty()
-            if (msg.contains("HTTP 401") || msg.contains("HTTP 403") ||
-                msg.contains("unauthorized", ignoreCase = true) ||
-                msg.contains("token exchange rejected") ||
-                msg.contains("session cookie")
-            ) return true
-            cur = cur.cause
-            depth++
-        }
-        return false
-    }
+    private fun isUnauthorized(t: Throwable): Boolean = isAuthRefreshRequired(t)
 
     private fun <T> authed(block: (DshClient) -> T): T {
         val current = ensureClient()
@@ -767,4 +755,26 @@ internal fun runningAfter(records: JSONArray?, initial: Boolean): Boolean {
         }
     }
     return running
+}
+
+/**
+ * Whether a failed RPC/stream/token-exchange should trigger 401 recovery (refresh launch token + rebuild DshClient).
+ * Typed Rust errors (Unauthorized/Forbidden) cover RPC 401/403, token exchange rejection, and mux handshake 403;
+ * the substring fallbacks keep compatibility with older native libraries and wrapper exceptions.
+ */
+internal fun isAuthRefreshRequired(t: Throwable): Boolean {
+    var cur: Throwable? = t
+    var depth = 0
+    while (cur != null && depth < 8) {
+        if (cur is uniffi.dsh_core.DshException.Unauthorized || cur is uniffi.dsh_core.DshException.Forbidden) return true
+        val msg = cur.message.orEmpty()
+        if (msg.contains("HTTP 401") || msg.contains("HTTP 403") ||
+            msg.contains("unauthorized", ignoreCase = true) ||
+            msg.contains("token exchange rejected") ||
+            msg.contains("session cookie")
+        ) return true
+        cur = cur.cause
+        depth++
+    }
+    return false
 }

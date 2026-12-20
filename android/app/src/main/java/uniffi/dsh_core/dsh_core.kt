@@ -402,7 +402,7 @@ internal inline fun<T, reified E: Throwable> uniffiTraitInterfaceCallWithError(
         }
     }
 }
-// Initial value and increment amount for handles. 
+// Initial value and increment amount for handles.
 // These ensure that Kotlin-generated handles always have the lowest bit set
 private const val UNIFFI_HANDLEMAP_INITIAL = 1.toLong()
 private const val UNIFFI_HANDLEMAP_DELTA = 2.toLong()
@@ -412,7 +412,7 @@ private const val UNIFFI_HANDLEMAP_DELTA = 2.toLong()
 // This is used pass an opaque 64-bit handle representing a foreign object to the Rust code.
 internal class UniffiHandleMap<T: Any> {
     private val map = ConcurrentHashMap<Long, T>()
-    // Start 
+    // Start
     private val counter = java.util.concurrent.atomic.AtomicLong(UNIFFI_HANDLEMAP_INITIAL)
 
     val size: Int
@@ -775,6 +775,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_state(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_shutdown(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_next(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_send_item(
@@ -820,131 +822,133 @@ internal object IntegrityCheckingUniffiLib {
     external fun ffi_dsh_core_uniffi_contract_version(
     ): Int
 
-        
+
 }
 
 internal object UniffiLib {
-    
+
     // The Cleaner for the whole library
     internal val CLEANER: UniffiCleaner by lazy {
         UniffiCleaner.create()
     }
-    
+
 
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "dsh_core"))
         uniffiEnsureInitialized()
-        
+
     }
 
     internal fun ensureInitialized() = Unit
-    external fun uniffi_dsh_core_fn_clone_dshclient(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_clone_dshclient(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_dsh_core_fn_free_dshclient(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_free_dshclient(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_dsh_core_fn_constructor_dshclient_connect(`baseUrl`: RustBuffer.ByValue,`launchToken`: RustBuffer.ByValue,`interactions`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_constructor_dshclient_connect(`baseUrl`: RustBuffer.ByValue,`launchToken`: RustBuffer.ByValue,`interactions`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_dsh_core_fn_method_dshclient_answer_event(`ptr`: Long,`clientId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`outcome`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_answer_event(`ptr`: Long,`clientId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`outcome`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_download_file(`ptr`: Long,`absolutePath`: RustBuffer.ByValue,`version`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,`maxBytes`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_download_file(`ptr`: Long,`absolutePath`: RustBuffer.ByValue,`version`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,`maxBytes`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_events_stream(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_events_stream(`ptr`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_dsh_core_fn_method_dshclient_file_upload(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`dataBase64`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_file_upload(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`dataBase64`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_open_stream(`ptr`: Long,`endpoint`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_open_stream(`ptr`: Long,`endpoint`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_dsh_core_fn_method_dshclient_rpc(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_rpc(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_rpc_envelope(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_rpc_envelope(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_attachment(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`attachmentJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_attachment(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`attachmentJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_cancel(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_cancel(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_create(`ptr`: Long,`cwd`: RustBuffer.ByValue,`workspaceId`: RustBuffer.ByValue,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_create(`ptr`: Long,`cwd`: RustBuffer.ByValue,`workspaceId`: RustBuffer.ByValue,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_events(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`beforeSeq`: RustBuffer.ByValue,`throughSeq`: RustBuffer.ByValue,`maxMessages`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_events(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`beforeSeq`: RustBuffer.ByValue,`throughSeq`: RustBuffer.ByValue,`maxMessages`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_follow(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`activate`: Byte,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_follow(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`activate`: Byte,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_dsh_core_fn_method_dshclient_session_fork(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`atSeq`: RustBuffer.ByValue,`allowMigration`: RustBuffer.ByValue,`origin`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_fork(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`atSeq`: RustBuffer.ByValue,`allowMigration`: RustBuffer.ByValue,`origin`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_list(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_list(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_prompt(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_prompt(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_prompt_content(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`contentJson`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_prompt_content(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`contentJson`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_rename(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_rename(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_search(`ptr`: Long,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_search(`ptr`: Long,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshclient_session_state(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_session_state(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_clone_dshstream(`handle`: Long,uniffi_out_err: Pointer, 
-    ): Long
-    external fun uniffi_dsh_core_fn_free_dshstream(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshclient_shutdown(`ptr`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_dsh_core_fn_method_dshstream_next(`ptr`: Long,`timeoutMs`: Int,uniffi_out_err: Pointer, 
-    ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_dshstream_send_item(`ptr`: Long,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
-    ): Unit
-    external fun uniffi_dsh_core_fn_method_dshstream_shutdown(`ptr`: Long,uniffi_out_err: Pointer, 
-    ): Unit
-    external fun uniffi_dsh_core_fn_clone_sshsession(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_clone_dshstream(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_dsh_core_fn_free_sshsession(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_free_dshstream(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_dsh_core_fn_constructor_sshsession_connect(`host`: RustBuffer.ByValue,`port`: Int,`user`: RustBuffer.ByValue,`auth`: RustBuffer.ByValue,`knownHostsPath`: RustBuffer.ByValue,`acceptUnknownHost`: Byte,uniffi_out_err: Pointer, 
-    ): Long
-    external fun uniffi_dsh_core_fn_method_sshsession_exec(`ptr`: Long,`command`: RustBuffer.ByValue,`timeoutMs`: Int,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshstream_next(`ptr`: Long,`timeoutMs`: Int,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_sshsession_is_alive(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_dshstream_send_item(`ptr`: Long,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Unit
+    external fun uniffi_dsh_core_fn_method_dshstream_shutdown(`ptr`: Long,uniffi_out_err: Pointer,
+    ): Unit
+    external fun uniffi_dsh_core_fn_clone_sshsession(`handle`: Long,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_dsh_core_fn_free_sshsession(`handle`: Long,uniffi_out_err: Pointer,
+    ): Unit
+    external fun uniffi_dsh_core_fn_constructor_sshsession_connect(`host`: RustBuffer.ByValue,`port`: Int,`user`: RustBuffer.ByValue,`auth`: RustBuffer.ByValue,`knownHostsPath`: RustBuffer.ByValue,`acceptUnknownHost`: Byte,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_dsh_core_fn_method_sshsession_exec(`ptr`: Long,`command`: RustBuffer.ByValue,`timeoutMs`: Int,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_sshsession_is_alive(`ptr`: Long,uniffi_out_err: Pointer,
     ): Byte
-    external fun uniffi_dsh_core_fn_method_sshsession_local_base_url(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_sshsession_local_base_url(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_sshsession_shutdown(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_sshsession_shutdown(`ptr`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_dsh_core_fn_method_sshsession_start_forward(`ptr`: Long,`remoteHost`: RustBuffer.ByValue,`remotePort`: Int,`localPorts`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_sshsession_start_forward(`ptr`: Long,`remoteHost`: RustBuffer.ByValue,`remotePort`: Int,`localPorts`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Int
-    external fun uniffi_dsh_core_fn_clone_tunnelmanager(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_clone_tunnelmanager(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_dsh_core_fn_free_tunnelmanager(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_free_tunnelmanager(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_dsh_core_fn_constructor_tunnelmanager_new(`sshHost`: RustBuffer.ByValue,`sshPort`: Int,`sshUser`: RustBuffer.ByValue,`auth`: RustBuffer.ByValue,`knownHostsPath`: RustBuffer.ByValue,`acceptUnknownHost`: Byte,`remoteHost`: RustBuffer.ByValue,`remotePort`: Int,`preferredPorts`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_constructor_tunnelmanager_new(`sshHost`: RustBuffer.ByValue,`sshPort`: Int,`sshUser`: RustBuffer.ByValue,`auth`: RustBuffer.ByValue,`knownHostsPath`: RustBuffer.ByValue,`acceptUnknownHost`: Byte,`remoteHost`: RustBuffer.ByValue,`remotePort`: Int,`preferredPorts`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_exec_once(`ptr`: Long,`command`: RustBuffer.ByValue,`timeoutMs`: Int,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_exec_once(`ptr`: Long,`command`: RustBuffer.ByValue,`timeoutMs`: Int,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_fetch_launch_token(`ptr`: Long,`remotePort`: Int,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_fetch_launch_token(`ptr`: Long,`remotePort`: Int,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_is_healthy(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_is_healthy(`ptr`: Long,uniffi_out_err: Pointer,
     ): Byte
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_is_up(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_is_up(`ptr`: Long,uniffi_out_err: Pointer,
     ): Byte
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_last_error(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_last_error(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_local_base_url(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_local_base_url(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_next_event(`ptr`: Long,`timeoutMs`: Int,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_next_event(`ptr`: Long,`timeoutMs`: Int,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_nudge_now(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_nudge_now(`ptr`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_shutdown(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_shutdown(`ptr`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_dsh_core_fn_method_tunnelmanager_start(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_start(`ptr`: Long,uniffi_out_err: Pointer,
     ): Int
-    external fun uniffi_dsh_core_fn_func_core_version(uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_func_core_version(uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_dsh_core_fn_func_fetch_launch_token(`session`: Long,`remotePort`: Int,uniffi_out_err: Pointer, 
+    external fun uniffi_dsh_core_fn_func_fetch_launch_token(`session`: Long,`remotePort`: Int,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun ffi_dsh_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun ffi_dsh_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun ffi_dsh_core_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
-    external fun ffi_dsh_core_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun ffi_dsh_core_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -952,7 +956,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_u8(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_u8(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_u8(`handle`: Long,uniffi_out_err: Pointer,
     ): Int
     external fun ffi_dsh_core_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -960,7 +964,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_i8(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_i8(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_i8(`handle`: Long,uniffi_out_err: Pointer,
     ): Byte
     external fun ffi_dsh_core_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -968,7 +972,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_u16(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_u16(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_u16(`handle`: Long,uniffi_out_err: Pointer,
     ): Int
     external fun ffi_dsh_core_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -976,7 +980,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_i16(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_i16(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_i16(`handle`: Long,uniffi_out_err: Pointer,
     ): Short
     external fun ffi_dsh_core_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -984,7 +988,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_u32(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_u32(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_u32(`handle`: Long,uniffi_out_err: Pointer,
     ): Int
     external fun ffi_dsh_core_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -992,7 +996,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_i32(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_i32(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_i32(`handle`: Long,uniffi_out_err: Pointer,
     ): Int
     external fun ffi_dsh_core_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1000,7 +1004,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_u64(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_u64(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_u64(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
     external fun ffi_dsh_core_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1008,7 +1012,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_i64(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_i64(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_i64(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
     external fun ffi_dsh_core_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1016,7 +1020,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_f32(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_f32(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_f32(`handle`: Long,uniffi_out_err: Pointer,
     ): Float
     external fun ffi_dsh_core_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1024,7 +1028,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_f64(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_f64(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_f64(`handle`: Long,uniffi_out_err: Pointer,
     ): Double
     external fun ffi_dsh_core_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1032,7 +1036,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_rust_buffer(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun ffi_dsh_core_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1040,10 +1044,10 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_dsh_core_rust_future_free_void(`handle`: Long,
     ): Unit
-    external fun ffi_dsh_core_rust_future_complete_void(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_dsh_core_rust_future_complete_void(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
 
-        
+
 }
 
 private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
@@ -1118,6 +1122,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_state() and 0xFFFF) != 29324) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_shutdown() and 0xFFFF) != 50177) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshstream_next() and 0xFFFF) != 61748) {
@@ -1258,7 +1265,7 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
         }
     }
 
-/** 
+/**
  * Placeholder object used to signal that we're constructing an interface with a FFI handle.
  *
  * This is the first argument for interface constructors that input a raw handle. It exists is that
@@ -1269,7 +1276,7 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
  * */
 object UniffiWithHandle
 
-/** 
+/**
  * Used to instantiate an interface without an actual pointer, for fakes in tests, mostly.
  *
  * @suppress
@@ -1586,105 +1593,111 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 
 
 public interface DshClientInterface {
-    
+
     /**
      * Answer one forwarded waterfall event via `$events/result`.
      */
     fun `answerEvent`(`clientId`: kotlin.String, `eventId`: kotlin.String, `outcome`: kotlin.String, `valueJson`: kotlin.String?): kotlin.String
-    
+
     /**
      * Download an absolute workspace/media file through `GET /api/file?path=...&v=...`
      * using the API session cookie; follows one same-base redirect to refresh the version.
      * Returns `{dest, bytes, contentType}` JSON after writing `dest_path` atomically.
      */
     fun `downloadFile`(`absolutePath`: kotlin.String, `version`: kotlin.String, `destPath`: kotlin.String, `maxBytes`: kotlin.Long): kotlin.String
-    
+
     /**
      * Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
      */
     fun `eventsStream`(): DshStream
-    
+
     /**
      * Stage one file for a Session; returns `{receiptId, file}` JSON.
      */
     fun `fileUpload`(`sessionId`: kotlin.String, `dataBase64`: kotlin.String, `name`: kotlin.String?): kotlin.String
-    
+
     /**
      * Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
      */
     fun `openStream`(`endpoint`: kotlin.String, `argsJson`: kotlin.String): DshStream
-    
+
     /**
      * Call a unary Remote method; argsJson must be a JSON object; returns the value JSON.
      */
     fun `rpc`(`method`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
-    
+
     /**
      * Like `rpc` but returns the full server `result` object (`{ok,value}` or `{ok:false,error}`)
      * so callers can inspect structured error details (e.g. workspace/session-active activity).
      */
     fun `rpcEnvelope`(`method`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
-    
+
     /**
      * Read one durable image attachment (base64 data) by reference.
      */
     fun `sessionAttachment`(`sessionId`: kotlin.String, `attachmentJson`: kotlin.String): kotlin.String
-    
+
     /**
      * Request cancellation of the Session's active turn.
      */
     fun `sessionCancel`(`sessionId`: kotlin.String): kotlin.String
-    
+
     /**
      * Create (or reuse a blank) Session anchored by cwd or workspace.
      */
     fun `sessionCreate`(`cwd`: kotlin.String?, `workspaceId`: kotlin.String?, `sessionId`: kotlin.String?): kotlin.String
-    
+
     /**
      * Read one backwards page of durable Session events.
      */
     fun `sessionEvents`(`sessionId`: kotlin.String, `beforeSeq`: kotlin.Long?, `throughSeq`: kotlin.Long?, `maxMessages`: kotlin.Int?): kotlin.String
-    
+
     /**
      * Subscribe to a Session's follow stream (opening snapshot + durable events).
      */
     fun `sessionFollow`(`sessionId`: kotlin.String, `activate`: kotlin.Boolean): DshStream
-    
+
     /**
      * Fork a Session at an optional exact cut; returns the child session id.
      */
     fun `sessionFork`(`sessionId`: kotlin.String, `atSeq`: kotlin.Long?, `allowMigration`: kotlin.Boolean?, `origin`: kotlin.String?): kotlin.String
-    
+
     /**
      * `session/list` with the current `_request` wire parameter.
      */
     fun `sessionList`(): kotlin.String
-    
+
     /**
      * Send a text prompt to a Session; mode is `queue` or `steer`.
      */
     fun `sessionPrompt`(`sessionId`: kotlin.String, `text`: kotlin.String, `mode`: kotlin.String): kotlin.String
-    
+
     /**
      * Send a prompt with arbitrary content parts (text / image / file receipt).
      */
     fun `sessionPromptContent`(`sessionId`: kotlin.String, `contentJson`: kotlin.String, `mode`: kotlin.String): kotlin.String
-    
+
     /**
      * Rename a Session; returns the accepted title and durable seq.
      */
     fun `sessionRename`(`sessionId`: kotlin.String, `title`: kotlin.String): kotlin.String
-    
+
     /**
      * Search visible session message content; returns `{items, hasMore}` JSON.
      */
     fun `sessionSearch`(`query`: kotlin.String): kotlin.String
-    
+
     /**
      * Passive Session state read (`cursor`, `active`, `running`, `queue`, `pendingInput`).
      */
     fun `sessionState`(`sessionId`: kotlin.String): kotlin.String
-    
+
+    /**
+     * Close the shared stream mux, fail active streams, and reject all future calls.
+     * Idempotent; the object can still be dropped/closed after this returns.
+     */
+    fun `shutdown`()
+
     companion object
 }
 
@@ -1794,7 +1807,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
         }
     }
 
-    
+
     /**
      * Answer one forwarded waterfall event via `$events/result`.
      */
@@ -1804,7 +1817,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_answer_event(
         it,
-        
+
         FfiConverterString.lower(`clientId`),
         FfiConverterString.lower(`eventId`),
         FfiConverterString.lower(`outcome`),
@@ -1813,9 +1826,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Download an absolute workspace/media file through `GET /api/file?path=...&v=...`
      * using the API session cookie; follows one same-base redirect to refresh the version.
@@ -1827,7 +1840,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_download_file(
         it,
-        
+
         FfiConverterString.lower(`absolutePath`),
         FfiConverterString.lower(`version`),
         FfiConverterString.lower(`destPath`),
@@ -1836,9 +1849,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
      */
@@ -1853,9 +1866,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Stage one file for a Session; returns `{receiptId, file}` JSON.
      */
@@ -1865,7 +1878,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_file_upload(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),
         FfiConverterString.lower(`dataBase64`),
         FfiConverterOptionalString.lower(`name`),_status)
@@ -1873,9 +1886,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
      */
@@ -1885,16 +1898,16 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_open_stream(
         it,
-        
+
         FfiConverterString.lower(`endpoint`),
         FfiConverterString.lower(`argsJson`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Call a unary Remote method; argsJson must be a JSON object; returns the value JSON.
      */
@@ -1904,16 +1917,16 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_rpc(
         it,
-        
+
         FfiConverterString.lower(`method`),
         FfiConverterString.lower(`argsJson`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Like `rpc` but returns the full server `result` object (`{ok,value}` or `{ok:false,error}`)
      * so callers can inspect structured error details (e.g. workspace/session-active activity).
@@ -1924,16 +1937,16 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_rpc_envelope(
         it,
-        
+
         FfiConverterString.lower(`method`),
         FfiConverterString.lower(`argsJson`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Read one durable image attachment (base64 data) by reference.
      */
@@ -1943,16 +1956,16 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_attachment(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),
         FfiConverterString.lower(`attachmentJson`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Request cancellation of the Session's active turn.
      */
@@ -1962,15 +1975,15 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_cancel(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Create (or reuse a blank) Session anchored by cwd or workspace.
      */
@@ -1980,7 +1993,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_create(
         it,
-        
+
         FfiConverterOptionalString.lower(`cwd`),
         FfiConverterOptionalString.lower(`workspaceId`),
         FfiConverterOptionalString.lower(`sessionId`),_status)
@@ -1988,9 +2001,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Read one backwards page of durable Session events.
      */
@@ -2000,7 +2013,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_events(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),
         FfiConverterOptionalLong.lower(`beforeSeq`),
         FfiConverterOptionalLong.lower(`throughSeq`),
@@ -2009,9 +2022,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Subscribe to a Session's follow stream (opening snapshot + durable events).
      */
@@ -2021,16 +2034,16 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_follow(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),
         FfiConverterBoolean.lower(`activate`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Fork a Session at an optional exact cut; returns the child session id.
      */
@@ -2040,7 +2053,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_fork(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),
         FfiConverterOptionalLong.lower(`atSeq`),
         FfiConverterOptionalBoolean.lower(`allowMigration`),
@@ -2049,9 +2062,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * `session/list` with the current `_request` wire parameter.
      */
@@ -2066,9 +2079,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Send a text prompt to a Session; mode is `queue` or `steer`.
      */
@@ -2078,7 +2091,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_prompt(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),
         FfiConverterString.lower(`text`),
         FfiConverterString.lower(`mode`),_status)
@@ -2086,9 +2099,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Send a prompt with arbitrary content parts (text / image / file receipt).
      */
@@ -2098,7 +2111,7 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_prompt_content(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),
         FfiConverterString.lower(`contentJson`),
         FfiConverterString.lower(`mode`),_status)
@@ -2106,9 +2119,9 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Rename a Session; returns the accepted title and durable seq.
      */
@@ -2118,16 +2131,16 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_rename(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),
         FfiConverterString.lower(`title`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Search visible session message content; returns `{items, hasMore}` JSON.
      */
@@ -2137,15 +2150,15 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_search(
         it,
-        
+
         FfiConverterString.lower(`query`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Passive Session state read (`cursor`, `active`, `running`, `queue`, `pendingInput`).
      */
@@ -2155,22 +2168,38 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_state(
         it,
-        
+
         FfiConverterString.lower(`sessionId`),_status)
 }
     }
     )
     }
-    
-
-    
-
-    
 
 
-    
+
+    /**
+     * Close the shared stream mux, fail active streams, and reject all future calls.
+     * Idempotent; the object can still be dropped/closed after this returns.
+     */override fun `shutdown`()
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_shutdown(
+        it,
+        _status)
+}
+    }
+
+
+
+
+
+
+
+
+
     companion object {
-        
+
     /**
      * Exchange the launch token for an API cookie and keep the API session.
      */
@@ -2178,19 +2207,19 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
             return FfiConverterTypeDshClient.lift(
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_constructor_dshclient_connect(
-    
-        
+
+
         FfiConverterString.lower(`baseUrl`),
         FfiConverterString.lower(`launchToken`),
         FfiConverterString.lower(`interactions`),_status)
 }
     )
     }
-    
 
-        
+
+
     }
-    
+
 }
 
 
@@ -2314,19 +2343,19 @@ public object FfiConverterTypeDshClient: FfiConverter<DshClient, Long> {
 
 
 public interface DshStreamInterface {
-    
+
     /**
      * Block until the next stream frame or the timeout; returns null on timeout/end.
      */
     fun `next`(`timeoutMs`: kotlin.Int): DshStreamEvent?
-    
+
     /**
      * Send one client->Host item on this duplex stream (e.g. terminal write/resize/ack).
      */
     fun `sendItem`(`valueJson`: kotlin.String)
-    
+
     fun `shutdown`()
-    
+
     companion object
 }
 
@@ -2436,7 +2465,7 @@ open class DshStream: Disposable, AutoCloseable, DshStreamInterface
         }
     }
 
-    
+
     /**
      * Block until the next stream frame or the timeout; returns null on timeout/end.
      */override fun `next`(`timeoutMs`: kotlin.Int): DshStreamEvent? {
@@ -2445,33 +2474,33 @@ open class DshStream: Disposable, AutoCloseable, DshStreamInterface
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshstream_next(
         it,
-        
+
         FfiConverterInt.lower(`timeoutMs`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Send one client->Host item on this duplex stream (e.g. terminal write/resize/ack).
      */
     @Throws(DshException::class)override fun `sendItem`(`valueJson`: kotlin.String)
-        = 
+        =
     callWithHandle {
     uniffiRustCallWithError(DshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshstream_send_item(
         it,
-        
+
         FfiConverterString.lower(`valueJson`),_status)
 }
     }
-    
-    
+
+
 
     override fun `shutdown`()
-        = 
+        =
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshstream_shutdown(
@@ -2479,21 +2508,21 @@ open class DshStream: Disposable, AutoCloseable, DshStreamInterface
         _status)
 }
     }
-    
-    
-
-    
-
-    
 
 
-    
-    
+
+
+
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -2617,17 +2646,17 @@ public object FfiConverterTypeDshStream: FfiConverter<DshStream, Long> {
 
 
 public interface SshSessionInterface {
-    
+
     fun `exec`(`command`: kotlin.String, `timeoutMs`: kotlin.Int): kotlin.String
-    
+
     fun `isAlive`(): kotlin.Boolean
-    
+
     fun `localBaseUrl`(): kotlin.String?
-    
+
     fun `shutdown`()
-    
+
     fun `startForward`(`remoteHost`: kotlin.String, `remotePort`: kotlin.Int, `localPorts`: List<kotlin.Int>): kotlin.Int
-    
+
     companion object
 }
 
@@ -2737,21 +2766,21 @@ open class SshSession: Disposable, AutoCloseable, SshSessionInterface
         }
     }
 
-    
+
     @Throws(SshException::class)override fun `exec`(`command`: kotlin.String, `timeoutMs`: kotlin.Int): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
     uniffiRustCallWithError(SshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_sshsession_exec(
         it,
-        
+
         FfiConverterString.lower(`command`),
         FfiConverterInt.lower(`timeoutMs`),_status)
 }
     }
     )
     }
-    
+
 
     override fun `isAlive`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
@@ -2764,7 +2793,7 @@ open class SshSession: Disposable, AutoCloseable, SshSessionInterface
     }
     )
     }
-    
+
 
     override fun `localBaseUrl`(): kotlin.String? {
             return FfiConverterOptionalString.lift(
@@ -2777,10 +2806,10 @@ open class SshSession: Disposable, AutoCloseable, SshSessionInterface
     }
     )
     }
-    
+
 
     override fun `shutdown`()
-        = 
+        =
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_sshsession_shutdown(
@@ -2788,17 +2817,17 @@ open class SshSession: Disposable, AutoCloseable, SshSessionInterface
         _status)
 }
     }
-    
-    
 
-    
+
+
+
     @Throws(SshException::class)override fun `startForward`(`remoteHost`: kotlin.String, `remotePort`: kotlin.Int, `localPorts`: List<kotlin.Int>): kotlin.Int {
             return FfiConverterInt.lift(
     callWithHandle {
     uniffiRustCallWithError(SshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_sshsession_start_forward(
         it,
-        
+
         FfiConverterString.lower(`remoteHost`),
         FfiConverterInt.lower(`remotePort`),
         FfiConverterSequenceInt.lower(`localPorts`),_status)
@@ -2806,22 +2835,22 @@ open class SshSession: Disposable, AutoCloseable, SshSessionInterface
     }
     )
     }
-    
-
-    
-
-    
 
 
-    
+
+
+
+
+
+
     companion object {
-        
+
     @Throws(SshException::class) fun `connect`(`host`: kotlin.String, `port`: kotlin.Int, `user`: kotlin.String, `auth`: SshAuth, `knownHostsPath`: kotlin.String, `acceptUnknownHost`: kotlin.Boolean): SshSession {
             return FfiConverterTypeSshSession.lift(
     uniffiRustCallWithError(SshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_constructor_sshsession_connect(
-    
-        
+
+
         FfiConverterString.lower(`host`),
         FfiConverterInt.lower(`port`),
         FfiConverterString.lower(`user`),
@@ -2831,11 +2860,11 @@ open class SshSession: Disposable, AutoCloseable, SshSessionInterface
 }
     )
     }
-    
 
-        
+
+
     }
-    
+
 }
 
 
@@ -2959,33 +2988,33 @@ public object FfiConverterTypeSshSession: FfiConverter<SshSession, Long> {
 
 
 public interface TunnelManagerInterface {
-    
+
     fun `execOnce`(`command`: kotlin.String, `timeoutMs`: kotlin.Int): kotlin.String?
-    
+
     fun `fetchLaunchToken`(`remotePort`: kotlin.Int): TokenFetchOutcome
-    
+
     fun `isHealthy`(): kotlin.Boolean
-    
+
     fun `isUp`(): kotlin.Boolean
-    
+
     fun `lastError`(): kotlin.String?
-    
+
     fun `localBaseUrl`(): kotlin.String?
-    
+
     /**
      * Block for the next lifecycle event; None on timeout or finite stream end.
      */
     fun `nextEvent`(`timeoutMs`: kotlin.Int): TunnelEvent?
-    
+
     fun `nudgeNow`()
-    
+
     fun `shutdown`()
-    
+
     /**
      * Start the initial connection and background health/reconnect supervision.
      */
     fun `start`(): kotlin.Int
-    
+
     companion object
 }
 
@@ -3014,11 +3043,11 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
         this.cleanable = null
     }
     constructor(`sshHost`: kotlin.String, `sshPort`: kotlin.Int, `sshUser`: kotlin.String, `auth`: SshAuth, `knownHostsPath`: kotlin.String, `acceptUnknownHost`: kotlin.Boolean, `remoteHost`: kotlin.String, `remotePort`: kotlin.Int, `preferredPorts`: List<kotlin.Int>) :
-        this(UniffiWithHandle, 
+        this(UniffiWithHandle,
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_constructor_tunnelmanager_new(
-    
-        
+
+
         FfiConverterString.lower(`sshHost`),
         FfiConverterInt.lower(`sshPort`),
         FfiConverterString.lower(`sshUser`),
@@ -3118,29 +3147,29 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_tunnelmanager_exec_once(
         it,
-        
+
         FfiConverterString.lower(`command`),
         FfiConverterInt.lower(`timeoutMs`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     @Throws(SshException::class)override fun `fetchLaunchToken`(`remotePort`: kotlin.Int): TokenFetchOutcome {
             return FfiConverterTypeTokenFetchOutcome.lift(
     callWithHandle {
     uniffiRustCallWithError(SshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_tunnelmanager_fetch_launch_token(
         it,
-        
+
         FfiConverterInt.lower(`remotePort`),_status)
 }
     }
     )
     }
-    
+
 
     override fun `isHealthy`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
@@ -3153,7 +3182,7 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
     }
     )
     }
-    
+
 
     override fun `isUp`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
@@ -3166,7 +3195,7 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
     }
     )
     }
-    
+
 
     override fun `lastError`(): kotlin.String? {
             return FfiConverterOptionalString.lift(
@@ -3179,7 +3208,7 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
     }
     )
     }
-    
+
 
     override fun `localBaseUrl`(): kotlin.String? {
             return FfiConverterOptionalString.lift(
@@ -3192,9 +3221,9 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Block for the next lifecycle event; None on timeout or finite stream end.
      */override fun `nextEvent`(`timeoutMs`: kotlin.Int): TunnelEvent? {
@@ -3203,16 +3232,16 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_tunnelmanager_next_event(
         it,
-        
+
         FfiConverterInt.lower(`timeoutMs`),_status)
 }
     }
     )
     }
-    
+
 
     override fun `nudgeNow`()
-        = 
+        =
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_tunnelmanager_nudge_now(
@@ -3220,11 +3249,11 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
         _status)
 }
     }
-    
-    
+
+
 
     override fun `shutdown`()
-        = 
+        =
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_tunnelmanager_shutdown(
@@ -3232,10 +3261,10 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
         _status)
 }
     }
-    
-    
 
-    
+
+
+
     /**
      * Start the initial connection and background health/reconnect supervision.
      */override fun `start`(): kotlin.Int {
@@ -3249,20 +3278,20 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
     }
     )
     }
-    
-
-    
-
-    
 
 
-    
-    
+
+
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -3293,25 +3322,25 @@ public object FfiConverterTypeTunnelManager: FfiConverter<TunnelManager, Long> {
 
 data class TokenFetchOutcome (
     var `candidateCount`: kotlin.UInt
-    , 
+    ,
     var `verified`: kotlin.Boolean
-    , 
+    ,
     /**
      * One HTTP status (or `null`) per validated candidate, in order.
      */
     var `statuses`: List<kotlin.String>
-    , 
+    ,
     /**
-     * The accepted token, or the first candidate when none verified.
+     * The accepted token, or `None` when no candidate verified.
      */
     var `token`: kotlin.String?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -3347,14 +3376,109 @@ public object FfiConverterTypeTokenFetchOutcome: FfiConverterRustBuffer<TokenFet
 
 
 
-sealed class DshException(message: String): kotlin.Exception(message) {
-        
-        class Failed(message: String) : DshException(message)
-        
+sealed class DshException: kotlin.Exception() {
+
+    /**
+     * The API cookie or launch token was rejected (HTTP 401 / rejected token exchange).
+     */
+    class Unauthorized(
+
+        val `detail`: kotlin.String
+        ) : DshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * The Host refused access (HTTP 403, including a WebSocket mux handshake rejection).
+     */
+    class Forbidden(
+
+        val `detail`: kotlin.String
+        ) : DshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * A connect/RPC/stream operation exceeded its deadline.
+     */
+    class Timeout(
+
+        val `detail`: kotlin.String
+        ) : DshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * Network / WebSocket transport failure.
+     */
+    class Transport(
+
+        val `detail`: kotlin.String
+        ) : DshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * Malformed JSON/envelope/stream response.
+     */
+    class Protocol(
+
+        val `detail`: kotlin.String
+        ) : DshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * Non-auth HTTP status failure; `detail` preserves the historical text.
+     */
+    class Http(
+
+        val `status`: kotlin.Int,
+
+        val `detail`: kotlin.String
+        ) : DshException() {
+        override val message
+            get() = "status=${ `status` }, detail=${ `detail` }"
+    }
+
+    /**
+     * Remote RPC returned `{ ok: false, error: { code, message } }`.
+     */
+    class Remote(
+
+        val `code`: kotlin.String,
+
+        val `detail`: kotlin.String
+        ) : DshException() {
+        override val message
+            get() = "code=${ `code` }, detail=${ `detail` }"
+    }
+
+    /**
+     * Local validation or generic failure.
+     */
+    class Failed(
+
+        val `detail`: kotlin.String
+        ) : DshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+
+
+
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<DshException> {
         override fun lift(error_buf: RustBuffer.ByValue): DshException = FfiConverterTypeDshError.lift(error_buf)
     }
+
+
 }
 
 /**
@@ -3362,22 +3486,128 @@ sealed class DshException(message: String): kotlin.Exception(message) {
  */
 public object FfiConverterTypeDshError : FfiConverterRustBuffer<DshException> {
     override fun read(buf: ByteBuffer): DshException {
-        
-            return when(buf.getInt()) {
-            1 -> DshException.Failed(FfiConverterString.read(buf))
+
+
+        return when(buf.getInt()) {
+            1 -> DshException.Unauthorized(
+                FfiConverterString.read(buf),
+                )
+            2 -> DshException.Forbidden(
+                FfiConverterString.read(buf),
+                )
+            3 -> DshException.Timeout(
+                FfiConverterString.read(buf),
+                )
+            4 -> DshException.Transport(
+                FfiConverterString.read(buf),
+                )
+            5 -> DshException.Protocol(
+                FfiConverterString.read(buf),
+                )
+            6 -> DshException.Http(
+                FfiConverterInt.read(buf),
+                FfiConverterString.read(buf),
+                )
+            7 -> DshException.Remote(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            8 -> DshException.Failed(
+                FfiConverterString.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
-        
     }
 
     override fun allocationSize(value: DshException): ULong {
-        return 4UL
+        return when(value) {
+            is DshException.Unauthorized -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is DshException.Forbidden -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is DshException.Timeout -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is DshException.Transport -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is DshException.Protocol -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is DshException.Http -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterInt.allocationSize(value.`status`)
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is DshException.Remote -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`code`)
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is DshException.Failed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+        }
     }
 
     override fun write(value: DshException, buf: ByteBuffer) {
         when(value) {
-            is DshException.Failed -> {
+            is DshException.Unauthorized -> {
                 buf.putInt(1)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is DshException.Forbidden -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is DshException.Timeout -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is DshException.Transport -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is DshException.Protocol -> {
+                buf.putInt(5)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is DshException.Http -> {
+                buf.putInt(6)
+                FfiConverterInt.write(value.`status`, buf)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is DshException.Remote -> {
+                buf.putInt(7)
+                FfiConverterString.write(value.`code`, buf)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is DshException.Failed -> {
+                buf.putInt(8)
+                FfiConverterString.write(value.`detail`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -3388,34 +3618,34 @@ public object FfiConverterTypeDshError : FfiConverterRustBuffer<DshException> {
 
 
 sealed class DshStreamEvent {
-    
+
     data class Item(
         val `valueJson`: kotlin.String) : DshStreamEvent()
-        
+
     {
-        
+
 
         companion object
     }
-    
+
     object End : DshStreamEvent()
-    
-    
+
+
     data class Error(
-        val `code`: kotlin.String, 
+        val `code`: kotlin.String,
         val `message`: kotlin.String) : DshStreamEvent()
-        
+
     {
-        
+
 
         companion object
     }
-    
 
-    
 
-    
-    
+
+
+
+
 
 
     companion object
@@ -3489,31 +3719,31 @@ public object FfiConverterTypeDshStreamEvent : FfiConverterRustBuffer<DshStreamE
 
 
 sealed class SshAuth {
-    
+
     data class Password(
         val `password`: kotlin.String) : SshAuth()
-        
+
     {
-        
+
 
         companion object
     }
-    
+
     data class PrivateKey(
-        val `path`: kotlin.String, 
+        val `path`: kotlin.String,
         val `passphrase`: kotlin.String?) : SshAuth()
-        
+
     {
-        
+
 
         companion object
     }
-    
 
-    
 
-    
-    
+
+
+
+
 
 
     companion object
@@ -3578,9 +3808,9 @@ public object FfiConverterTypeSshAuth : FfiConverterRustBuffer<SshAuth>{
 
 
 sealed class SshException(message: String): kotlin.Exception(message) {
-        
+
         class Failed(message: String) : SshException(message)
-        
+
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<SshException> {
         override fun lift(error_buf: RustBuffer.ByValue): SshException = FfiConverterTypeSshError.lift(error_buf)
@@ -3592,12 +3822,12 @@ sealed class SshException(message: String): kotlin.Exception(message) {
  */
 public object FfiConverterTypeSshError : FfiConverterRustBuffer<SshException> {
     override fun read(buf: ByteBuffer): SshException {
-        
+
             return when(buf.getInt()) {
             1 -> SshException.Failed(FfiConverterString.read(buf))
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
-        
+
     }
 
     override fun allocationSize(value: SshException): ULong {
@@ -3618,40 +3848,40 @@ public object FfiConverterTypeSshError : FfiConverterRustBuffer<SshException> {
 
 
 sealed class TunnelEvent {
-    
+
     data class State(
         val `state`: kotlin.String) : TunnelEvent()
-        
+
     {
-        
+
 
         companion object
     }
-    
+
     /**
      * A new local base URL is available; `changed` is true only for a non-first change.
      */
     data class Base(
-        val `base`: kotlin.String, 
+        val `base`: kotlin.String,
         val `changed`: kotlin.Boolean) : TunnelEvent()
-        
+
     {
-        
+
 
         companion object
     }
-    
+
     /**
      * Local base URL was cleared after a failed reconnect.
      */
     object BaseCleared : TunnelEvent()
-    
-    
 
-    
 
-    
-    
+
+
+
+
+
 
 
     companion object
@@ -3976,12 +4206,12 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_func_core_version(
-    
+
         _status)
 }
     )
     }
-    
+
 
         /**
          * Collect and verify candidate launch tokens against the dsh web server on the
@@ -3991,13 +4221,13 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
             return FfiConverterTypeTokenFetchOutcome.lift(
     uniffiRustCallWithError(SshException) { _status ->
     UniffiLib.uniffi_dsh_core_fn_func_fetch_launch_token(
-    
-        
+
+
         FfiConverterTypeSshSession.lower(`session`),
         FfiConverterInt.lower(`remotePort`),_status)
 }
     )
     }
-    
+
 
 
