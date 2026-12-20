@@ -262,6 +262,7 @@ private fun parseSheet(
         }
     }
     val rowHeightMap = HashMap<Int, Float>()
+    val rawValues = HashMap<Pair<Int, Int>, Double>()
     val rows = TreeMap<Int, TreeMap<Int, SpreadsheetCell>>()
     var truncated = false
     var cellCount = 0
@@ -296,6 +297,12 @@ private fun parseSheet(
                 exhausted = true
                 break
             }
+            val cellType = attr(cellElement, "t").orEmpty()
+            if (cellType.isEmpty() || cellType == "n") {
+                directChild(cellElement, "v")?.textContent?.trim()?.toDoubleOrNull()?.let { raw ->
+                    rawValues[(rowNo - 1) to (colNo - 1)] = raw
+                }
+            }
             val cell = parseCell(cellElement, sharedStrings, styles)
             if (cell != null) {
                 cells[colNo] = cell
@@ -321,7 +328,193 @@ private fun parseSheet(
     val columnWidths = (1..usedColumns).map { widthMap[it] ?: 0f }
     val rowHeights = (1..maxUsedRow).map { rowHeightMap[it] ?: 0f }
     val merges = parseMerges(doc, maxRows, maxCols)
-    return ParsedSheet(result, cellCount, truncated, columnWidths, merges, rowHeights)
+    val conditionalRules = parseConditionalRules(doc, maxRows, maxCols, styles.dxfs)
+    val formatted = applyConditionalFormatting(result, rawValues, conditionalRules)
+    return ParsedSheet(formatted, cellCount, truncated, columnWidths, merges, rowHeights)
+}
+
+private data class SpreadsheetRange(val rowStart: Int, val rowEnd: Int, val colStart: Int, val colEnd: Int)
+
+private data class CellRef(val row: Int, val col: Int)
+
+private data class XlsxConditionalRule(
+    val ranges: List<SpreadsheetRange>,
+    val dxf: XlsxDxfStyle,
+    val priority: Int,
+    val type: String,
+    val operator: String,
+    val formula1: String,
+    val formula2: String,
+    val text: String,
+)
+
+private fun parseCellRef(ref: String): CellRef? {
+    val match = Regex("^([A-Za-z]+)([0-9]+)$").matchEntire(ref.trim()) ?: return null
+    val col = columnIndexOf(match.groupValues[1]) ?: return null
+    val row = match.groupValues[2].toIntOrNull() ?: return null
+    if (row <= 0 || col <= 0) return null
+    return CellRef(row - 1, col - 1)
+}
+
+private fun parseSqrefRanges(sqref: String, maxRows: Int, maxCols: Int): List<SpreadsheetRange> {
+    val result = ArrayList<SpreadsheetRange>()
+    sqref.replace("$", "").split(' ', ',', ';').forEach { token ->
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return@forEach
+        val parts = trimmed.split(':')
+        val first = parseCellRef(parts.getOrNull(0).orEmpty()) ?: return@forEach
+        val last = parseCellRef(parts.getOrNull(1) ?: parts[0]) ?: return@forEach
+        val r1 = minOf(first.row, last.row).coerceIn(0, maxRows - 1)
+        val r2 = maxOf(first.row, last.row).coerceIn(0, maxRows - 1)
+        val c1 = minOf(first.col, last.col).coerceIn(0, maxCols - 1)
+        val c2 = maxOf(first.col, last.col).coerceIn(0, maxCols - 1)
+        if (first.row < maxRows && first.col < maxCols) result += SpreadsheetRange(r1, r2, c1, c2)
+    }
+    return result
+}
+
+private fun parseConditionalRules(
+    doc: Document,
+    maxRows: Int,
+    maxCols: Int,
+    dxfs: List<XlsxDxfStyle>,
+): List<XlsxConditionalRule> {
+    if (dxfs.isEmpty()) return emptyList()
+    val rules = ArrayList<XlsxConditionalRule>()
+    val compareOps = setOf(
+        "greaterthan", "lessthan", "greaterthanorequal", "lessthanorequal",
+        "equal", "notequal", "between", "notbetween",
+    )
+    val textTypes = setOf("containstext", "notcontainstext", "beginswith", "endswith")
+    val blankTypes = setOf("containsblanks", "notcontainsblanks")
+    descendantsNamed(doc, "conditionalFormatting").forEach { element ->
+        val ranges = parseSqrefRanges(attr(element, "sqref").orEmpty(), maxRows, maxCols)
+        if (ranges.isEmpty()) return@forEach
+        directChildren(element, "cfRule").forEach { ruleElement ->
+            val type = attr(ruleElement, "type")?.lowercase(Locale.ROOT).orEmpty()
+            val operator = attr(ruleElement, "operator")?.lowercase(Locale.ROOT).orEmpty()
+            if (type != "cellis" && type !in textTypes && type !in blankTypes) return@forEach
+            val dxfId = attr(ruleElement, "dxfId")?.toIntOrNull() ?: return@forEach
+            val dxf = dxfs.getOrNull(dxfId) ?: return@forEach
+            if (dxf.fillColor == null && dxf.textColor == null && dxf.bold != true) return@forEach
+            val formulas = directChildren(ruleElement, "formula").map { it.textContent.orEmpty().trim() }
+            val text = attr(ruleElement, "text").orEmpty()
+            if (type == "cellis") {
+                if (operator !in compareOps) return@forEach
+                if ((operator == "between" || operator == "notbetween") && formulas.size < 2) return@forEach
+                if (formulas.isEmpty() || conditionalFormulaText(formulas[0]) == null && formulas[0].toDoubleOrNull() == null) return@forEach
+            } else if (type in textTypes) {
+                if (text.isBlank() && (formulas.isEmpty() || conditionalFormulaText(formulas[0]) == null)) return@forEach
+            }
+            val priority = attr(ruleElement, "priority")?.toIntOrNull() ?: Int.MAX_VALUE
+            rules += XlsxConditionalRule(
+                ranges = ranges,
+                dxf = dxf,
+                priority = priority,
+                type = type,
+                operator = operator,
+                formula1 = formulas.getOrElse(0) { "" },
+                formula2 = formulas.getOrElse(1) { "" },
+                text = text,
+            )
+        }
+    }
+    // 数字越小优先级越高；后应用高优先级规则，使其覆盖低优先级已写入的颜色。
+    return rules.sortedByDescending { it.priority }
+}
+
+/** 条件格式公式里的常量：数字或带引号字符串；单元格引用/函数/布尔表达式返回 null（不支持）。 */
+private fun conditionalFormulaText(formula: String): String? {
+    val value = formula.trim()
+    if (value.isEmpty()) return null
+    if (value.startsWith("$") || value.contains("(")) return null
+    if (value.length >= 2 && value.startsWith(""") && value.endsWith(""")) return value.substring(1, value.length - 1)
+    return value
+}
+
+private fun conditionalTextOf(rule: XlsxConditionalRule): String {
+    if (rule.text.isNotBlank()) return rule.text
+    val formula = rule.formula1.trim()
+    if (formula.length >= 2 && formula.startsWith(""") && formula.endsWith(""")) return formula.substring(1, formula.length - 1)
+    return ""
+}
+
+private fun compareStrings(left: String, right: String, operator: String): Boolean {
+    val cmp = left.compareTo(right, ignoreCase = true)
+    return when (operator) {
+        "greaterthan" -> cmp > 0
+        "lessthan" -> cmp < 0
+        "greaterthanorequal" -> cmp >= 0
+        "lessthanorequal" -> cmp <= 0
+        "equal" -> cmp == 0
+        "notequal" -> cmp != 0
+        else -> false
+    }
+}
+
+private fun conditionalMatches(rule: XlsxConditionalRule, cell: SpreadsheetCell, rawValue: Double?): Boolean {
+    return when (rule.type) {
+        "cellis" -> {
+            val first = conditionalFormulaText(rule.formula1) ?: return false
+            val firstNumber = first.toDoubleOrNull()
+            val second = if (rule.operator == "between" || rule.operator == "notbetween") conditionalFormulaText(rule.formula2) else null
+            val secondNumber = second?.toDoubleOrNull()
+            if (rawValue != null && firstNumber != null && (second == null || secondNumber != null)) {
+                when (rule.operator) {
+                    "greaterthan" -> rawValue > firstNumber
+                    "lessthan" -> rawValue < firstNumber
+                    "greaterthanorequal" -> rawValue >= firstNumber
+                    "lessthanorequal" -> rawValue <= firstNumber
+                    "equal" -> rawValue == firstNumber
+                    "notequal" -> rawValue != firstNumber
+                    "between" -> secondNumber != null && rawValue >= minOf(firstNumber, secondNumber) && rawValue <= maxOf(firstNumber, secondNumber)
+                    "notbetween" -> secondNumber != null && (rawValue < minOf(firstNumber, secondNumber) || rawValue > maxOf(firstNumber, secondNumber))
+                    else -> false
+                }
+            } else {
+                val text = cell.text.trim()
+                when (rule.operator) {
+                    "between" -> second != null && compareStrings(text, first, "greaterthanorequal") && compareStrings(text, second, "lessthanorequal")
+                    "notbetween" -> second != null && (compareStrings(text, first, "lessthan") || compareStrings(text, second, "greaterthan"))
+                    else -> compareStrings(text, first, rule.operator)
+                }
+            }
+        }
+        "containstext" -> cell.text.contains(conditionalTextOf(rule), ignoreCase = true)
+        "notcontainstext" -> !cell.text.contains(conditionalTextOf(rule), ignoreCase = true)
+        "beginswith" -> cell.text.startsWith(conditionalTextOf(rule), ignoreCase = true)
+        "endswith" -> cell.text.endsWith(conditionalTextOf(rule), ignoreCase = true)
+        "containsblanks" -> cell.text.isBlank()
+        "notcontainsblanks" -> cell.text.isNotBlank()
+        else -> false
+    }
+}
+
+private fun applyConditionalFormatting(
+    rows: List<List<SpreadsheetCell>>,
+    rawValues: Map<Pair<Int, Int>, Double>,
+    rules: List<XlsxConditionalRule>,
+): List<List<SpreadsheetCell>> {
+    if (rules.isEmpty()) return rows
+    val out = rows.map { it.toMutableList() }.toMutableList()
+    for (rule in rules) {
+        for (range in rule.ranges) {
+            for (rowIndex in range.rowStart..range.rowEnd) {
+                val row = out.getOrNull(rowIndex) ?: continue
+                for (colIndex in range.colStart..range.colEnd) {
+                    val cell = row.getOrNull(colIndex) ?: continue
+                    if (!conditionalMatches(rule, cell, rawValues[rowIndex to colIndex])) continue
+                    val dxf = rule.dxf
+                    row[colIndex] = cell.copy(
+                        fillColor = dxf.fillColor ?: cell.fillColor,
+                        textColor = dxf.textColor ?: cell.textColor,
+                        bold = if (dxf.bold == true) true else cell.bold,
+                    )
+                }
+            }
+        }
+    }
+    return out.map { it.toList() }
 }
 
 private fun parseMerges(doc: Document, maxRows: Int, maxCols: Int): List<SpreadsheetMerge> {
@@ -361,7 +554,12 @@ private data class XlsxStyleCell(
 
 private data class XlsxBorders(val top: Int?, val right: Int?, val bottom: Int?, val left: Int?)
 
-private data class XlsxStyles(val cells: List<XlsxStyleCell>) {
+private data class XlsxDxfStyle(val fillColor: Int?, val textColor: Int?, val bold: Boolean?)
+
+private data class XlsxStyles(
+    val cells: List<XlsxStyleCell>,
+    val dxfs: List<XlsxDxfStyle> = emptyList(),
+) {
     fun cell(index: Int): XlsxStyleCell? = cells.getOrNull(index)
 }
 
@@ -507,7 +705,26 @@ private fun parseStyles(bytes: ByteArray?, theme: XlsxTheme): XlsxStyles {
             )
         }
     }
-    return XlsxStyles(cells)
+    val dxfs = ArrayList<XlsxDxfStyle>()
+    descendantsNamed(doc, "dxfs").firstOrNull()?.let { dxfsElement ->
+        directChildren(dxfsElement, "dxf").forEach { dxf ->
+            val font = directChildren(dxf, "font").firstOrNull()
+            val boldElement = font?.let { directChildren(it, "b").firstOrNull() }
+            val boldVal = boldElement?.let { attr(it, "val") }?.lowercase(Locale.ROOT)
+            val bold = if (boldElement != null) boldVal != "0" && boldVal != "false" else null
+            val textColor = font?.let { parseExcelColor(directChildren(it, "color").firstOrNull(), theme) }
+            val fill = directChildren(dxf, "fill").firstOrNull()
+            val pattern = fill?.let { directChildren(it, "patternFill").firstOrNull() }
+            val patternType = pattern?.let { attr(it, "patternType") }?.lowercase(Locale.ROOT)
+            val fillColor = if (patternType == "solid") {
+                parseExcelColor(pattern?.let { directChildren(it, "fgColor").firstOrNull() }, theme)
+            } else {
+                null
+            }
+            dxfs += XlsxDxfStyle(fillColor, textColor, bold)
+        }
+    }
+    return XlsxStyles(cells, dxfs)
 }
 
 private fun builtinExcelNumberFormat(id: Int): String? = when (id) {
