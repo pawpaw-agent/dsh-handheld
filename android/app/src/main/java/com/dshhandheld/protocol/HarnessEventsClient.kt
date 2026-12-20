@@ -26,6 +26,10 @@ class HarnessEventsClient(
     private val onStatus: (String, Boolean) -> Unit,
     /** 收到 `api-session/added` 且能取到会话名时回调。 */
     private val onSessionNamed: (String, String) -> Unit = { _, _ -> },
+    /** 收到任意 api-session 系列事件时回调（原始 event 名 + args），用于 UI 实时更新会话列表/状态。 */
+    private val onSessionEvent: (String, org.json.JSONArray) -> Unit = { _, _ -> },
+    /** 事件流就绪/重连成功时回调；UI 可据此补拉遗漏的会话快照。 */
+    private val onReady: () -> Unit = {},
 ) {
     @Volatile private var stopped = false
     @Volatile private var nudgeRequested = false
@@ -107,6 +111,8 @@ class HarnessEventsClient(
                             "ready" -> {
                                 clientId = frame.optString("clientId")
                                 DiagLog.i(TAG, "事件流就绪：clientId=$clientId")
+                                runCatching { onReady() }
+                                    .onFailure { DiagLog.w(TAG, "onReady 回调抛异常：${it.message}") }
                             }
                             "emit" -> handleEmit(frame)
                             "waterfall" -> {
@@ -140,7 +146,13 @@ class HarnessEventsClient(
     }
 
     private fun handleEmit(frame: JSONObject) {
-        when (frame.optString("event")) {
+        val eventName = frame.optString("event")
+        val rawArgs = frame.optJSONArray("args")
+        if (rawArgs != null && eventName.startsWith("api-session/")) {
+            runCatching { onSessionEvent(eventName, rawArgs) }
+                .onFailure { DiagLog.w(TAG, "onSessionEvent 回调抛异常：${it.message}") }
+        }
+        when (eventName) {
             STATUS_EVENT -> {
                 val args = frame.optJSONArray("args") ?: return
                 if (args.length() < 2) return

@@ -139,12 +139,26 @@ internal fun NativeMobileChatScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var title by remember(session.sessionId) { mutableStateOf(session.title) }
+    // 手机与 web 同步：全局 api-session/added 刷新会话摘要后，当前会话标题/状态也要跟上。
+    LaunchedEffect(session.title) {
+        if (session.title.isNotBlank() && title != session.title) title = session.title
+    }
     var acc by remember(session.sessionId) { mutableStateOf<ChatAccumulator?>(null) }
     var olderRows by remember(session.sessionId) { mutableStateOf<List<ChatRow>>(emptyList()) }
     var chatState by remember(session.sessionId) { mutableStateOf(ChatState()) }
     var error by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var status by remember(session.sessionId) { mutableStateOf("正在连接会话流…") }
     var running by remember(session.sessionId) { mutableStateOf(session.running) }
+    // 与 Web 端一致：除 follow 流内的 turn/start|end 外，也消费 App 级 api-session/status，
+    // 这样即使当前 follow 流重连/漏事件，手机上的运行中指示也能跟 Host/Web 对齐。
+    val hostSessionEvents = remember(activity) { (activity.application as? DshApp)?.hostSessionEvents }
+    LaunchedEffect(hostSessionEvents, session.sessionId) {
+        hostSessionEvents?.collect { event ->
+            if (event.name == "api-session/status" && event.args.length() >= 2 && event.args.optString(0) == session.sessionId) {
+                running = event.args.optBoolean(1, running)
+            }
+        }
+    }
     var eventsClientId by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var pending by remember(session.sessionId) { mutableStateOf<List<NativeInteraction>>(emptyList()) }
     var hasMore by remember(session.sessionId) { mutableStateOf(false) }
