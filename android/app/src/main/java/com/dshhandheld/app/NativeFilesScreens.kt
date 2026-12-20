@@ -1637,38 +1637,41 @@ private fun NativeFilePreviewContent(
     }
 
     // 预览页自动刷新（workspaceFiles/changes）：文件变更 150ms 防抖后重新读取；失败静默退避。
+    // 阻塞式 open/stream.next 必须放在 IO 线程，避免主线程被长轮询/网络等待阻塞导致输入分发 ANR。
     LaunchedEffect(sessionId, path, autoRefresh, activity.clientGeneration) {
         if (!autoRefresh) return@LaunchedEffect
-        var backoff = 1_000L
-        while (isActive) {
-            var stream: DshStream? = null
-            try {
-                stream = activity.openWorkspaceFilesChanges(sessionId, path)
-                while (isActive) {
-                    val event = stream.next(500)
-                    when (event) {
-                        is DshStreamEvent.Timeout -> Unit
-                        is DshStreamEvent.Item -> {
-                            if (parseWorkspaceFileWatchFrame(event.valueJson) is WorkspaceFileWatchFrame.Changed) {
-                                delay(150)
-                                withContext(Dispatchers.Main) { reloadTick++ }
+        launch(Dispatchers.IO) {
+            var backoff = 1_000L
+            while (isActive) {
+                var stream: DshStream? = null
+                try {
+                    stream = activity.openWorkspaceFilesChanges(sessionId, path)
+                    while (isActive) {
+                        val event = stream.next(500)
+                        when (event) {
+                            is DshStreamEvent.Timeout -> Unit
+                            is DshStreamEvent.Item -> {
+                                if (parseWorkspaceFileWatchFrame(event.valueJson) is WorkspaceFileWatchFrame.Changed) {
+                                    delay(150)
+                                    withContext(Dispatchers.Main) { reloadTick++ }
+                                }
                             }
+                            is DshStreamEvent.Error -> throw IllegalStateException(event.code + ": " + event.message)
+                            DshStreamEvent.End, DshStreamEvent.Closed -> break
                         }
-                        is DshStreamEvent.Error -> throw IllegalStateException(event.code + ": " + event.message)
-                        DshStreamEvent.End, DshStreamEvent.Closed -> break
                     }
+                    backoff = 1_000L
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // 自动刷新失败不影响预览；下次手动重试或稍后自动重连。
+                } finally {
+                    runCatching { stream?.shutdown() }
                 }
-                backoff = 1_000L
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                // 自动刷新失败不影响预览；下次手动重试或稍后自动重连。
-            } finally {
-                runCatching { stream?.shutdown() }
+                if (!isActive) break
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(10_000L)
             }
-            if (!isActive) break
-            delay(backoff)
-            backoff = (backoff * 2).coerceAtMost(10_000L)
         }
     }
 
