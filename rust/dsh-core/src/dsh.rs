@@ -763,6 +763,38 @@ impl DshClient {
         guard.mux.clone()
     }
 
+    /// Authenticated HTTP GET returning the response body as text; non-2xx maps to the shared HTTP errors.
+    fn api_get_json(&self, path: &str, query: &[(&str, String)]) -> Result<String, DshError> {
+        self.ensure_open()?;
+        let (base, cookie, client, runtime) = self.connection();
+        let mut url = reqwest::Url::parse(&format!("{base}{path}"))
+            .map_err(|e| fail(format!("invalid API URL: {e}")))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            for (key, value) in query {
+                pairs.append_pair(key, value);
+            }
+        }
+        let (status, body) = runtime.block_on(async {
+            let response = client
+                .get(url)
+                .header(COOKIE, &cookie)
+                .send()
+                .await
+                .map_err(|e| transport_error("API GET failed", e))?;
+            let status = response.status();
+            let body = response
+                .text()
+                .await
+                .map_err(|e| transport_error("API GET body failed", e))?;
+            Ok::<_, DshError>((status, body))
+        })?;
+        if !status.is_success() {
+            return Err(http_error(status, format!("{path} HTTP {}", status.as_u16())));
+        }
+        Ok(body)
+    }
+
     /// Shared unary RPC transport. Returns the server `result` object (`{ok,value}` or `{ok:false,error}`).
     fn call_rpc_result(&self, method: String, args_json: String) -> Result<Value, DshError> {
         self.ensure_open()?;
@@ -1449,6 +1481,37 @@ impl DshClient {
             "range": { "offset": offset, "limit": limit },
         });
         self.rpc("workspaceFiles/read".into(), args.to_string())
+    }
+
+    /// Read one `workspace/changes` event's changed-file summary via authenticated `GET /api/changes.summary`.
+    pub fn changes_summary(&self, session_id: String, seq: i64) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        if seq < 0 {
+            return Err(fail("seq must be non-negative"));
+        }
+        self.api_get_json(
+            "/api/changes.summary",
+            &[("sessionId", session_id), ("seq", seq.to_string())],
+        )
+    }
+
+    /// Read one listed changed file's comparison via authenticated `GET /api/changes.diff`.
+    pub fn changes_diff(&self, session_id: String, seq: i64, index: i64) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        if seq < 0 {
+            return Err(fail("seq must be non-negative"));
+        }
+        if index < 0 {
+            return Err(fail("index must be non-negative"));
+        }
+        self.api_get_json(
+            "/api/changes.diff",
+            &[
+                ("sessionId", session_id),
+                ("seq", seq.to_string()),
+                ("index", index.to_string()),
+            ],
+        )
     }
 
     /// List a workspace directory (workspaceFiles/list).
@@ -2222,6 +2285,37 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "temp files leaked: {leftovers:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn changes_routes_authenticate_with_cookie_and_query() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let cases = [
+                (200u16, "{\"turn\":1}", "/api/changes.summary?sessionId=s1&seq=12"),
+                (200u16, "{\"kind\":\"binary\"}", "/api/changes.diff?sessionId=s1&seq=12&index=3"),
+                (404u16, "not found", "/api/changes.diff?sessionId=s1&seq=12&index=9"),
+            ];
+            for (status, body, path) in cases {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (headers, _) = read_request(&mut stream);
+                assert!(headers.starts_with(&format!("GET {path} HTTP/1.1")), "{headers}");
+                assert!(headers.to_lowercase().contains("cookie: dsh-auth-test=abc"), "{headers}");
+                respond(&mut stream, status, "Content-Type: application/json\r\n", body);
+            }
+        });
+        let client = raw_client(format!("http://127.0.0.1:{port}"));
+        let summary = client.changes_summary("s1".into(), 12).unwrap();
+        assert_eq!(summary, "{\"turn\":1}");
+        let diff = client.changes_diff("s1".into(), 12, 3).unwrap();
+        assert_eq!(diff, "{\"kind\":\"binary\"}");
+        let error = client.changes_diff("s1".into(), 12, 9).unwrap_err();
+        assert!(error.to_string().contains("HTTP 404"), "{error}");
+        assert!(client.changes_summary(" ".into(), 1).is_err());
+        assert!(client.changes_diff("s1".into(), -1, 0).is_err());
+        assert!(client.changes_diff("s1".into(), 1, -1).is_err());
         server.join().unwrap();
     }
 

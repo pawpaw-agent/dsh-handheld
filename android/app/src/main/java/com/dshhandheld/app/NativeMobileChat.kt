@@ -133,6 +133,7 @@ internal fun NativeMobileChatScreen(
     onSessionModel: (String, String, String) -> Unit,
     onBackHome: () -> Unit,
     busyEnter: String = "queue",
+    showCodeDiff: Boolean = true,
 ) {
     val p = LocalDshPalette.current
     val context = LocalContext.current
@@ -985,6 +986,15 @@ internal fun NativeMobileChatScreen(
                                         files = row.deliverables.map { it.path to it.description },
                                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                                     )
+                                    ChatRowKind.Changes -> if (showCodeDiff) {
+                                        NativeChangesSection(
+                                            activity = activity,
+                                            sessionId = session.sessionId,
+                                            seq = row.changesSeq,
+                                            turn = row.turn,
+                                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        )
+                                    }
                                     ChatRowKind.Command -> ChatCommandRow(row)
                                 }
                             }
