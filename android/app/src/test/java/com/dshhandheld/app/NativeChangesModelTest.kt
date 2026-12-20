@@ -57,6 +57,30 @@ class NativeChangesModelTest {
     }
 
     @Test
+    fun parsesLiveHostSummaryAndDiffFixtures() {
+        val liveSummary = """{"turn":1,"cwd":"/tmp/dsh-changes-repo","files":[{"path":"hello.txt","display":"hello.txt","added":1,"deleted":0}],"total":1,"added":1,"deleted":0}"""
+        val summary = parseChangesSummary(liveSummary)!!
+        assertEquals(1, summary.turn)
+        assertEquals("/tmp/dsh-changes-repo", summary.cwd)
+        assertEquals(1, summary.total)
+        assertEquals(1, summary.added)
+        assertEquals(0, summary.deleted)
+        assertEquals(ChangedFile("hello.txt", "hello.txt", 1, 0), summary.files.single())
+
+        val liveDiff = """{"kind":"text","path":"hello.txt","display":"hello.txt","before":true,"after":true,"hunks":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":2,"lines":[" alpha","+beta"]}],"coarse":false}"""
+        val diff = parseChangesDiff(liveDiff) as ChangesDiff.Text
+        assertEquals("hello.txt", diff.path)
+        assertTrue(diff.before)
+        assertTrue(diff.after)
+        assertFalse(diff.coarse)
+        assertEquals(DiffHunk(1, 1, 1, 2, listOf(" alpha", "+beta")), diff.hunks.single())
+        assertEquals(
+            listOf(DiffRow(DiffLineKind.Context, 1, 1, "alpha"), DiffRow(DiffLineKind.Add, null, 2, "beta")),
+            diffRows(diff.hunks.single()),
+        )
+    }
+
+    @Test
     fun computesUnifiedAndSplitRows() {
         val hunk = DiffHunk(10, 3, 10, 4, listOf(" keep", "-old", "+new", "+added", " tail"))
         val rows = diffRows(hunk)
