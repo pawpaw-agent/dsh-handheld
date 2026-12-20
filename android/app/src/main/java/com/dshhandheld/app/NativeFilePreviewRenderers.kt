@@ -8,6 +8,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -34,6 +37,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +62,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -68,13 +76,17 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.caverock.androidsvg.SVG
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -926,6 +938,20 @@ private class PdfPreviewLoader(file: File) {
     }
 }
 
+private const val PDF_MIN_ZOOM = 0.5f
+private const val PDF_MAX_ZOOM = 3f
+
+/** 双指缩放后的 PDF 缩放比（0.5–3 倍）；单指滚动仍交给外层列表/横向滚动。 */
+internal fun pdfZoomAfterPinch(current: Float, zoomChange: Float): Float =
+    (current * zoomChange).coerceIn(PDF_MIN_ZOOM, PDF_MAX_ZOOM)
+
+/** 页码输入解析：仅纯数字，钳制到 1..pageCount；空/非法/无页返回 null。 */
+internal fun clampPdfPage(input: String, pageCount: Int): Int? {
+    if (pageCount <= 0) return null
+    val parsed = input.trim().toIntOrNull() ?: return null
+    return parsed.coerceIn(1, pageCount)
+}
+
 @Composable
 internal fun PdfPreviewBody(
     file: File,
@@ -951,7 +977,9 @@ internal fun PdfPreviewBody(
         return
     }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var zoom by remember(loader) { mutableFloatStateOf(1f) }
+    var pageJumpOpen by remember(loader) { mutableStateOf(false) }
     val currentPage by remember(loader) {
         derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, loader.pageCount) }
     }
@@ -974,6 +1002,21 @@ internal fun PdfPreviewBody(
                         detectTapGestures(onDoubleTap = {
                             zoom = if (zoom > 1.01f) 1f else 2f
                         })
+                    }.pointerInput(loader) {
+                        // 仅双指时消费事件并缩放；单指保持 LazyColumn 垂直滚动/页面横向滚动。
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.count { it.pressed } > 1) {
+                                    val zoomChange = event.calculateZoom()
+                                    if (zoomChange != 1f) {
+                                        zoom = pdfZoomAfterPinch(zoom, zoomChange)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
                     }.horizontalScroll(rememberScrollState()),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1000,16 +1043,73 @@ internal fun PdfPreviewBody(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("−", color = p.accent, fontSize = 16.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
-                zoom = (zoom - 0.25f).coerceAtLeast(0.5f)
+                zoom = (zoom - 0.25f).coerceAtLeast(PDF_MIN_ZOOM)
             }.padding(horizontal = 10.dp, vertical = 6.dp))
             Text((zoom * 100f).roundToInt().toString() + "%", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 2.dp))
             Text("+", color = p.accent, fontSize = 16.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
-                zoom = (zoom + 0.25f).coerceAtMost(2.5f)
+                zoom = (zoom + 0.25f).coerceAtMost(PDF_MAX_ZOOM)
             }.padding(horizontal = 10.dp, vertical = 6.dp))
             Text("适应宽度", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                 zoom = 1f
             }.padding(horizontal = 8.dp, vertical = 8.dp))
-            Text(currentPage.toString() + " / " + loader.pageCount, color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, end = 4.dp))
+            Text(currentPage.toString() + " / " + loader.pageCount, color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                pageJumpOpen = true
+            }.padding(horizontal = 6.dp, vertical = 8.dp))
+        }
+    }
+    if (pageJumpOpen) {
+        PdfPageJumpDialog(
+            pageCount = loader.pageCount,
+            currentPage = currentPage,
+            onJump = { page ->
+                scope.launch { listState.scrollToItem(page - 1) }
+                pageJumpOpen = false
+            },
+            onDismiss = { pageJumpOpen = false },
+        )
+    }
+}
+
+@Composable
+internal fun PdfPageJumpDialog(
+    pageCount: Int,
+    currentPage: Int,
+    onJump: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    var text by remember(currentPage) { mutableStateOf(currentPage.toString()) }
+    val page = clampPdfPage(text, pageCount)
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2)
+                .border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Text("跳转页码", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Text("共 " + pageCount + " 页", color = p.textTertiary, fontSize = 11.sp)
+            Spacer(Modifier.height(10.dp))
+            BasicTextField(
+                value = text,
+                onValueChange = { value -> text = value.filter { it.isDigit() }.take(6) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { page?.let(onJump) }),
+                textStyle = TextStyle(color = p.textPrimary, fontSize = 16.sp),
+                cursorBrush = SolidColor(p.accent),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bgBase)
+                            .border(1.dp, p.borderL3, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) { inner() }
+                },
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobButton(text = "取消", onClick = onDismiss, primary = false, modifier = Modifier.weight(1f))
+                MobButton(text = "跳转", onClick = { page?.let(onJump) }, enabled = page != null, modifier = Modifier.weight(1f))
+            }
         }
     }
 }
