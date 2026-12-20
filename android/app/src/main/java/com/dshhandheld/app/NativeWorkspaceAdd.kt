@@ -63,6 +63,45 @@ internal fun workspaceArchiveAllErrorMessage(code: String?, message: String?): S
     else -> message?.trim()?.takeIf { it.isNotEmpty() }?.let { "归档全部会话失败：" + it } ?: "归档全部会话失败，请稍后重试。"
 }
 
+
+internal data class WorkspaceReorderOutcome(
+    val ok: Boolean,
+    val workspaceIds: List<String> = emptyList(),
+    val sessionIds: List<String> = emptyList(),
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
+/** 解析 workspace/insertBefore（workspaceIds）或 workspace/insertSessionBefore（workspace.sessionIds）。 */
+internal fun parseWorkspaceReorderEnvelope(raw: String?, sessionMove: Boolean = false): WorkspaceReorderOutcome {
+    val envelope = runCatching { JSONObject(raw.orEmpty()) }.getOrNull()
+        ?: return WorkspaceReorderOutcome(false, errorCode = "invalid", errorMessage = "响应无法解析")
+    if (envelope.optBoolean("ok", false)) {
+        val value = envelope.optJSONObject("value")
+        val array = if (sessionMove) value?.optJSONObject("workspace")?.optJSONArray("sessionIds") else value?.optJSONArray("workspaceIds")
+        if (array == null) return WorkspaceReorderOutcome(false, errorCode = "invalid", errorMessage = "响应缺少顺序结果")
+        val ids = ArrayList<String>(array.length())
+        for (i in 0 until array.length()) {
+            val id = array.optString(i).trim()
+            if (id.isNotEmpty()) ids.add(id)
+        }
+        return if (sessionMove) WorkspaceReorderOutcome(true, sessionIds = ids) else WorkspaceReorderOutcome(true, workspaceIds = ids)
+    }
+    val error = envelope.optJSONObject("error")
+    return WorkspaceReorderOutcome(
+        ok = false,
+        errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+        errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+    )
+}
+
+internal fun workspaceReorderErrorMessage(code: String?, message: String?): String = when (code) {
+    "workspace/move-invalid" -> "该会话尚未归属此工作区，或目标位置无效，无法调整顺序。"
+    "workspace/not-found" -> "工作区不存在或已删除，请刷新后重试。"
+    "gateway/bad-request" -> "排序参数无效，请刷新后重试。"
+    else -> message?.trim()?.takeIf { it.isNotEmpty() }?.let { "调整顺序失败：" + it } ?: "调整顺序失败，请稍后重试。"
+}
+
 /** 添加工作区（workspace/create）响应的纯解析结果，便于单测与错误文案映射。 */
 internal data class WorkspaceAddOutcome(
     val ok: Boolean,

@@ -106,4 +106,45 @@ class NativeWorkspaceAddTest {
         assertEquals("归档全部会话失败：Host offline", workspaceArchiveAllErrorMessage("gateway/internal", "Host offline"))
         assertEquals("归档全部会话失败，请稍后重试。", workspaceArchiveAllErrorMessage(null, null))
     }
+
+    @Test
+    fun parsesWorkspaceAndSessionReorderEnvelopes() {
+        val workspaceMove = parseWorkspaceReorderEnvelope(
+            """{"ok":true,"value":{"workspaceIds":["ws-b","ws-a"]}}""",
+        )
+        assertTrue(workspaceMove.ok)
+        assertEquals(listOf("ws-b", "ws-a"), workspaceMove.workspaceIds)
+        assertTrue(workspaceMove.sessionIds.isEmpty())
+
+        val sessionMove = parseWorkspaceReorderEnvelope(
+            """{"ok":true,"value":{"workspace":{"workspaceId":"ws-a","sessionIds":["s2","s1"]}}}""",
+            sessionMove = true,
+        )
+        assertTrue(sessionMove.ok)
+        assertEquals(listOf("s2", "s1"), sessionMove.sessionIds)
+
+        val missing = parseWorkspaceReorderEnvelope("""{"ok":true,"value":{"workspace":{}}}""", sessionMove = true)
+        assertFalse(missing.ok)
+        assertEquals("invalid", missing.errorCode)
+
+        val invalid = parseWorkspaceReorderEnvelope(
+            """{"ok":false,"error":{"code":"workspace/move-invalid","message":"cannot move session 's1' in workspace 'ws-a': the session is not accounted"}}""",
+            sessionMove = true,
+        )
+        assertFalse(invalid.ok)
+        assertEquals("workspace/move-invalid", invalid.errorCode)
+        assertFalse(parseWorkspaceReorderEnvelope("oops").ok)
+    }
+
+    @Test
+    fun mapsReorderErrorsToChineseCopy() {
+        assertEquals(
+            "该会话尚未归属此工作区，或目标位置无效，无法调整顺序。",
+            workspaceReorderErrorMessage("workspace/move-invalid", "ignored"),
+        )
+        assertEquals("工作区不存在或已删除，请刷新后重试。", workspaceReorderErrorMessage("workspace/not-found", null))
+        assertEquals("排序参数无效，请刷新后重试。", workspaceReorderErrorMessage("gateway/bad-request", null))
+        assertEquals("调整顺序失败：Host offline", workspaceReorderErrorMessage("gateway/internal", "Host offline"))
+        assertEquals("调整顺序失败，请稍后重试。", workspaceReorderErrorMessage(null, null))
+    }
 }

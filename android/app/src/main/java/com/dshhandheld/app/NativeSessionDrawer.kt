@@ -105,6 +105,8 @@ private enum class DrawerGroupMode { Workspace, Tree, Flat }
 
 private enum class DrawerArchivedFilter { Hide, Show, Only }
 
+private enum class DrawerOrderMode { Manual, Updated }
+
 private enum class DrawerRemoteStatus { Idle, Loading, Ready, Error }
 
 private data class DrawerRenameTarget(val sessionId: String, val title: String)
@@ -296,6 +298,10 @@ internal fun NativeSessionDrawer(
     var workspaceArchiveTarget by remember { mutableStateOf<DrawerWorkspaceTarget?>(null) }
     var workspaceArchiveBusy by remember { mutableStateOf(false) }
     var workspaceArchiveError by remember { mutableStateOf<String?>(null) }
+    var orderMode by remember { mutableStateOf(DrawerOrderMode.Updated) }
+    var localWorkspaces by remember { mutableStateOf<List<NativeWorkspace>?>(null) }
+    var orderMutationBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(workspaces) { localWorkspaces = null }
     val renameFocus = remember { FocusRequester() }
     var archiveConfirm by remember { mutableStateOf<DrawerArchiveConfirm?>(null) }
     var archiveConfirmBusy by remember { mutableStateOf(false) }
@@ -323,11 +329,12 @@ internal fun NativeSessionDrawer(
         }
     }
 
+    val workspaceList = localWorkspaces ?: workspaces
     // 工作区归属：优先 baseline 的 items[].sessionIds，cwd == workspace.path 兜底，剩余归「未分组」。
     val workspaceGroups: List<Pair<NativeWorkspace?, List<NativeSessionItem>>> = run {
         val assigned = LinkedHashMap<String, MutableList<NativeSessionItem>>()
         val claimed = HashSet<String>()
-        for (ws in workspaces) {
+        for (ws in workspaceList) {
             val members = ArrayList<NativeSessionItem>()
             for (id in ws.sessionIds) {
                 val item = effectiveSessions.firstOrNull { it.sessionId == id } ?: continue
@@ -339,12 +346,12 @@ internal fun NativeSessionDrawer(
             if (item.sessionId in claimed) continue
             val dir = item.workingDirectory.ifBlank { item.cwd }
             if (dir.isBlank()) continue
-            val owner = workspaces.firstOrNull { it.path.isNotBlank() && it.path == dir } ?: continue
+            val owner = workspaceList.firstOrNull { it.path.isNotBlank() && it.path == dir } ?: continue
             assigned[owner.workspaceId]?.add(item)
             claimed += item.sessionId
         }
         val result = ArrayList<Pair<NativeWorkspace?, List<NativeSessionItem>>>()
-        for (ws in workspaces) result += ws to (assigned[ws.workspaceId] ?: emptyList())
+        for (ws in workspaceList) result += ws to (assigned[ws.workspaceId] ?: emptyList())
         val stray = effectiveSessions.filter { it.sessionId !in claimed }
         if (stray.isNotEmpty()) result += null to stray
         result
@@ -355,7 +362,7 @@ internal fun NativeSessionDrawer(
         return owner?.title?.ifBlank { owner.path }?.ifBlank { owner.workspaceId } ?: "未分组"
     }
 
-    fun orderGroup(items: List<NativeSessionItem>): List<NativeSessionItem> {
+    fun orderGroup(items: List<NativeSessionItem>, workspace: NativeWorkspace? = null): List<NativeSessionItem> {
         val blanks = items.filter { it.blank }
         val regular = items.filterNot { it.blank }
         val pinIndex = HashMap<String, Int>()
@@ -363,8 +370,38 @@ internal fun NativeSessionDrawer(
         val isPinned = { item: NativeSessionItem -> !archived.contains(item.sessionId) && pinIndex.containsKey(item.sessionId) }
         val leading = regular.filter(isPinned).sortedBy { pinIndex[it.sessionId] ?: Int.MAX_VALUE }
         val rest = regular.filterNot(isPinned)
-            .sortedWith(compareByDescending<NativeSessionItem> { it.updatedAt }.thenBy { it.sessionId })
-        return blanks + leading + rest
+        val sortedRest = if (orderMode == DrawerOrderMode.Manual && workspace != null) {
+            val manualIndex = HashMap<String, Int>()
+            workspace.sessionIds.forEachIndexed { index, id -> if (!manualIndex.containsKey(id)) manualIndex[id] = index }
+            rest.sortedWith(
+                compareBy<NativeSessionItem> { manualIndex[it.sessionId] ?: Int.MAX_VALUE }
+                    .thenByDescending { it.updatedAt }
+                    .thenBy { it.sessionId },
+            )
+        } else {
+            rest.sortedWith(compareByDescending<NativeSessionItem> { it.updatedAt }.thenBy { it.sessionId })
+        }
+        return blanks + leading + sortedRest
+    }
+
+    fun workspaceIndexById(workspaceId: String): Int = workspaceList.indexOfFirst { it.workspaceId == workspaceId }
+
+    fun workspaceMoveUpBefore(workspaceId: String): String? {
+        val index = workspaceIndexById(workspaceId)
+        return if (index > 0) workspaceList[index - 1].workspaceId else null
+    }
+
+    fun workspaceMoveDownBefore(workspaceId: String): String? {
+        val index = workspaceIndexById(workspaceId)
+        return if (index >= 0) workspaceList.getOrNull(index + 2)?.workspaceId else null
+    }
+
+    fun sessionOwnedWorkspace(item: NativeSessionItem): NativeWorkspace? =
+        workspaceList.firstOrNull { it.sessionIds.contains(item.sessionId) }
+
+    fun sessionManualVisibleIds(workspace: NativeWorkspace): List<String> = workspace.sessionIds.filter { id ->
+        val session = effectiveSessions.firstOrNull { it.sessionId == id } ?: return@filter false
+        !session.blank && visibleUnderFilter(session) && !(pinnedSet.contains(id) && !archived.contains(id))
     }
 
     // ── 消息 / toast / 动作 ──────────────────────────────────────────────
@@ -677,6 +714,62 @@ internal fun NativeSessionDrawer(
         }
     }
 
+    fun moveWorkspace(workspaceId: String, beforeWorkspaceId: String?) {
+        if (orderMutationBusy) return
+        orderMutationBusy = true
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) { activity.workspaceInsertBefore(workspaceId, beforeWorkspaceId) }
+                val outcome = parseWorkspaceReorderEnvelope(raw)
+                val current = localWorkspaces ?: workspaces
+                if (outcome.ok && outcome.workspaceIds.isNotEmpty()) {
+                    val byId = current.associateBy { it.workspaceId }
+                    val reordered = outcome.workspaceIds.mapNotNull { byId[it] }
+                    if (reordered.size == current.size) localWorkspaces = reordered
+                    onSessionsChanged()
+                    showMessage("已调整工作区顺序")
+                } else {
+                    showMessage(workspaceReorderErrorMessage(outcome.errorCode, outcome.errorMessage))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showMessage(workspaceReorderErrorMessage(null, t.message))
+            } finally {
+                orderMutationBusy = false
+            }
+        }
+    }
+
+    fun moveSession(workspace: NativeWorkspace, sessionId: String, beforeSessionId: String?) {
+        if (orderMutationBusy) return
+        orderMutationBusy = true
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    activity.workspaceInsertSessionBefore(workspace.workspaceId, sessionId, beforeSessionId)
+                }
+                val outcome = parseWorkspaceReorderEnvelope(raw, sessionMove = true)
+                if (outcome.ok && outcome.sessionIds.isNotEmpty()) {
+                    val current = localWorkspaces ?: workspaces
+                    localWorkspaces = current.map { ws ->
+                        if (ws.workspaceId == workspace.workspaceId) ws.copy(sessionIds = outcome.sessionIds) else ws
+                    }
+                    onSessionsChanged()
+                    showMessage("已调整会话顺序")
+                } else {
+                    showMessage(workspaceReorderErrorMessage(outcome.errorCode, outcome.errorMessage))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showMessage(workspaceReorderErrorMessage(null, t.message))
+            } finally {
+                orderMutationBusy = false
+            }
+        }
+    }
+
     // ── 搜索防抖 + session/search ────────────────────────────────────────
     LaunchedEffect(searchExpanded, normalizedQuery, searchRetry) {
         if (!searchExpanded || normalizedQuery.isEmpty()) {
@@ -898,7 +991,7 @@ internal fun NativeSessionDrawer(
                 } else {
                     for ((ws, members) in workspaceGroups) {
                         val key = ws?.workspaceId ?: "__ungrouped__"
-                        val ordered = orderGroup(members.filter { visibleUnderFilter(it) })
+                        val ordered = orderGroup(members.filter { visibleUnderFilter(it) }, ws)
                         if (archivedFilter == DrawerArchivedFilter.Only && ordered.isEmpty()) continue
                         if (ws == null && ordered.isEmpty()) continue
                         val expanded = key !in collapsedGroups
@@ -1170,12 +1263,16 @@ internal fun NativeSessionDrawer(
                                     DrawerViewOptionsMenuContent(
                                         groupMode = groupMode,
                                         archivedFilter = archivedFilter,
+                                        orderMode = orderMode,
                                         onGroupPick = { mode -> groupMode = mode; viewOptionsOpen = false },
                                         onOrderManual = {
+                                            orderMode = DrawerOrderMode.Manual
                                             viewOptionsOpen = false
-                                            showMessage("手动排序暂未支持，继续按最近更新排序")
                                         },
-                                        onOrderUpdated = { viewOptionsOpen = false },
+                                        onOrderUpdated = {
+                                            orderMode = DrawerOrderMode.Updated
+                                            viewOptionsOpen = false
+                                        },
                                         onFilterPick = { filter -> archivedFilter = filter; viewOptionsOpen = false },
                                     )
                                 }
@@ -1221,6 +1318,16 @@ internal fun NativeSessionDrawer(
                                         workspaceMenuId = null
                                         entry.workspaceId?.let { id -> requestWorkspaceArchiveAll(DrawerWorkspaceTarget(id, entry.title)) }
                                     },
+                                    canMoveUp = entry.workspaceId?.let { workspaceMoveUpBefore(it) != null } == true,
+                                    canMoveDown = entry.workspaceId?.let { workspaceIndexById(it).let { idx -> idx >= 0 && idx < workspaceList.lastIndex } } == true,
+                                    onMoveUp = {
+                                        workspaceMenuId = null
+                                        entry.workspaceId?.let { id -> workspaceMoveUpBefore(id)?.let { before -> moveWorkspace(id, before) } }
+                                    },
+                                    onMoveDown = {
+                                        workspaceMenuId = null
+                                        entry.workspaceId?.let { id -> moveWorkspace(id, workspaceMoveDownBefore(id)) }
+                                    },
                                     onDelete = {
                                         workspaceMenuId = null
                                         entry.workspaceId?.let { id -> requestWorkspaceDelete(DrawerWorkspaceTarget(id, entry.title)) }
@@ -1229,13 +1336,35 @@ internal fun NativeSessionDrawer(
                                         collapsedGroups = if (entry.groupKey in collapsedGroups) collapsedGroups - entry.groupKey else collapsedGroups + entry.groupKey
                                     },
                                 )
-                                is DrawerEntry.SessionRow -> DrawerSessionRow(
-                                    item = entry.item,
-                                    title = entry.title,
-                                    archived = entry.archived,
-                                    pinned = entry.pinned,
-                                    selected = entry.selected,
-                                    menuOpen = menuSessionId == entry.item.sessionId,
+                                is DrawerEntry.SessionRow -> {
+                                    val moveWorkspace = sessionOwnedWorkspace(entry.item)
+                                    val manualIds = if (orderMode == DrawerOrderMode.Manual && moveWorkspace != null) {
+                                        sessionManualVisibleIds(moveWorkspace)
+                                    } else {
+                                        emptyList()
+                                    }
+                                    val movePos = manualIds.indexOf(entry.item.sessionId)
+                                    val canMoveUp = movePos > 0
+                                    val canMoveDown = movePos >= 0 && movePos < manualIds.lastIndex
+                                    val moveUpBefore = if (canMoveUp) manualIds[movePos - 1] else null
+                                    val moveDownBefore = if (canMoveDown) manualIds.getOrNull(movePos + 2) else null
+                                    DrawerSessionRow(
+                                        item = entry.item,
+                                        title = entry.title,
+                                        archived = entry.archived,
+                                        pinned = entry.pinned,
+                                        selected = entry.selected,
+                                        menuOpen = menuSessionId == entry.item.sessionId,
+                                        canMoveUp = canMoveUp,
+                                        canMoveDown = canMoveDown,
+                                        onMoveUp = {
+                                            menuSessionId = null
+                                            if (moveWorkspace != null && moveUpBefore != null) moveSession(moveWorkspace, entry.item.sessionId, moveUpBefore)
+                                        },
+                                        onMoveDown = {
+                                            menuSessionId = null
+                                            if (moveWorkspace != null) moveSession(moveWorkspace, entry.item.sessionId, moveDownBefore)
+                                        },
                                     onOpen = { openSessionOrWarn(entry.item, entry.archived) },
                                     onMenuOpen = {
                                         viewOptionsOpen = false
@@ -1253,9 +1382,10 @@ internal fun NativeSessionDrawer(
                                         renameBusy = false
                                     },
                                     onMarkUnread = { menuSessionId = null; showMessage("标为未读功能暂未开放") },
-                                    onFork = { menuSessionId = null; requestFork(entry.item.sessionId) },
-                                    onCopyId = { menuSessionId = null; copySessionId(entry.item.sessionId) },
-                                )
+                                        onFork = { menuSessionId = null; requestFork(entry.item.sessionId) },
+                                        onCopyId = { menuSessionId = null; copySessionId(entry.item.sessionId) },
+                                    )
+                                }
                                 is DrawerEntry.Overflow -> DrawerOverflowRow(
                                     text = if (entry.expandedAll) "收起" else "展开其余 ${entry.hiddenCount} 个会话",
                                     onClick = {
@@ -1806,6 +1936,10 @@ private fun DrawerWorkspaceRow(
     onMenuDismiss: () -> Unit,
     onRename: () -> Unit,
     onArchiveAll: () -> Unit,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
     onDelete: () -> Unit,
     onToggle: () -> Unit,
 ) {
@@ -1859,6 +1993,21 @@ private fun DrawerWorkspaceRow(
                         shadowElevation = 10.dp,
                         border = BorderStroke(0.5.dp, palette.borderL2),
                     ) {
+                        if (canMoveUp) {
+                            DrawerMenuRow(
+                                label = "上移工作区",
+                                iconRes = R.drawable.lucide_ic_chevron_up,
+                                onClick = onMoveUp,
+                            )
+                        }
+                        if (canMoveDown) {
+                            DrawerMenuRow(
+                                label = "下移工作区",
+                                iconRes = R.drawable.lucide_ic_chevron_down,
+                                onClick = onMoveDown,
+                            )
+                        }
+                        if (canMoveUp || canMoveDown) DrawerMenuDivider()
                         DrawerMenuRow(
                             label = "重命名工作区",
                             iconRes = R.drawable.lucide_ic_pencil,
@@ -1890,6 +2039,10 @@ private fun DrawerSessionRow(
     pinned: Boolean,
     selected: Boolean,
     menuOpen: Boolean,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
     onOpen: () -> Unit,
     onMenuOpen: () -> Unit,
     onMenuDismiss: () -> Unit,
@@ -1960,6 +2113,10 @@ private fun DrawerSessionRow(
                         DrawerSessionMenuContent(
                             archived = archived,
                             pinned = pinned,
+                            canMoveUp = canMoveUp,
+                            canMoveDown = canMoveDown,
+                            onMoveUp = onMoveUp,
+                            onMoveDown = onMoveDown,
                             onPin = onPin,
                             onRename = onRename,
                             onMarkUnread = onMarkUnread,
@@ -2405,6 +2562,7 @@ private fun DrawerMenuDivider() {
 private fun DrawerViewOptionsMenuContent(
     groupMode: DrawerGroupMode,
     archivedFilter: DrawerArchivedFilter,
+    orderMode: DrawerOrderMode,
     onGroupPick: (DrawerGroupMode) -> Unit,
     onOrderManual: () -> Unit,
     onOrderUpdated: () -> Unit,
@@ -2434,14 +2592,13 @@ private fun DrawerViewOptionsMenuContent(
     DrawerMenuChoice(
         label = "手动排序",
         iconRes = R.drawable.lucide_ic_chevron_up,
-        selected = false,
-        muted = true,
+        selected = orderMode == DrawerOrderMode.Manual,
         onClick = onOrderManual,
     )
     DrawerMenuChoice(
         label = "最近更新",
         iconRes = R.drawable.lucide_ic_clock,
-        selected = true,
+        selected = orderMode == DrawerOrderMode.Updated,
         onClick = onOrderUpdated,
     )
     DrawerMenuDivider()
@@ -2470,6 +2627,10 @@ private fun DrawerViewOptionsMenuContent(
 private fun DrawerSessionMenuContent(
     archived: Boolean,
     pinned: Boolean,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
     onPin: (Boolean) -> Unit,
     onRename: () -> Unit,
     onMarkUnread: () -> Unit,
@@ -2486,6 +2647,9 @@ private fun DrawerSessionMenuContent(
             tint = if (pinned) palette.accent else palette.textSecondary,
             onClick = { onPin(!pinned) },
         )
+        if (canMoveUp) DrawerMenuRow("上移会话", R.drawable.lucide_ic_chevron_up, onClick = onMoveUp)
+        if (canMoveDown) DrawerMenuRow("下移会话", R.drawable.lucide_ic_chevron_down, onClick = onMoveDown)
+        if (canMoveUp || canMoveDown) DrawerMenuDivider()
         DrawerMenuRow("重命名", R.drawable.lucide_ic_pencil, onClick = onRename)
         DrawerMenuRow("标为未读", R.drawable.lucide_ic_message_circle, onClick = onMarkUnread)
         DrawerMenuRow("分叉会话", R.drawable.lucide_ic_branch, onClick = onFork)
