@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -246,6 +247,7 @@ private fun NativeChangesReviewContent(
     var summaryLoaded by remember(sessionId, seq) { mutableStateOf(false) }
     var selected by remember(sessionId, seq, initialIndex) { mutableIntStateOf(initialIndex) }
     var filePickerOpen by remember { mutableStateOf(false) }
+    var previewPath by remember { mutableStateOf<String?>(null) }
     var split by remember { mutableStateOf(false) }
     var wrap by remember { mutableStateOf(true) }
     val diffStates = remember(sessionId, seq) { mutableStateMapOf<Int, DiffUiState>() }
@@ -369,7 +371,23 @@ private fun NativeChangesReviewContent(
                 selected = index
                 filePickerOpen = false
             },
+            onPreview = { index ->
+                val currentSummary = summary
+                val file = currentSummary?.files?.getOrNull(index)
+                if (currentSummary != null && file != null) {
+                    previewPath = resolveChangesPath(currentSummary.cwd, file.path)
+                    filePickerOpen = false
+                }
+            },
             onDismiss = { filePickerOpen = false },
+        )
+    }
+    previewPath?.let { path ->
+        NativeFilePreviewDialog(
+            activity = activity,
+            sessionId = sessionId,
+            path = path,
+            onClose = { previewPath = null },
         )
     }
 }
@@ -415,6 +433,7 @@ private fun ChangesFilePickerDialog(
     summary: ChangesSummary,
     selected: Int,
     onSelect: (Int) -> Unit,
+    onPreview: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalDshPalette.current
@@ -461,6 +480,15 @@ private fun ChangesFilePickerDialog(
                                 }
                             }
                         }
+                        Spacer(Modifier.width(4.dp))
+                        MobIconButton(
+                            R.drawable.lucide_ic_file_text,
+                            "预览整个文件 " + file.display,
+                            onClick = { onPreview(index) },
+                            size = 40.dp,
+                            iconSize = 16.dp,
+                            tint = p.textTertiary,
+                        )
                     }
                 }
             }
@@ -470,15 +498,48 @@ private fun ChangesFilePickerDialog(
     }
 }
 
-private sealed interface DiffEntry {
+internal sealed interface DiffEntry {
     data class Note(val text: String) : DiffEntry
     data class HunkHeader(val text: String) : DiffEntry
     data class Unified(val row: DiffRow) : DiffEntry
     data class Split(val row: SplitRow) : DiffEntry
-    data class Padding(val height: Int) : DiffEntry
 }
 
-private fun buildDiffEntries(diff: ChangesDiff.Text, split: Boolean, maxLines: Int = CHANGES_DEFAULT_MAX_RENDERED_LINES): List<DiffEntry> {
+internal data class DiffSideLines(val lineNumbers: List<Int>, val lines: List<String>)
+
+private data class DiffHighlights(
+    val old: Map<Int, AnnotatedString>,
+    val new: Map<Int, AnnotatedString>,
+)
+
+/** 按当前布局收集 diff 一侧（旧/新）的源码行号与文本，用于整文件一次语法高亮后按行取回。 */
+internal fun collectDiffSide(entries: List<DiffEntry>, oldSide: Boolean): DiffSideLines {
+    val numbers = ArrayList<Int>()
+    val lines = ArrayList<String>()
+    entries.forEach { entry ->
+        when (entry) {
+            is DiffEntry.Unified -> {
+                val row = entry.row
+                if (oldSide) {
+                    row.oldLine?.let { numbers += it; lines += row.text }
+                } else {
+                    row.newLine?.let { numbers += it; lines += row.text }
+                }
+            }
+            is DiffEntry.Split -> {
+                val cell = if (oldSide) entry.row.left else entry.row.right
+                if (cell != null) {
+                    numbers += cell.no
+                    lines += cell.text
+                }
+            }
+            else -> Unit
+        }
+    }
+    return DiffSideLines(numbers, lines)
+}
+
+internal fun buildDiffEntries(diff: ChangesDiff.Text, split: Boolean, maxLines: Int = CHANGES_DEFAULT_MAX_RENDERED_LINES): List<DiffEntry> {
     val (hunks, truncated) = renderableDiffHunks(diff.hunks, maxLines)
     val entries = ArrayList<DiffEntry>()
     if (!diff.before) entries += DiffEntry.Note("本轮新建的文件")
@@ -494,6 +555,15 @@ private fun buildDiffEntries(diff: ChangesDiff.Text, split: Boolean, maxLines: I
     return entries
 }
 
+private fun mapHighlightedLines(side: DiffSideLines, highlighted: AnnotatedString): Map<Int, AnnotatedString> {
+    val parts = splitHighlightedLines(highlighted)
+    val result = HashMap<Int, AnnotatedString>()
+    side.lineNumbers.forEachIndexed { index, number ->
+        parts.getOrNull(index)?.let { result[number] = it }
+    }
+    return result
+}
+
 @Composable
 internal fun ChangesDiffView(
     diff: ChangesDiff,
@@ -507,6 +577,17 @@ internal fun ChangesDiffView(
         is ChangesDiff.Oversized -> ChangesStatusMessage("文件过大，无法显示改动")
         is ChangesDiff.Text -> {
             val entries = remember(diff, split) { buildDiffEntries(diff, split) }
+            val oldSide = remember(entries) { collectDiffSide(entries, oldSide = true) }
+            val newSide = remember(entries) { collectDiffSide(entries, oldSide = false) }
+            val syntax = remember(diff.path) { previewSyntaxLanguage(diff.path) }
+            val oldHighlighted = rememberCodeHighlights(oldSide.lines.joinToString("\n"), syntax, p.dark)
+            val newHighlighted = rememberCodeHighlights(newSide.lines.joinToString("\n"), syntax, p.dark)
+            val highlights = remember(oldHighlighted, newHighlighted, oldSide, newSide) {
+                DiffHighlights(
+                    old = mapHighlightedLines(oldSide, oldHighlighted),
+                    new = mapHighlightedLines(newSide, newHighlighted),
+                )
+            }
             val maxChars = remember(entries) {
                 entries.maxOfOrNull { entry ->
                     when (entry) {
@@ -514,7 +595,6 @@ internal fun ChangesDiffView(
                         is DiffEntry.Split -> maxOf(entry.row.left?.text?.length ?: 0, entry.row.right?.text?.length ?: 0)
                         is DiffEntry.HunkHeader -> entry.text.length
                         is DiffEntry.Note -> entry.text.length
-                        is DiffEntry.Padding -> 0
                     }
                 }?.coerceAtLeast(1) ?: 1
             }
@@ -533,11 +613,11 @@ internal fun ChangesDiffView(
                 val neededWidth = diffNeededWidth(maxChars, digits, split)
                 val contentWidth = if (neededWidth > maxWidth) neededWidth else maxWidth
                 if (wrap) {
-                    DiffLazyList(entries, split, wrap = true, numberWidth, Modifier.fillMaxSize())
+                    DiffLazyList(entries, split, wrap = true, numberWidth, highlights, Modifier.fillMaxSize())
                 } else {
                     val horizontal = rememberScrollState()
                     Box(Modifier.fillMaxSize().horizontalScroll(horizontal)) {
-                        DiffLazyList(entries, split, wrap = false, numberWidth, Modifier.width(contentWidth).fillMaxHeight())
+                        DiffLazyList(entries, split, wrap = false, numberWidth, highlights, Modifier.width(contentWidth).fillMaxHeight())
                     }
                 }
             }
@@ -557,6 +637,7 @@ private fun DiffLazyList(
     split: Boolean,
     wrap: Boolean,
     numberWidth: Dp,
+    highlights: DiffHighlights,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
@@ -588,16 +669,22 @@ private fun DiffLazyList(
                         )
                     }
                 }
-                is DiffEntry.Unified -> if (!split) UnifiedDiffRow(entry.row, wrap, numberWidth)
-                is DiffEntry.Split -> if (split) SplitDiffRow(entry.row, wrap, numberWidth)
-                is DiffEntry.Padding -> Spacer(Modifier.height(entry.height.dp))
+                is DiffEntry.Unified -> if (!split) {
+                    val highlight = if (entry.row.kind == DiffLineKind.Add) {
+                        entry.row.newLine?.let { highlights.new[it] }
+                    } else {
+                        entry.row.oldLine?.let { highlights.old[it] }
+                    }
+                    UnifiedDiffRow(entry.row, wrap, numberWidth, highlight)
+                }
+                is DiffEntry.Split -> if (split) SplitDiffRow(entry.row, wrap, numberWidth, highlights)
             }
         }
     }
 }
 
 @Composable
-private fun UnifiedDiffRow(row: DiffRow, wrap: Boolean, numberWidth: Dp) {
+private fun UnifiedDiffRow(row: DiffRow, wrap: Boolean, numberWidth: Dp, highlight: AnnotatedString?) {
     val p = LocalDshPalette.current
     val lineBg = when (row.kind) {
         DiffLineKind.Add -> p.success.copy(alpha = if (p.dark) 0.18f else 0.10f)
@@ -654,23 +741,31 @@ private fun UnifiedDiffRow(row: DiffRow, wrap: Boolean, numberWidth: Dp) {
             modifier = Modifier.width(14.dp),
         )
         SelectionContainer(Modifier.weight(1f)) {
-            Text(row.text, style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
+            Text(highlight ?: AnnotatedString(row.text), style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
         }
     }
 }
 
 @Composable
-private fun SplitDiffRow(row: SplitRow, wrap: Boolean, numberWidth: Dp) {
+private fun SplitDiffRow(row: SplitRow, wrap: Boolean, numberWidth: Dp, highlights: DiffHighlights) {
     val p = LocalDshPalette.current
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-        SplitDiffCell(row.left, wrap, numberWidth, Modifier.weight(1f))
+        val left = row.left
+        SplitDiffCell(left, wrap, numberWidth, highlight = left?.let { highlights.old[it.no] }, modifier = Modifier.weight(1f))
         Box(Modifier.width(1.dp).fillMaxHeight().background(p.borderL2))
-        SplitDiffCell(row.right, wrap, numberWidth, Modifier.weight(1f))
+        val right = row.right
+        SplitDiffCell(right, wrap, numberWidth, highlight = right?.let { highlights.new[it.no] }, modifier = Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun SplitDiffCell(cell: SplitCell?, wrap: Boolean, numberWidth: Dp, modifier: Modifier = Modifier) {
+private fun SplitDiffCell(
+    cell: SplitCell?,
+    wrap: Boolean,
+    numberWidth: Dp,
+    highlight: AnnotatedString?,
+    modifier: Modifier = Modifier,
+) {
     val p = LocalDshPalette.current
     if (cell == null) {
         Box(modifier.fillMaxWidth().padding(vertical = 1.dp).height(20.dp))
@@ -721,7 +816,7 @@ private fun SplitDiffCell(cell: SplitCell?, wrap: Boolean, numberWidth: Dp, modi
             modifier = Modifier.width(12.dp),
         )
         SelectionContainer(Modifier.weight(1f)) {
-            Text(cell.text, style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
+            Text(highlight ?: AnnotatedString(cell.text), style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
         }
     }
 }

@@ -112,7 +112,7 @@ private fun PreviewLoadMoreFooter(
     }
 }
 
-private fun splitHighlightedLines(highlighted: AnnotatedString): List<AnnotatedString> {
+internal fun splitHighlightedLines(highlighted: AnnotatedString): List<AnnotatedString> {
     val text = highlighted.text
     if (text.isEmpty()) return emptyList()
     val result = ArrayList<AnnotatedString>()

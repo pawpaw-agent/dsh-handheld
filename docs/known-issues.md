@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **diff 语法高亮 + 审查页整文件预览（2026-12-21，feat/diff-highlight-preview）**：补齐上轮改动审查的两个限制，并复用既有文件预览。
+  - **diff 语法高亮**：`ChangesDiffView` 从当前统一/左右布局的 entries 收集旧/新侧行号与文本（`collectDiffSide`），整文件侧一次走 `rememberCodeHighlights`（按 `diff.path` 走 `previewSyntaxLanguage`），按行拆回并映射行号；统一 diff 新增行取新侧、删除/上下文取旧侧，左右 diff 左栏取旧侧/右栏取新侧；增删底色、行号、选区保持不变；未知语言退回纯文本。
+  - **整文件预览**：审查的文件选择对话框每行增加「预览整个文件」图标；用 `resolveChangesPath(cwd, file.path)` 解析出绝对/相对路径后打开既有 `NativeFilePreviewDialog`（复用 Markdown/代码/图片/PDF/CSV/HTML/SVG 渲染器、自动刷新、菜单），关闭后回到审查页。
+  - **测试/验证**：`NativeChangesModelTest` 增 `collectsDiffSidesForSyntaxHighlighting`（统一/左右两侧行号与文本）；全量 Android **182 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：diff 仅整行语法高亮（无词级差异高亮）；语言映射覆盖 Highlights 支持的常见语言；整文件预览对工作区外文件取决于 Host `workspaceFiles/read` 权限；无 `changes.open` 宿主桌面打开；真机端到端（改动事件→卡片→diff→整文件预览）与 OfficeKit 预览仍待做。
 - **本轮改动卡片与 diff 审查对齐 Web（2026-12-21，feat/changes-review）**：补齐 `/api/changes.summary|diff` 与 turn 尾改动文件卡/只读 diff 审查，并按手机端调整默认布局。
   - **宿主访问**：Rust `DshClient` 新增 `api_get_json` 通用认证 GET 与 UniFFI 导出的 `changes_summary(sessionId, seq)` / `changes_diff(sessionId, seq, index)`（带 Cookie、URL 查询参数、非 2xx 映射 Http/Unauthorized/Forbidden/404）；重新生成 Kotlin bindings（`changesSummary`/`changesDiff`）；`NativeClientActivity` 增加 401 自动换票重试的包装。Rust 新增 `changes_routes_authenticate_with_cookie_and_query` 单测。
   - **聊天事件/设置**：`NativeChatModel` 处理 `workspace/changes` 事件（只取 turn；按 turn 保留最新一条，替换旧行并 reindex；`ChatRowKind.Changes` + `changesSeq`，记录进入 snapshot seed 与 live 事件）；`MobileBootstrap` 读取 `ui-settings.enabled`（默认 true）→ `showCodeDiff`，关闭「显示代码工作视图」时隐藏改动卡片，对齐 Web developerTools 门控。
