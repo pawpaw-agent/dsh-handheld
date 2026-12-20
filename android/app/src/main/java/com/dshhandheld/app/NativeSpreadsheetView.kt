@@ -36,8 +36,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -215,6 +217,17 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                             Box(
                                 modifier = Modifier.width(spanWidth).fillMaxHeight()
                                     .background(fill ?: defaultBg)
+                                    .drawBehind {
+                                        val fraction = if (covered) null else cell?.dataBarFraction
+                                        val barColor = if (covered) null else cell?.dataBarColor
+                                        if (fraction != null && barColor != null && fraction > 0f) {
+                                            drawRect(
+                                                color = Color(barColor).copy(alpha = 0.42f),
+                                                topLeft = Offset(0f, 0f),
+                                                size = Size(size.width * fraction.coerceIn(0f, 1f), size.height),
+                                            )
+                                        }
+                                    }
                                     .border(0.5.dp, p.borderL1)
                                     .drawWithContent {
                                         drawContent()
@@ -238,7 +251,7 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                                 contentAlignment = alignment,
                             ) {
-                                if (!covered && text.isNotEmpty()) {
+                                if (!covered && text.isNotEmpty() && cell?.dataBarShowValue != false) {
                                     Text(
                                         text = text,
                                         color = when {

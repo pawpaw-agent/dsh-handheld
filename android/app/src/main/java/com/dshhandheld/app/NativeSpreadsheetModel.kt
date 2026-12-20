@@ -31,6 +31,10 @@ internal data class SpreadsheetCell(
     val borderRight: Int? = null,
     val borderBottom: Int? = null,
     val borderLeft: Int? = null,
+    /** 条件格式数据条：占单元格宽度的 0..1（已含 minLength/maxLength 映射）；颜色/是否显示原值。 */
+    val dataBarFraction: Float? = null,
+    val dataBarColor: Int? = null,
+    val dataBarShowValue: Boolean = true,
 )
 
 /** 合并单元格区域（0 起，含首尾）；仅水平合并能在网格里真正跨列，垂直合并内容保留在左上角。 */
@@ -344,6 +348,16 @@ private data class XlsxColorScaleStop(
     val color: Int,
 )
 
+private data class XlsxDataBarStop(val type: String, val value: Double?)
+
+private data class XlsxDataBarSpec(
+    val color: Int,
+    val stops: List<XlsxDataBarStop>,
+    val minLength: Int,
+    val maxLength: Int,
+    val showValue: Boolean,
+)
+
 private data class XlsxConditionalRule(
     val ranges: List<SpreadsheetRange>,
     val dxf: XlsxDxfStyle?,
@@ -354,6 +368,7 @@ private data class XlsxConditionalRule(
     val formula2: String,
     val text: String,
     val colorStops: List<XlsxColorScaleStop> = emptyList(),
+    val dataBar: XlsxDataBarSpec? = null,
 )
 
 private fun parseCellRef(ref: String): CellRef? {
@@ -403,6 +418,10 @@ private fun parseConditionalRules(
             val operator = attr(ruleElement, "operator")?.lowercase(Locale.ROOT).orEmpty()
             if (type == "colorscale") {
                 parseColorScaleRule(ruleElement, ranges, theme)?.let { rules += it }
+                return@forEach
+            }
+            if (type == "databar") {
+                parseDataBarRule(ruleElement, ranges, theme)?.let { rules += it }
                 return@forEach
             }
             if (type != "cellis" && type !in textTypes && type !in blankTypes) return@forEach
@@ -465,6 +484,42 @@ private fun parseColorScaleRule(
         formula2 = "",
         text = "",
         colorStops = stops,
+    )
+}
+
+private fun parseDataBarRule(
+    ruleElement: Element,
+    ranges: List<SpreadsheetRange>,
+    theme: XlsxTheme,
+): XlsxConditionalRule? {
+    val dataBar = directChildren(ruleElement, "dataBar").firstOrNull() ?: return null
+    val cfvos = directChildren(dataBar, "cfvo")
+    if (cfvos.size < 2) return null
+    val stops = ArrayList<XlsxDataBarStop>(2)
+    for (index in 0 until 2) {
+        val stopType = attr(cfvos[index], "type")?.lowercase(Locale.ROOT).orEmpty()
+        if (stopType !in setOf("min", "max", "num", "percent", "percentile")) return null
+        val value = attr(cfvos[index], "val")?.toDoubleOrNull()
+        if (stopType != "min" && stopType != "max" && value == null) return null
+        stops += XlsxDataBarStop(stopType, if (stopType == "min" || stopType == "max") null else value)
+    }
+    val color = parseExcelColor(directChildren(dataBar, "color").firstOrNull(), theme) ?: return null
+    val showValueRaw = attr(dataBar, "showValue")?.lowercase(Locale.ROOT)
+    val showValue = showValueRaw != "0" && showValueRaw != "false"
+    val minLength = attr(dataBar, "minLength")?.toIntOrNull()?.coerceIn(0, 100) ?: 0
+    val maxLength = attr(dataBar, "maxLength")?.toIntOrNull()?.coerceIn(0, 100) ?: 100
+    if (minLength > maxLength) return null
+    val priority = attr(ruleElement, "priority")?.toIntOrNull() ?: Int.MAX_VALUE
+    return XlsxConditionalRule(
+        ranges = ranges,
+        dxf = null,
+        priority = priority,
+        type = "databar",
+        operator = "",
+        formula1 = "",
+        formula2 = "",
+        text = "",
+        dataBar = XlsxDataBarSpec(color, stops, minLength, maxLength, showValue),
     )
 }
 
@@ -547,6 +602,11 @@ private fun applyConditionalFormatting(
             for (range in rule.ranges) applyColorScale(rule, range, out, rawValues)
             continue
         }
+        if (rule.type == "databar") {
+            val dataBar = rule.dataBar ?: continue
+            for (range in rule.ranges) applyDataBar(dataBar, range, out, rawValues)
+            continue
+        }
         val dxf = rule.dxf ?: continue
         for (range in rule.ranges) {
             for (rowIndex in range.rowStart..range.rowEnd) {
@@ -564,6 +624,53 @@ private fun applyConditionalFormatting(
         }
     }
     return out.map { it.toList() }
+}
+
+private fun applyDataBar(
+    dataBar: XlsxDataBarSpec,
+    range: SpreadsheetRange,
+    rows: MutableList<MutableList<SpreadsheetCell>>,
+    rawValues: Map<Pair<Int, Int>, Double>,
+) {
+    if (dataBar.stops.size < 2) return
+    val values = ArrayList<Double>()
+    for (rowIndex in range.rowStart..range.rowEnd) {
+        for (colIndex in range.colStart..range.colEnd) {
+            rawValues[rowIndex to colIndex]?.let { values.add(it) }
+        }
+    }
+    if (values.isEmpty()) return
+    val minimum = values.minOrNull() ?: return
+    val maximum = values.maxOrNull() ?: return
+    val sorted = values.sorted()
+    val thresholds = ArrayList<Double>(2)
+    for (stop in dataBar.stops) {
+        thresholds += when (stop.type) {
+            "min" -> minimum
+            "max" -> maximum
+            "num" -> stop.value ?: return
+            "percent" -> minimum + (maximum - minimum) * (stop.value ?: return) / 100.0
+            "percentile" -> percentileOf(sorted, stop.value ?: return)
+            else -> return
+        }
+    }
+    val start = thresholds[0]
+    val end = thresholds[1]
+    val span = end - start
+    for (rowIndex in range.rowStart..range.rowEnd) {
+        val row = rows.getOrNull(rowIndex) ?: continue
+        for (colIndex in range.colStart..range.colEnd) {
+            val value = rawValues[rowIndex to colIndex] ?: continue
+            val cell = row.getOrNull(colIndex) ?: continue
+            val base = if (span == 0.0) 1.0 else ((value - start) / span).coerceIn(0.0, 1.0)
+            val length = (dataBar.minLength + (dataBar.maxLength - dataBar.minLength) * base) / 100.0
+            row[colIndex] = cell.copy(
+                dataBarFraction = length.toFloat().coerceIn(0f, 1f),
+                dataBarColor = dataBar.color,
+                dataBarShowValue = dataBar.showValue,
+            )
+        }
+    }
 }
 
 private fun applyColorScale(

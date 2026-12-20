@@ -108,6 +108,39 @@ class NativeSpreadsheetViewTest {
     }
 
     @Test
+    fun dataBarHidesValueWhenShowValueDisabled() {
+        val workbook = SpreadsheetWorkbook(
+            sheets = listOf(
+                SpreadsheetSheet(
+                    name = "Bars",
+                    rows = listOf(
+                        listOf(
+                            SpreadsheetCell(
+                                "50",
+                                numeric = true,
+                                dataBarFraction = 0.5f,
+                                dataBarColor = 0xFF638EC6.toInt(),
+                                dataBarShowValue = false,
+                            ),
+                            SpreadsheetCell(
+                                "Shown",
+                                numeric = true,
+                                dataBarFraction = 0.25f,
+                                dataBarColor = 0xFF638EC6.toInt(),
+                                dataBarShowValue = true,
+                            ),
+                        ),
+                    ),
+                    columnWidths = listOf(12f, 12f),
+                ),
+            ),
+        )
+        show { SpreadsheetPreviewBody(workbook) }
+        composeRule.waitUntil(5_000) { hasText("Shown") }
+        assertFalse(hasText("50"))
+    }
+
+    @Test
     fun truncatedNoticeAppears() {
         show { SpreadsheetPreviewBody(workbook(truncated = true)) }
         composeRule.waitUntil(5_000) { hasText("Hello") }
