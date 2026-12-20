@@ -2,6 +2,8 @@ package com.dshhandheld.app
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -174,6 +176,21 @@ internal object NativeFileStore {
         } catch (t: Throwable) {
             false
         }
+    }
+
+    /** 复制缓存图片到系统剪贴板（FileProvider URI + image MIME）；返回是否已设置剪贴板。 */
+    fun copyImageToClipboard(context: Context, file: File, displayName: String): Boolean {
+        if (!file.exists() || !file.isFile) return false
+        val uri = providerUri(context, file) ?: return false
+        return runCatching {
+            val name = safeFileName(displayName)
+            val mime = mimeTypeFor(name).let { if (it.startsWith("image/")) it else "image/" + "*" }
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            manager.setPrimaryClip(
+                ClipData(ClipDescription(name, arrayOf(mime)), ClipData.Item(uri)),
+            )
+            true
+        }.getOrDefault(false)
     }
 
     private fun providerUri(context: Context, file: File): Uri? = runCatching {
