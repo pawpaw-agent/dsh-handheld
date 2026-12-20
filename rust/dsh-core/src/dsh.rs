@@ -427,31 +427,40 @@ fn download_temp_path(dest: &std::path::Path) -> PathBuf {
 
 /// Deliver one mux frame to its stream. Bounded queue: a slow consumer has its stream
 /// disconnected (the receiver becomes Disconnected/Closed) instead of buffering without limit.
-fn deliver_stream_event(streams: &StreamRegistry, stream_id: &str, event: DshStreamEvent) -> bool {
-    let sender = {
-        let guard = streams.lock().unwrap_or_else(|e| e.into_inner());
-        guard.get(stream_id).cloned()
-    };
-    let Some(sender) = sender else {
-        return false;
-    };
+async fn deliver_stream_event(streams: &StreamRegistry, stream_id: &str, mut event: DshStreamEvent) -> bool {
     let terminal = matches!(&event, DshStreamEvent::End | DshStreamEvent::Error { .. });
-    match sender.try_send(event) {
-        Ok(()) => {
-            if terminal {
+    loop {
+        let sender = {
+            let guard = streams.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(stream_id).cloned()
+        };
+        let Some(sender) = sender else {
+            return false;
+        };
+        match sender.try_send(event) {
+            Ok(()) => {
+                if terminal {
+                    streams
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(stream_id);
+                }
+                return true;
+            }
+            Err(TrySendError::Full(returned)) => {
+                // Apply backpressure to the mux reader until the slow consumer drains a slot.
+                // Never silently disconnect a live stream on a transient burst: reconnect/baseline
+                // churn during streaming causes the visible flicker this queue was meant to avoid.
+                event = returned;
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            Err(TrySendError::Disconnected(_)) => {
                 streams
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(stream_id);
+                return false;
             }
-            true
-        }
-        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-            streams
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(stream_id);
-            false
         }
     }
 }
@@ -556,7 +565,7 @@ async fn connect_mux_with(
                 Some(Ok(Message::Text(text))) => {
                     *last_activity_for_reader.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                     if let Some((stream_id, event)) = parse_stream_server_message(&text) {
-                        deliver_stream_event(&streams_for_reader, &stream_id, event);
+                        deliver_stream_event(&streams_for_reader, &stream_id, event).await;
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => {
@@ -2426,31 +2435,92 @@ mod tests {
     }
 
     #[test]
-    fn slow_stream_consumer_is_disconnected_instead_of_unbounded_queue() {
+    fn slow_stream_consumer_backpressure_preserves_stream_and_events() {
         let streams: StreamRegistry = Arc::new(Mutex::new(HashMap::new()));
         let (tx, rx) = mpsc::sync_channel::<DshStreamEvent>(1);
         streams.lock().unwrap().insert("s1".into(), tx);
-        assert!(deliver_stream_event(
-            &streams,
-            "s1",
-            DshStreamEvent::Item { value_json: "1".into() }
-        ));
-        // Queue full: the slow stream is removed/dropped rather than buffered without bound.
-        assert!(!deliver_stream_event(
-            &streams,
-            "s1",
-            DshStreamEvent::Item { value_json: "2".into() }
-        ));
-        assert!(!streams.lock().unwrap().contains_key("s1"));
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        let runtime = Runtime::new().unwrap();
+        let streams_for_task = streams.clone();
+        let task = runtime.spawn(async move {
+            let first = deliver_stream_event(
+                &streams_for_task,
+                "s1",
+                DshStreamEvent::Item { value_json: "1".into() },
+            )
+            .await;
+            let second = deliver_stream_event(
+                &streams_for_task,
+                "s1",
+                DshStreamEvent::Item { value_json: "2".into() },
+            )
+            .await;
+            (first, second)
+        });
+        // Queue capacity is 1: the first item fills it and the second delivery must wait,
+        // NOT remove the stream (the old behavior caused reconnect/baseline flicker).
+        match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(DshStreamEvent::Item { value_json }) => assert_eq!(value_json, "1"),
-            other => panic!("expected queued item, got {other:?}"),
+            other => panic!("expected first queued item, got {other:?}"),
         }
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_millis(100)),
-            Err(RecvTimeoutError::Disconnected)
-        ));
-        assert!(!deliver_stream_event(&streams, "missing", DshStreamEvent::End));
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(DshStreamEvent::Item { value_json }) => assert_eq!(value_json, "2"),
+            other => panic!("expected second item after backpressure, got {other:?}"),
+        }
+        assert_eq!(runtime.block_on(task).unwrap(), (true, true));
+        assert!(streams.lock().unwrap().contains_key("s1"));
+        assert!(!runtime.block_on(deliver_stream_event(&streams, "missing", DshStreamEvent::End)));
+    }
+
+    #[test]
+    fn burst_stream_backpressure_preserves_order_without_disconnect() {
+        use tokio::net::TcpListener as AsyncListener;
+        use tokio_tungstenite::accept_async;
+
+        let server_runtime = Runtime::new().unwrap();
+        let listener = server_runtime.block_on(async { AsyncListener::bind("127.0.0.1:0").await.unwrap() });
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            server_runtime.block_on(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(tcp).await.unwrap();
+                let msg = ws.next().await.unwrap().unwrap();
+                let open: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+                let sid = open["streamId"].as_str().unwrap().to_string();
+                for n in 0..600u32 {
+                    let item = json!({"type":"item","streamId":sid,"value":{"n":n}});
+                    ws.send(Message::Text(item.to_string().into())).await.unwrap();
+                }
+                let end = json!({"type":"end","streamId":sid});
+                ws.send(Message::Text(end.to_string().into())).await.unwrap();
+                let _ = ws.close(None).await;
+            });
+        });
+        let client = raw_client(format!("http://{addr}"));
+        let stream = client
+            .open_stream(
+                "session/follow".into(),
+                session_follow_args("s1", true).to_string(),
+            )
+            .unwrap();
+        // Let the producer overrun the 256-event queue before the consumer starts reading.
+        std::thread::sleep(Duration::from_millis(200));
+        let mut received = 0u32;
+        loop {
+            match stream.next(5_000) {
+                DshStreamEvent::Item { value_json } => {
+                    let value: Value = serde_json::from_str(&value_json).unwrap();
+                    assert_eq!(value["n"], received);
+                    received += 1;
+                }
+                DshStreamEvent::Timeout => continue,
+                DshStreamEvent::End => break,
+                other => panic!("burst stream must preserve order and stay open, got {other:?}"),
+            }
+        }
+        assert_eq!(received, 600);
+        stream.shutdown();
+        client.shutdown();
+        server.join().unwrap();
     }
 
     #[test]

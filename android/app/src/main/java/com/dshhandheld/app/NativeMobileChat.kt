@@ -391,12 +391,14 @@ internal fun NativeMobileChatScreen(
                         }
                     }
                     is DshStreamEvent.Error -> {
+                        DiagLog.w("DshHandheld", "follow 流错误：${event.code}: ${event.message}")
                         error = "会话流错误：${event.code}: ${event.message}"
                         status = "会话流断开，正在自动重试…"
                         streamDown = true
                         break
                     }
                     DshStreamEvent.End, DshStreamEvent.Closed -> {
+                        DiagLog.w("DshHandheld", "follow 流结束/关闭（streamDown=true，将自动重连）")
                         status = "会话流已结束"
                         streamDown = true
                         break
@@ -453,11 +455,13 @@ internal fun NativeMobileChatScreen(
                         }
                     }
                     is DshStreamEvent.Error -> {
+                        DiagLog.w("DshHandheld", "events 流错误：${event.code}: ${event.message}")
                         eventsClientId = null
                         streamDown = true
                         break
                     }
                     DshStreamEvent.End, DshStreamEvent.Closed -> {
+                        DiagLog.w("DshHandheld", "events 流结束/关闭（streamDown=true，将自动重连）")
                         eventsClientId = null
                         streamDown = true
                         break
@@ -492,6 +496,7 @@ internal fun NativeMobileChatScreen(
             delay(minOf(1_500L shl minOf(retries, 3), 8_000L))
             retries++
             val ok = withContext(Dispatchers.IO) { runCatching { activity.reconnectClient() }.isSuccess }
+            DiagLog.i("DshHandheld", "流断开自动重连 #$retries ok=$ok")
             if (ok) {
                 error = null
                 streamRetry++
