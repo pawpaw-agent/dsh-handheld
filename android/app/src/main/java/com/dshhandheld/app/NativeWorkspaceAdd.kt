@@ -1,0 +1,38 @@
+package com.dshhandheld.app
+
+import org.json.JSONObject
+
+/** 添加工作区（workspace/create）响应的纯解析结果，便于单测与错误文案映射。 */
+internal data class WorkspaceAddOutcome(
+    val ok: Boolean,
+    val created: Boolean = false,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
+internal fun parseWorkspaceCreateEnvelope(raw: String?): WorkspaceAddOutcome {
+    val envelope = runCatching { JSONObject(raw.orEmpty()) }.getOrNull()
+        ?: return WorkspaceAddOutcome(false, errorCode = "invalid", errorMessage = "响应无法解析")
+    if (envelope.optBoolean("ok", false)) {
+        val value = envelope.optJSONObject("value")
+        val workspace = value?.optJSONObject("workspace")
+        val id = workspace?.optString("workspaceId").orEmpty().trim()
+        if (id.isEmpty()) {
+            return WorkspaceAddOutcome(false, errorCode = "invalid", errorMessage = "响应缺少工作区信息")
+        }
+        return WorkspaceAddOutcome(true, created = value.optBoolean("created", false))
+    }
+    val error = envelope.optJSONObject("error")
+    return WorkspaceAddOutcome(
+        ok = false,
+        errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+        errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+    )
+}
+
+internal fun workspaceAddErrorMessage(code: String?, message: String?): String = when (code) {
+    "workspace/invalid-path" -> "无法添加工作区：路径不存在或不是目录。请填写 Host 上已存在的目录绝对路径。"
+    "gateway/bad-request" -> "请输入有效的 Host 目录路径。"
+    "workspace/not-found" -> "工作区不可用，请刷新后重试。"
+    else -> message?.trim()?.takeIf { it.isNotEmpty() }?.let { "添加工作区失败：" + it } ?: "添加工作区失败，请稍后重试。"
+}
