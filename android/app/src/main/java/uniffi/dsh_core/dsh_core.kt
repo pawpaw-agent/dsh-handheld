@@ -769,6 +769,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_models_catalog(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_office_render(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_open_stream(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_permission_presets_catalog(
@@ -969,6 +971,8 @@ internal object UniffiLib {
     external fun uniffi_dsh_core_fn_method_dshclient_job_list(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_models_catalog(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_office_render(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`priority`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_open_stream(`ptr`: Long,`endpoint`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
@@ -1297,6 +1301,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_models_catalog() and 0xFFFF) != 31132) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_office_render() and 0xFFFF) != 61637) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_open_stream() and 0xFFFF) != 21200) {
@@ -1999,6 +2006,12 @@ public interface DshClientInterface {
     fun `modelsCatalog`(): kotlin.String
 
     /**
+     * Convert an Office document (doc/docx/ppt/pptx) through Host officeKit/render and save the PDF bytes.
+     * Returns the Host metadata JSON; writes the PDF atomically to dest_path.
+     */
+    fun `officeRender`(`sessionId`: kotlin.String, `path`: kotlin.String, `priority`: kotlin.String, `destPath`: kotlin.String): kotlin.String
+
+    /**
      * Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
      */
     fun `openStream`(`endpoint`: kotlin.String, `argsJson`: kotlin.String): DshStream
@@ -2649,6 +2662,28 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_models_catalog(
         it,
         _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Convert an Office document (doc/docx/ppt/pptx) through Host officeKit/render and save the PDF bytes.
+     * Returns the Host metadata JSON; writes the PDF atomically to dest_path.
+     */
+    @Throws(DshException::class)override fun `officeRender`(`sessionId`: kotlin.String, `path`: kotlin.String, `priority`: kotlin.String, `destPath`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_office_render(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`path`),
+        FfiConverterString.lower(`priority`),
+        FfiConverterString.lower(`destPath`),_status)
 }
     }
     )

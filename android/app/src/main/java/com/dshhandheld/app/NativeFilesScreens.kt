@@ -97,6 +97,7 @@ import uniffi.dsh_core.DshStream
 import uniffi.dsh_core.DshStreamEvent
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.io.File
 import java.util.Locale
 
@@ -205,6 +206,8 @@ private data class TextPage(val text: String, val offset: Int, val lines: Int, v
 
 private sealed interface PreviewState {
     data object Loading : PreviewState
+    /** Office 经 Host officeKit 转 PDF 期间（比普通读取慢，给手机端明确进度文案）。 */
+    data object OfficeLoading : PreviewState
     data class Text(
         val text: String,
         val nextOffset: Int,
@@ -1622,7 +1625,7 @@ private fun NativeFilePreviewContent(
     LaunchedEffect(sessionId, path, reloadTick, renderer) {
         if (loadedRenderer != renderer) {
             loadedRenderer = renderer
-            state = PreviewState.Loading
+            state = if (renderer == FileRenderer.OFFICE) PreviewState.OfficeLoading else PreviewState.Loading
         }
         try {
             state = withContext(Dispatchers.IO) { loadPreview(activity, sessionId, path, displayName, renderer, context) }
@@ -1710,7 +1713,7 @@ private fun NativeFilePreviewContent(
             PreviewHeader(
                 onBack = onClose,
                 onReload = onReload,
-                reloadEnabled = state != PreviewState.Loading,
+                reloadEnabled = state != PreviewState.Loading && state != PreviewState.OfficeLoading,
                 showRendererMenu = renderers.size > 1,
                 onRendererMenu = { rendererMenuOpen = true },
                 onMore = { moreOpen = true },
@@ -1719,6 +1722,7 @@ private fun NativeFilePreviewContent(
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (val s = state) {
                     PreviewState.Loading -> FilesLoadingState("正在读取…")
+                    PreviewState.OfficeLoading -> FilesLoadingState("正在转换 Office…")
                     is PreviewState.Failed -> FilesErrorState(s.message) { reloadTick++ }
                     is PreviewState.Image -> ImagePreviewBody(s.bitmap, displayName)
                     is PreviewState.Pdf -> PdfPreviewBody(s.file, reloadTick)
@@ -1891,7 +1895,7 @@ private fun PreviewMoreDialog(
                 PreviewOptionRow("复制图片", R.drawable.lucide_ic_copy, onClick = onCopyImage)
                 PreviewOptionRow("下载到本机", R.drawable.lucide_ic_download, onClick = onDownload)
             }
-            if (renderer == FileRenderer.PDF || renderer == FileRenderer.EXCEL) {
+            if (renderer == FileRenderer.PDF || renderer == FileRenderer.EXCEL || renderer == FileRenderer.OFFICE) {
                 PreviewOptionRow("下载到本机", R.drawable.lucide_ic_download, onClick = onDownload)
             }
             Spacer(Modifier.height(8.dp))
@@ -2254,6 +2258,36 @@ private fun decodeImageFile(file: File, maxDimension: Int = MAX_IMAGE_DIMENSION)
     }
 }
 
+/** Office 预览缓存的 PDF 路径：按 sessionId+path 哈希保存，重载复用同一路径并原子替换。 */
+private fun officePreviewCacheFile(context: Context, sessionId: String, path: String): File {
+    val dir = File(context.cacheDir, "office-preview").apply { mkdirs() }
+    val digest = runCatching {
+        MessageDigest.getInstance("SHA-256").digest((sessionId + "\n" + path).toByteArray())
+    }.getOrNull()
+    val name = if (digest != null) {
+        digest.joinToString("") { "%02x".format(it) }.take(40)
+    } else {
+        (sessionId + "-" + path).hashCode().toUInt().toString(16)
+    }
+    return File(dir, name + ".pdf")
+}
+
+/** Host OfficeKit 转换失败原因文案（对齐 Web office 转换错误映射；Rust 详情把 reason 附在消息后）。 */
+internal fun friendlyOfficeError(raw: String?): String {
+    val text = raw.orEmpty()
+    return when {
+        text.contains("input-too-large") || text.contains("output-too-large") -> "文件过大，无法转换为 PDF。"
+        text.contains("invalid-document") || text.contains("unsupported-format") -> "无法解析这个 Office 文件。"
+        text.contains("timeout", ignoreCase = true) -> "Office 转换超时，请稍后重试。"
+        text.contains("busy") -> "Office 转换繁忙，请稍后重试。"
+        text.contains("source-changed") -> "源文件已变化，请重新读取。"
+        text.contains("gateway/service-unavailable") || text.contains("gateway/invocation-unavailable") ||
+            text.contains("officeKit") || text.contains("unavailable") ->
+            "此 Host 未提供 Office 转换，无法预览。"
+        else -> friendlyFileError(text, "Office 预览失败")
+    }
+}
+
 private fun loadPreview(
     activity: NativeClientActivity,
     sessionId: String,
@@ -2280,6 +2314,20 @@ private fun loadPreview(
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             PreviewState.Failed(friendlyFileError(t.message, "读取失败"))
+        }
+    }
+    FileRenderer.OFFICE -> {
+        try {
+            val dest = officePreviewCacheFile(context, sessionId, path)
+            activity.officeRenderPdf(sessionId, path, dest.absolutePath)
+            if (dest.isFile && dest.length() > 0L) {
+                PreviewState.Pdf(dest)
+            } else {
+                PreviewState.Failed("Office 预览失败：Host 未返回 PDF")
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            PreviewState.Failed(friendlyOfficeError(t.message))
         }
     }
     FileRenderer.EXCEL -> {
