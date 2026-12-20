@@ -41,6 +41,8 @@ internal data class ChatRow(
     val changesSeq: Long = 0L,
     // Turn 头（已完成 / 已停止 / 处理失败；运行中不渲染）
     val turnClosed: Boolean = false,
+    // turn/end 事件 seq：按 Turn 分支时作为 session/fork 的 atSeq
+    val turnEndSeq: Long = 0L,
     val turnStartTime: Long = 0L,
     val turnEndTime: Long = 0L,
     val turnReason: String = "",
@@ -640,6 +642,8 @@ internal data class ChatTurnTail(
     val usageTotal: Long? = null,
     val time: Long = 0L,
     val branchable: Boolean = false,
+    /** 按 Turn 分支的 session/fork atSeq（turn/end 事件 seq）。 */
+    val branchSeq: Long = 0L,
     /** 最终助手消息 id（messageFeedback 的反馈目标）；无持久消息时为空。 */
     val messageId: String = "",
 )
@@ -652,20 +656,30 @@ internal fun deriveTurnTails(rows: List<ChatRow>): Map<String, ChatTurnTail> {
     val closedTurns = rows.filter { it.kind == ChatRowKind.TurnHeader && it.turnClosed }.map { it.turn }.toSet()
     if (closedTurns.isEmpty()) return emptyMap()
     val result = LinkedHashMap<String, ChatTurnTail>()
-    val latestContentTurn = rows.lastOrNull { it.turn > 0 && it.kind != ChatRowKind.TurnHeader && it.kind != ChatRowKind.Command }?.turn
+    // Web：每个已完成 Turn 的尾部操作行；分支可用当且仅当最终回复有文本、是 Turn 内最后一项对话内容且非 error 结束，
+    // atSeq 使用 turn/end 事件 seq（Host 在 turn 边界切开）。交付物/改动卡片是 tail 扩展，不计入"最后内容"。
+    val transcriptKinds = setOf(
+        ChatRowKind.User, ChatRowKind.Assistant, ChatRowKind.Reasoning, ChatRowKind.Tool,
+        ChatRowKind.Context, ChatRowKind.Command,
+    )
     for (turn in closedTurns) {
         val turnRows = rows.filter { it.turn == turn && it.kind != ChatRowKind.TurnHeader && it.kind != ChatRowKind.Command }
         val anchor = turnRows.lastOrNull() ?: rows.lastOrNull { it.turn == turn } ?: continue
         val answers = turnRows.filter { it.kind == ChatRowKind.Assistant }
         val finalAnswer = answers.lastOrNull { it.text.isNotBlank() } ?: answers.lastOrNull()
         val header = rows.lastOrNull { it.kind == ChatRowKind.TurnHeader && it.turn == turn }
+        val lastTranscript = rows.lastOrNull { it.turn == turn && it.kind in transcriptKinds }
+        val endSeq = header?.turnEndSeq ?: 0L
+        val branchable = finalAnswer != null && finalAnswer.text.isNotBlank() &&
+            lastTranscript?.key == finalAnswer.key && header?.turnReason != "error" && endSeq > 0L
         result[anchor.key] = ChatTurnTail(
             turn = turn,
             anchorRowKey = anchor.key,
             text = finalAnswer?.text.orEmpty(),
             usageTotal = finalAnswer?.usageTotal,
             time = finalAnswer?.time ?: header?.turnEndTime?.takeIf { it > 0L } ?: anchor.time,
-            branchable = finalAnswer != null && finalAnswer.text.isNotBlank() && turn == latestContentTurn,
+            branchable = branchable,
+            branchSeq = endSeq,
             messageId = finalAnswer?.messageId.orEmpty(),
         )
     }
@@ -1194,6 +1208,7 @@ internal class ChatAccumulator {
         val row = rows[idx]
         rows[idx] = row.copy(
             turnClosed = true,
+            turnEndSeq = seq,
             turnEndTime = time,
             turnReason = reason,
             turnStartTime = if (row.turnStartTime > 0L) row.turnStartTime else (turnStartTimes[turn] ?: 0L),

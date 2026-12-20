@@ -107,6 +107,12 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **按 Turn 分支（2026-12-21，feat/branch-at-turn）**：对齐 Web 的完成轮次尾部操作行：任何已完成 Turn 只要以助手文本回复收尾都可按该 Turn 的 `turn/end` seq 分支，不再仅限最新一轮。
+  - **模型/规则**：`ChatRow` 增加 `turnEndSeq`，`closeTurnHeader` 记录 `turn/end` 的 seq；`ChatTurnTail` 增加 `branchSeq`；`deriveTurnTails` 按 Web `TurnTailNodeView` 规则计算 `branchable`：最终助手回复文本非空、是 Turn 内最后一项对话内容（User/Assistant/Reasoning/Tool/Context/Command；交付物与改动卡片是 tail 扩展不计入）、结束原因非 `error`、且 turn/end seq > 0；不再要求最新 Turn。
+  - **调用链**：`NativeClientActivity.forkSession(sessionId, atSeq = null)` 把 `atSeq` 传给 `session/fork`；聊天页 `forkSession(atSeq)` 由 `onBranch` 传入 `tail.branchSeq`（会话抽屉的默认分支仍传 null，选择最新完成轮）。Web 的不可用文案「仅可从已完成轮次的最后一条消息分支」保持不变。
+  - **真实 Host 验证**：隔离 Host（3099）+ 假 OpenAI 兼容模型（18090）跑两个完成 Turn（`turn/end` seq 分别为 19/27）；`session/fork` 携带 `atSeq=19` 返回子会话；子会话事件只包含 Turn 1（turn/start、assistant/message、turn/end seq 19）与 `session/end-seed {inherited:true}`，不包含 Turn 2，验证按 Turn 切分；临时 Host/模型已清理，3080 未触碰。
+  - **测试/验证**：`NativeChatModelTest` 更新既有 tail 测试（Turn 1 现在可分支、branchSeq=901、messageId=m-final；最终回复后追加工具行则不可分支；Turn 2 可分支 branchSeq=1401），新增 `branchAvailabilityMatchesWebTurnTailRules`（历史 Turn 有交付物/改动卡片仍可分支；error 结束不可；后续 tool 不可；无助手文本不可）；全量 Android **222 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改。
+  - **限制/后续**：仅校验 `branchable`/atSeq 与真实 fork 响应，未在真机 UI 点击走查；分支后仍只提示并刷新列表，不自动跳转到子会话（沿用原行为）；无 `session/fork` 权限门控/禁用文案与 Web 的 access 检查尚未接入；未真机验证。
 - **消息反馈（Like/Dislike + 弹窗 + 撤回）（2026-12-21，feat/message-feedback）**：替换 Turn 尾「消息反馈暂未接入」占位，接入 Host 的 `messageFeedback/list|put|delete`，对齐 Web 的最终助手消息反馈、分类/详情弹窗与同评级撤回。
   - **目标识别**：`ChatTurnTail` 增加 `messageId`（最终持久助手消息 id），`applyAssistantMessage` 将 `message.id` 写入 Assistant 行；`ChatTurnActionsRow` 的 Like/Dislike 接受当前评级：已选显示「取消标记」并用强调色，未选显示「好的回答 / 有问题的回答」；回调带 `positive|negative`。
   - **协议/状态**：新增 `NativeMessageFeedback`：解析 `messageFeedback/list`（服务结果或外层再包一层均兼容）、`put` 成功项/`version-conflict.current`/`note-too-large`/`note-blank`/`target-not-found`、`delete` 成功或冲突；分类 7 项中文标签；错误文案与 Web 对应；`NativeClientActivity` 增 `messageFeedbackList/Put/Delete` wrapper（`{request:{…}}`、`ifVersion` null/字符串、note/category 按需携带）。

@@ -299,11 +299,11 @@ class NativeChatModelTest {
 
     @Test
     fun turnTailsProjectOneActionsRowPerClosedTurn() {
-        fun row(key: String, seq: Long, kind: ChatRowKind, turn: Int, text: String = "", usage: Long? = null, time: Long = 0L, closed: Boolean = false, endTime: Long = 0L, messageId: String = "") =
-            ChatRow(key = key, seq = seq, kind = kind, turn = turn, text = text, usageTotal = usage, time = time, turnClosed = closed, turnEndTime = endTime, messageId = messageId)
+        fun row(key: String, seq: Long, kind: ChatRowKind, turn: Int, text: String = "", usage: Long? = null, time: Long = 0L, closed: Boolean = false, endTime: Long = 0L, messageId: String = "", endSeq: Long = 0L, reason: String = "") =
+            ChatRow(key = key, seq = seq, kind = kind, turn = turn, text = text, usageTotal = usage, time = time, turnClosed = closed, turnEndTime = endTime, turnEndSeq = endSeq, turnReason = reason, messageId = messageId)
         val rows = listOf(
             row("u1", 1, ChatRowKind.User, 1, text = "q1"),
-            row("h1", 2, ChatRowKind.TurnHeader, 1, closed = true, endTime = 900),
+            row("h1", 2, ChatRowKind.TurnHeader, 1, closed = true, endTime = 900, endSeq = 901),
             row("a1", 3, ChatRowKind.Assistant, 1, text = "draft", usage = 10, time = 500, messageId = "m-draft"),
             row("a2", 4, ChatRowKind.Assistant, 1, text = "final", usage = 20, time = 800, messageId = "m-final"),
             // 运行中的 turn 2：不产出 tail，且让 turn 1 的分支不可用（有后续内容）
@@ -317,13 +317,14 @@ class NativeChatModelTest {
         assertEquals("final", t1.text)
         assertEquals(20L, t1.usageTotal)
         assertEquals(800L, t1.time)
-        assertFalse(t1.branchable)
+        assertTrue(t1.branchable)
+        assertEquals(901L, t1.branchSeq)
         assertEquals("m-final", t1.messageId)
 
         // 工具行结尾的关闭 Turn：tail 挂在最后一行之后，文本/用量取最后一条 assistant 回复
         val closed = rows.dropLast(2) + listOf(
             row("t1", 7, ChatRowKind.Tool, 1),
-            row("h2", 8, ChatRowKind.TurnHeader, 2, closed = true, endTime = 1400),
+            row("h2", 8, ChatRowKind.TurnHeader, 2, closed = true, endTime = 1400, endSeq = 1401),
             row("a3", 9, ChatRowKind.Assistant, 2, text = "answer 2", usage = 30, time = 1300, messageId = "m-2"),
         )
         val tails = deriveTurnTails(closed)
@@ -334,6 +335,37 @@ class NativeChatModelTest {
         assertEquals(30L, tails.getValue("a3").usageTotal)
         assertTrue(tails.getValue("a3").branchable)
         assertEquals("m-2", tails.getValue("a3").messageId)
+    }
+
+    @Test
+    fun branchAvailabilityMatchesWebTurnTailRules() {
+        fun row(key: String, seq: Long, kind: ChatRowKind, turn: Int, text: String = "", closed: Boolean = false, endSeq: Long = 0L, reason: String = "") =
+            ChatRow(key = key, seq = seq, kind = kind, turn = turn, text = text, turnClosed = closed, turnEndSeq = endSeq, turnReason = reason)
+        val rows = listOf(
+            row("h1", 1, ChatRowKind.TurnHeader, 1, closed = true, endSeq = 20),
+            row("a1", 2, ChatRowKind.Assistant, 1, text = "old answer"),
+            // 交付物/改动卡片是 tail 扩展，不阻断历史 Turn 的分支。
+            row("d1", 3, ChatRowKind.Deliverables, 1),
+            row("c1", 4, ChatRowKind.Changes, 1),
+            row("h2", 5, ChatRowKind.TurnHeader, 2, closed = true, endSeq = 40, reason = "error"),
+            row("a2", 6, ChatRowKind.Assistant, 2, text = "errored answer"),
+            row("h3", 7, ChatRowKind.TurnHeader, 3, closed = true, endSeq = 60),
+            row("a3", 8, ChatRowKind.Assistant, 3, text = "answer with later tool"),
+            row("t3", 9, ChatRowKind.Tool, 3),
+            row("h4", 10, ChatRowKind.TurnHeader, 4, closed = true, endSeq = 80),
+            row("t4", 11, ChatRowKind.Tool, 4),
+        )
+        val tails = deriveTurnTails(rows)
+        // turn1 锚点是最后一个 tail 扩展行 d?/c?，但内容以 a1 结尾，可分支且使用 turn/end seq。
+        val first = tails.values.first { it.turn == 1 }
+        assertTrue(first.branchable)
+        assertEquals(20L, first.branchSeq)
+        // error 结束的 Turn 不可分支（对齐 Web：error 的 turn/end 也算后续内容）。
+        assertFalse(tails.values.first { it.turn == 2 }.branchable)
+        // 最终回复之后还有 tool 调用时不可分支。
+        assertFalse(tails.values.first { it.turn == 3 }.branchable)
+        // 没有助手文本回复的 Turn 不可分支。
+        assertFalse(tails.values.first { it.turn == 4 }.branchable)
     }
 
     @Test

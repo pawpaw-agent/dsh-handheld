@@ -593,8 +593,8 @@ class NativeClientActivity : ComponentActivity() {
         jsonText(root, "title").ifBlank { title }
     }
 
-    fun forkSession(sessionId: String): String = authed { c ->
-        val root = JSONObject(c.sessionFork(sessionId, null, null, null))
+    fun forkSession(sessionId: String, atSeq: Long? = null): String = authed { c ->
+        val root = JSONObject(c.sessionFork(sessionId, atSeq, null, null))
         val childId = root.optString("sessionId")
         if (childId.isEmpty()) throw IllegalStateException("session/fork did not return sessionId")
         childId
