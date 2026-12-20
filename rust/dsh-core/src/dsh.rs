@@ -696,6 +696,32 @@ impl DshStream {
     }
 }
 impl DshClient {
+    fn require_non_empty(value: &str, label: &str) -> Result<String, DshError> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(fail(format!("{label} must not be empty")));
+        }
+        Ok(trimmed.to_string())
+    }
+
+    fn parse_json_object(raw: &str, label: &str) -> Result<Value, DshError> {
+        let value: Value = serde_json::from_str(raw)
+            .map_err(|e| fail(format!("invalid {label} JSON: {e}")))?;
+        if !value.is_object() {
+            return Err(fail(format!("{label} must be a JSON object")));
+        }
+        Ok(value)
+    }
+
+    fn parse_json_array(raw: &str, label: &str) -> Result<Value, DshError> {
+        let value: Value = serde_json::from_str(raw)
+            .map_err(|e| fail(format!("invalid {label} JSON: {e}")))?;
+        if !value.is_array() {
+            return Err(fail(format!("{label} must be a JSON array")));
+        }
+        Ok(value)
+    }
+
     fn ensure_open(&self) -> Result<(), DshError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(fail("DshClient is shut down"));
@@ -1179,6 +1205,314 @@ impl DshClient {
         }
         Ok(json!({ "dest": dest_path, "bytes": total, "contentType": content_type }).to_string())
     }
+    // ── Queue / inbox ─────────────────────────────────────────────
+
+    /// Edit/remove/steer a queued message via session/updateQueue (actionJson must be a JSON object).
+    pub fn update_queue_item(
+        &self,
+        session_id: String,
+        item_id: String,
+        action_json: String,
+    ) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let item_id = Self::require_non_empty(&item_id, "itemId")?;
+        let action = Self::parse_json_object(&action_json, "queue action")?;
+        let args = json!({
+            "request": {
+                "sessionId": session_id,
+                "itemId": item_id,
+                "action": action,
+            }
+        });
+        self.rpc("session/updateQueue".into(), args.to_string())
+    }
+
+    /// Read the session projections envelope (session/projections) as value JSON.
+    pub fn session_projections(&self, session_id: String) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let args = json!({ "request": { "sessionId": session_id } });
+        self.rpc("session/projections".into(), args.to_string())
+    }
+
+    /// Read the inbox projection (values.inbox) or None when the projection is unavailable.
+    pub fn session_inbox(&self, session_id: String) -> Result<Option<String>, DshError> {
+        let raw = self.session_projections(session_id)?;
+        let root: Value = serde_json::from_str(&raw)
+            .map_err(|e| protocol_error(format!("invalid session/projections JSON: {e}")))?;
+        let values = root.get("values").unwrap_or(&root);
+        Ok(values
+            .get("inbox")
+            .filter(|inbox| !inbox.is_null())
+            .map(|inbox| inbox.to_string()))
+    }
+
+    // ── workspaceFiles ────────────────────────────────────────────
+
+    /// Stat a workspace file (workspaceFiles/stat) by file scope id + path.
+    pub fn workspace_files_stat(&self, scope_id: String, path: String) -> Result<String, DshError> {
+        let scope_id = Self::require_non_empty(&scope_id, "workspaceFileScopeId")?;
+        let path = Self::require_non_empty(&path, "path")?;
+        let args = json!({ "workspaceFileScopeId": scope_id, "path": path });
+        self.rpc("workspaceFiles/stat".into(), args.to_string())
+    }
+
+    /// Read a page of a workspace text file (workspaceFiles/read).
+    pub fn workspace_files_read(
+        &self,
+        scope_id: String,
+        path: String,
+        offset: i32,
+        limit: i32,
+    ) -> Result<String, DshError> {
+        let scope_id = Self::require_non_empty(&scope_id, "workspaceFileScopeId")?;
+        let path = Self::require_non_empty(&path, "path")?;
+        if offset < 1 {
+            return Err(fail("workspaceFiles/read offset must be >= 1"));
+        }
+        if limit < 1 {
+            return Err(fail("workspaceFiles/read limit must be > 0"));
+        }
+        let args = json!({
+            "workspaceFileScopeId": scope_id,
+            "path": path,
+            "range": { "offset": offset, "limit": limit },
+        });
+        self.rpc("workspaceFiles/read".into(), args.to_string())
+    }
+
+    /// List a workspace directory (workspaceFiles/list).
+    pub fn workspace_files_list(&self, scope_id: String, path: String) -> Result<String, DshError> {
+        let scope_id = Self::require_non_empty(&scope_id, "workspaceFileScopeId")?;
+        let path = Self::require_non_empty(&path, "path")?;
+        let args = json!({ "workspaceFileScopeId": scope_id, "path": path });
+        self.rpc("workspaceFiles/list".into(), args.to_string())
+    }
+
+    /// Search workspace files (workspaceFiles/search); excludedPathsJson must be a JSON array.
+    pub fn workspace_files_search(
+        &self,
+        scope_id: String,
+        query: String,
+        excluded_paths_json: String,
+        include_hidden: bool,
+        respect_gitignore: bool,
+    ) -> Result<String, DshError> {
+        let scope_id = Self::require_non_empty(&scope_id, "workspaceFileScopeId")?;
+        let excluded_paths = Self::parse_json_array(&excluded_paths_json, "excludedPaths")?;
+        let args = json!({
+            "workspaceFileScopeId": scope_id,
+            "request": {
+                "query": query,
+                "excludedPaths": excluded_paths,
+                "includeHidden": include_hidden,
+                "respectGitignore": respect_gitignore,
+            },
+        });
+        self.rpc("workspaceFiles/search".into(), args.to_string())
+    }
+
+    // ── terminal ──────────────────────────────────────────────────
+
+    /// Read terminal environment/limits (terminal/environment).
+    pub fn terminal_environment(&self, agent_id: String) -> Result<String, DshError> {
+        let agent_id = Self::require_non_empty(&agent_id, "agentId")?;
+        self.rpc("terminal/environment".into(), json!({ "agentId": agent_id }).to_string())
+    }
+
+    /// Read available terminal shells (terminal/shells).
+    pub fn terminal_shells(&self, agent_id: String) -> Result<String, DshError> {
+        let agent_id = Self::require_non_empty(&agent_id, "agentId")?;
+        self.rpc("terminal/shells".into(), json!({ "agentId": agent_id }).to_string())
+    }
+
+    /// List retained terminals for a session (terminal/list).
+    pub fn terminal_list(&self, session_id: String) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        self.rpc("terminal/list".into(), json!({ "sessionId": session_id }).to_string())
+    }
+
+    /// Create a terminal (terminal/create); requestJson must be a JSON object.
+    pub fn terminal_create(&self, agent_id: String, request_json: String) -> Result<String, DshError> {
+        let agent_id = Self::require_non_empty(&agent_id, "agentId")?;
+        let request = Self::parse_json_object(&request_json, "terminal create request")?;
+        let args = json!({ "agentId": agent_id, "request": request });
+        self.rpc("terminal/create".into(), args.to_string())
+    }
+
+    /// Close a terminal (terminal/close).
+    pub fn terminal_close(&self, agent_id: String, terminal_id: String) -> Result<String, DshError> {
+        let agent_id = Self::require_non_empty(&agent_id, "agentId")?;
+        let terminal_id = Self::require_non_empty(&terminal_id, "terminalId")?;
+        let args = json!({ "agentId": agent_id, "id": terminal_id });
+        self.rpc("terminal/close".into(), args.to_string())
+    }
+
+    /// Rename a terminal (terminal/rename).
+    pub fn terminal_rename(
+        &self,
+        agent_id: String,
+        terminal_id: String,
+        title: String,
+    ) -> Result<String, DshError> {
+        let agent_id = Self::require_non_empty(&agent_id, "agentId")?;
+        let terminal_id = Self::require_non_empty(&terminal_id, "terminalId")?;
+        let title = Self::require_non_empty(&title, "title")?;
+        let args = json!({ "agentId": agent_id, "id": terminal_id, "title": title });
+        self.rpc("terminal/rename".into(), args.to_string())
+    }
+
+    /// Open the terminal watch stream (terminal/watch) for a session.
+    pub fn terminal_watch(&self, session_id: String) -> Result<Arc<DshStream>, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        self.open_stream(
+            "terminal/watch".into(),
+            json!({ "sessionId": session_id }).to_string(),
+        )
+    }
+
+    /// Open the retain stream (terminal/retain) for a terminal.
+    pub fn terminal_retain(
+        &self,
+        session_id: String,
+        terminal_id: String,
+    ) -> Result<Arc<DshStream>, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let terminal_id = Self::require_non_empty(&terminal_id, "terminalId")?;
+        self.open_stream(
+            "terminal/retain".into(),
+            json!({ "sessionId": session_id, "id": terminal_id }).to_string(),
+        )
+    }
+
+    /// Open the bidirectional attach stream (terminal/attach) for a terminal.
+    pub fn terminal_attach(
+        &self,
+        agent_id: String,
+        terminal_id: String,
+    ) -> Result<Arc<DshStream>, DshError> {
+        let agent_id = Self::require_non_empty(&agent_id, "agentId")?;
+        let terminal_id = Self::require_non_empty(&terminal_id, "terminalId")?;
+        self.open_stream(
+            "terminal/attach".into(),
+            json!({ "agentId": agent_id, "id": terminal_id }).to_string(),
+        )
+    }
+
+    // ── commands ──────────────────────────────────────────────────
+
+    /// List slash commands available to an agent (commands/list).
+    pub fn commands_list(&self, agent_id: String) -> Result<String, DshError> {
+        let agent_id = Self::require_non_empty(&agent_id, "agentId")?;
+        self.rpc("commands/list".into(), json!({ "agentId": agent_id }).to_string())
+    }
+
+    /// Execute a slash command (commands/execute); submittedAttachmentsJson must be a JSON array.
+    pub fn commands_execute(
+        &self,
+        agent_id: String,
+        line: String,
+        submitted_attachments_json: String,
+    ) -> Result<String, DshError> {
+        let agent_id = Self::require_non_empty(&agent_id, "agentId")?;
+        if line.trim().is_empty() {
+            return Err(fail("command line must not be blank"));
+        }
+        let attachments = Self::parse_json_array(&submitted_attachments_json, "submittedAttachments")?;
+        let args = json!({
+            "agentId": agent_id,
+            "line": line,
+            "submittedAttachments": attachments,
+        });
+        self.rpc("commands/execute".into(), args.to_string())
+    }
+
+    // ── workspace archive / pinning ───────────────────────────────
+
+    /// Open the workspace/follow baseline stream (workspace/follow).
+    pub fn workspace_follow(&self) -> Result<Arc<DshStream>, DshError> {
+        self.open_stream("workspace/follow".into(), "{}".into())
+    }
+
+    /// Archive a session (workspace/archiveSession), optionally stopping active work first; returns the result envelope.
+    pub fn workspace_archive_session(&self, session_id: String, stop_activity: bool) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let mut request = json!({ "sessionId": session_id });
+        if stop_activity {
+            request["stopActivity"] = json!(true);
+        }
+        self.rpc_envelope(
+            "workspace/archiveSession".into(),
+            json!({ "request": request }).to_string(),
+        )
+    }
+
+    /// Unarchive a session (workspace/unarchiveSession); returns the result envelope.
+    pub fn workspace_unarchive_session(&self, session_id: String) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        self.rpc_envelope(
+            "workspace/unarchiveSession".into(),
+            json!({ "request": { "sessionId": session_id } }).to_string(),
+        )
+    }
+
+    /// Pin/unpin a session (workspace/pinSession or workspace/unpinSession); returns the result envelope.
+    pub fn workspace_pin_session(&self, session_id: String, pin: bool) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let method = if pin { "workspace/pinSession" } else { "workspace/unpinSession" };
+        self.rpc_envelope(
+            method.into(),
+            json!({ "request": { "sessionId": session_id } }).to_string(),
+        )
+    }
+
+    // ── schedule ──────────────────────────────────────────────────
+    // Schedule operations return the full server result envelope ({ok,value} / {ok:false,error})
+    // so the automation UI keeps structured conflict/input-invalid details.
+
+    /// Read the schedule catalog/tool schema (schedule/catalog).
+    pub fn schedule_catalog(&self) -> Result<String, DshError> {
+        self.rpc_envelope("schedule/catalog".into(), "{}".into())
+    }
+
+    /// Create a schedule (schedule/create); requestJson must be a JSON object.
+    pub fn schedule_create(&self, request_json: String) -> Result<String, DshError> {
+        let request = Self::parse_json_object(&request_json, "schedule request")?;
+        self.rpc_envelope(
+            "schedule/create".into(),
+            json!({ "request": request }).to_string(),
+        )
+    }
+
+    /// Edit a schedule (schedule/edit); requestJson must be a JSON object.
+    pub fn schedule_edit(&self, request_json: String) -> Result<String, DshError> {
+        let request = Self::parse_json_object(&request_json, "schedule request")?;
+        self.rpc_envelope(
+            "schedule/edit".into(),
+            json!({ "request": request }).to_string(),
+        )
+    }
+
+    /// Run a schedule now (schedule/run); requestJson must be a JSON object.
+    pub fn schedule_run(&self, request_json: String) -> Result<String, DshError> {
+        let request = Self::parse_json_object(&request_json, "schedule request")?;
+        self.rpc_envelope(
+            "schedule/run".into(),
+            json!({ "request": request }).to_string(),
+        )
+    }
+
+    /// Read a schedule's delivery history (schedule/history).
+    pub fn schedule_history(&self, id: String, limit: i32) -> Result<String, DshError> {
+        let id = Self::require_non_empty(&id, "schedule id")?;
+        if limit < 1 {
+            return Err(fail("schedule/history limit must be > 0"));
+        }
+        self.rpc_envelope(
+            "schedule/history".into(),
+            json!({ "request": { "id": id, "limit": limit } }).to_string(),
+        )
+    }
+
     /// Close the shared stream mux, fail active streams, and reject all future calls.
     /// Idempotent; the object can still be dropped/closed after this returns.
     pub fn shutdown(&self) {
@@ -2104,6 +2438,221 @@ mod tests {
             .is_err());
         client.shutdown();
         assert!(client.live_mux().is_none());
+        server.join().unwrap();
+    }
+    #[test]
+    fn typed_api_validation_rejects_bad_arguments_before_network() {
+        let client = raw_client("http://127.0.0.1:1".into());
+        assert!(client.update_queue_item("".into(), "i".into(), "{}".into()).is_err());
+        assert!(client.update_queue_item("s".into(), "i".into(), "[]".into()).is_err());
+        assert!(client.session_projections(" ".into()).is_err());
+        assert!(client.workspace_files_stat("s".into(), "".into()).is_err());
+        assert!(client.workspace_files_read("s".into(), "p".into(), 0, 10).is_err());
+        assert!(client.workspace_files_read("s".into(), "p".into(), 1, 0).is_err());
+        assert!(client
+            .workspace_files_search("s".into(), "q".into(), "{}".into(), false, true)
+            .is_err());
+        assert!(client.terminal_create("s".into(), "[]".into()).is_err());
+        assert!(client.terminal_rename("s".into(), "t".into(), "  ".into()).is_err());
+        assert!(client.terminal_watch("".into()).is_err());
+        assert!(client.terminal_retain("s".into(), "".into()).is_err());
+        assert!(client.terminal_attach("".into(), "t".into()).is_err());
+        assert!(client.commands_execute("s".into(), "   ".into(), "[]".into()).is_err());
+        assert!(client.commands_execute("s".into(), "/help".into(), "{}".into()).is_err());
+        assert!(client.schedule_create("[]".into()).is_err());
+        assert!(client.schedule_edit("not-json".into()).is_err());
+        assert!(client.schedule_run("[]".into()).is_err());
+        assert!(client.schedule_history("".into(), 20).is_err());
+        assert!(client.schedule_history("id".into(), 0).is_err());
+        assert!(client.workspace_archive_session(" ".into(), false).is_err());
+        assert!(client.workspace_unarchive_session("".into()).is_err());
+        assert!(client.workspace_pin_session("".into(), true).is_err());
+    }
+
+    #[test]
+    fn typed_workspace_archive_and_pin_round_trip() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            const CALLS: usize = 5;
+            for _ in 0..CALLS {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (_, body) = read_request(&mut stream);
+                let request: Value = serde_json::from_str(&body).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let rpc_id = request["rpcId"].as_str().unwrap();
+                let args = &request["payload"]["args"];
+                let result = match method {
+                    "workspace/archiveSession" if args["request"].get("stopActivity").is_none() => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        json!({"ok":true,"value":{"archivedSessionIds":["s1"]}})
+                    }
+                    "workspace/archiveSession" => {
+                        assert_eq!(args["request"]["stopActivity"], true);
+                        json!({"ok":false,"error":{"code":"workspace/session-active","message":"active","details":{"activity":[]}}})
+                    }
+                    "workspace/unarchiveSession" => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        json!({"ok":true,"value":{"archivedSessionIds":[]}})
+                    }
+                    "workspace/pinSession" => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        json!({"ok":true,"value":{"pinnedSessionIds":["s1"]}})
+                    }
+                    "workspace/unpinSession" => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        json!({"ok":true,"value":{"pinnedSessionIds":[]}})
+                    }
+                    other => panic!("unexpected method {other}"),
+                };
+                let reply = json!({"type":"server-response","rpcId":rpc_id,"result":result});
+                respond(&mut stream, 200, "Content-Type: application/json\r\n", &reply.to_string());
+            }
+        });
+        let client = raw_client(format!("http://127.0.0.1:{port}"));
+        let archived: Value = serde_json::from_str(&client.workspace_archive_session("s1".into(), false).unwrap()).unwrap();
+        assert_eq!(archived["ok"], true);
+        assert_eq!(archived["value"]["archivedSessionIds"], json!(["s1"]));
+        let active: Value = serde_json::from_str(&client.workspace_archive_session("s1".into(), true).unwrap()).unwrap();
+        assert_eq!(active["ok"], false);
+        assert_eq!(active["error"]["code"], "workspace/session-active");
+        let unarchived: Value = serde_json::from_str(&client.workspace_unarchive_session("s1".into()).unwrap()).unwrap();
+        assert_eq!(unarchived["ok"], true);
+        let pinned: Value = serde_json::from_str(&client.workspace_pin_session("s1".into(), true).unwrap()).unwrap();
+        assert_eq!(pinned["value"]["pinnedSessionIds"], json!(["s1"]));
+        let unpinned: Value = serde_json::from_str(&client.workspace_pin_session("s1".into(), false).unwrap()).unwrap();
+        assert_eq!(unpinned["value"]["pinnedSessionIds"], json!([]));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn typed_api_wire_round_trip_matches_existing_shapes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            const CALLS: usize = 14;
+            for _ in 0..CALLS {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (headers, body) = read_request(&mut stream);
+                assert!(headers.starts_with("POST /api/"), "{headers}");
+                let request: Value = serde_json::from_str(&body).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let rpc_id = request["rpcId"].as_str().unwrap();
+                let args = &request["payload"]["args"];
+                let result = match method {
+                    "workspaceFiles/stat" => {
+                        assert_eq!(args["workspaceFileScopeId"], "scope");
+                        assert_eq!(args["path"], "a.txt");
+                        json!({"ok":true,"value":{"absolutePath":"/tmp/a.txt","version":"v1","bytes":3}})
+                    }
+                    "workspaceFiles/read" => {
+                        assert_eq!(args["workspaceFileScopeId"], "scope");
+                        assert_eq!(args["path"], "a.txt");
+                        assert_eq!(args["range"]["offset"], 2);
+                        assert_eq!(args["range"]["limit"], 10);
+                        json!({"ok":true,"value":{"text":"line","nextOffset":3,"eof":true}})
+                    }
+                    "workspaceFiles/list" => {
+                        assert_eq!(args["workspaceFileScopeId"], "scope");
+                        assert_eq!(args["path"], "dir");
+                        json!({"ok":true,"value":{"entries":[],"truncated":false}})
+                    }
+                    "workspaceFiles/search" => {
+                        assert_eq!(args["workspaceFileScopeId"], "scope");
+                        assert_eq!(args["request"]["query"], "needle");
+                        assert_eq!(args["request"]["excludedPaths"], json!(["x"]));
+                        assert_eq!(args["request"]["includeHidden"], true);
+                        assert_eq!(args["request"]["respectGitignore"], false);
+                        json!({"ok":true,"value":{"matches":[],"truncated":false,"incomplete":true}})
+                    }
+                    "session/updateQueue" => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        assert_eq!(args["request"]["itemId"], "i1");
+                        assert_eq!(args["request"]["action"]["kind"], "edit");
+                        json!({"ok":true,"value":{"queued":true}})
+                    }
+                    "session/projections" => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        json!({"ok":true,"value":{"values":{"inbox":{"next-turn":[]}}}})
+                    }
+                    "terminal/environment" => {
+                        assert_eq!(args["agentId"], "s1");
+                        json!({"ok":true,"value":{"maxCols":120,"maxRows":40}})
+                    }
+                    "terminal/create" => {
+                        assert_eq!(args["agentId"], "s1");
+                        assert_eq!(args["request"]["id"], "t1");
+                        assert_eq!(args["request"]["cols"], 80);
+                        assert_eq!(args["request"]["rows"], 24);
+                        json!({"ok":true,"value":{"id":"t1","state":"running"}})
+                    }
+                    "terminal/rename" => {
+                        assert_eq!(args["agentId"], "s1");
+                        assert_eq!(args["id"], "t1");
+                        assert_eq!(args["title"], "Shell");
+                        json!({"ok":true,"value":{}})
+                    }
+                    "commands/list" => {
+                        assert_eq!(args["agentId"], "s1");
+                        json!({"ok":true,"value":[]})
+                    }
+                    "commands/execute" => {
+                        assert_eq!(args["agentId"], "s1");
+                        assert_eq!(args["line"], "/help");
+                        assert_eq!(args["submittedAttachments"], json!([{"name":"a"}]));
+                        json!({"ok":true,"value":null})
+                    }
+                    "schedule/catalog" => json!({"ok":true,"value":{"catalog":[]}}),
+                    "schedule/create" => {
+                        assert_eq!(args["request"]["title"], "t");
+                        json!({"ok":false,"error":{"code":"schedule_conflict","message":"busy","details":{"x":1}}})
+                    }
+                    "schedule/history" => {
+                        assert_eq!(args["request"]["id"], "id1");
+                        assert_eq!(args["request"]["limit"], 20);
+                        json!({"ok":true,"value":{"records":[]}})
+                    }
+                    other => panic!("unexpected typed method: {other}"),
+                };
+                let reply = json!({"type":"server-response","rpcId":rpc_id,"result":result});
+                respond(&mut stream, 200, "Content-Type: application/json\r\n", &reply.to_string());
+            }
+        });
+        let client = raw_client(format!("http://127.0.0.1:{port}"));
+        let stat: Value = serde_json::from_str(&client.workspace_files_stat("scope".into(), "a.txt".into()).unwrap()).unwrap();
+        assert_eq!(stat["absolutePath"], "/tmp/a.txt");
+        let read: Value = serde_json::from_str(&client.workspace_files_read("scope".into(), "a.txt".into(), 2, 10).unwrap()).unwrap();
+        assert_eq!(read["nextOffset"], 3);
+        let list: Value = serde_json::from_str(&client.workspace_files_list("scope".into(), "dir".into()).unwrap()).unwrap();
+        assert_eq!(list["truncated"], false);
+        let search: Value = serde_json::from_str(&client
+            .workspace_files_search("scope".into(), "needle".into(), "[\"x\"]".into(), true, false)
+            .unwrap()).unwrap();
+        assert_eq!(search["incomplete"], true);
+        let updated: Value = serde_json::from_str(&client
+            .update_queue_item("s1".into(), "i1".into(), "{\"kind\":\"edit\"}".into())
+            .unwrap()).unwrap();
+        assert_eq!(updated["queued"], true);
+        let inbox = client.session_inbox("s1".into()).unwrap().expect("inbox present");
+        let inbox: Value = serde_json::from_str(&inbox).unwrap();
+        assert_eq!(inbox["next-turn"], json!([]));
+        let env: Value = serde_json::from_str(&client.terminal_environment("s1".into()).unwrap()).unwrap();
+        assert_eq!(env["maxCols"], 120);
+        let created: Value = serde_json::from_str(&client
+            .terminal_create("s1".into(), "{\"id\":\"t1\",\"cols\":80,\"rows\":24}".into())
+            .unwrap()).unwrap();
+        assert_eq!(created["id"], "t1");
+        let _ = client.terminal_rename("s1".into(), "t1".into(), "Shell".into()).unwrap();
+        let commands: Value = serde_json::from_str(&client.commands_list("s1".into()).unwrap()).unwrap();
+        assert_eq!(commands, json!([]));
+        assert_eq!(client.commands_execute("s1".into(), "/help".into(), "[{\"name\":\"a\"}]".into()).unwrap(), "null");
+        let catalog: Value = serde_json::from_str(&client.schedule_catalog().unwrap()).unwrap();
+        assert_eq!(catalog["ok"], true);
+        let created_schedule: Value = serde_json::from_str(&client.schedule_create("{\"title\":\"t\"}".into()).unwrap()).unwrap();
+        assert_eq!(created_schedule["ok"], false);
+        assert_eq!(created_schedule["error"]["code"], "schedule_conflict");
+        let history: Value = serde_json::from_str(&client.schedule_history("id1".into(), 20).unwrap()).unwrap();
+        assert_eq!(history["ok"], true);
         server.join().unwrap();
     }
 }

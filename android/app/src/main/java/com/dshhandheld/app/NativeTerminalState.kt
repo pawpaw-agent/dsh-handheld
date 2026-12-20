@@ -763,10 +763,7 @@ internal class TerminalEngine(
         _ui.update { it.copy(closing = true, phase = TerminalPhase.Closing, writable = false) }
         val err = withContext(Dispatchers.IO) {
             runCatching {
-                activity.rpcRaw(
-                    "terminal/close",
-                    JSONObject().put("agentId", sessionId).put("id", terminalId).toString(),
-                )
+                activity.terminalClose(sessionId, terminalId)
             }.exceptionOrNull()
         }
         if (err == null) {
@@ -858,10 +855,7 @@ internal class TerminalEngine(
             var stream: DshStream? = null
             var unavailable = false
             try {
-                stream = activity.openRawStream(
-                    "terminal/retain",
-                    JSONObject().put("sessionId", sessionId).put("id", terminalId).toString(),
-                )
+                stream = activity.openTerminalRetain(sessionId, terminalId)
                 retainStreamRef = stream
                 while (isActive && !detached && !closing) {
                     val event = stream.next(500)
@@ -1100,12 +1094,7 @@ internal class TerminalEngine(
     private fun current(token: Int): Boolean = token == runToken.get() && !detached && !closing
 
     private suspend fun fetchEnvironment(): TerminalEnvironment {
-        val root = JSONObject(
-            activity.rpcRaw(
-                "terminal/environment",
-                JSONObject().put("agentId", sessionId).toString(),
-            ),
-        )
+        val root = JSONObject(activity.terminalEnvironment(sessionId))
         return parseTerminalEnvironment(root)
     }
 
@@ -1118,12 +1107,7 @@ internal class TerminalEngine(
             .put("cols", cols)
             .put("rows", rows)
         if (!shellPath.isNullOrBlank()) request.put("shellPath", shellPath)
-        val root = JSONObject(
-            activity.rpcRaw(
-                "terminal/create",
-                JSONObject().put("agentId", sessionId).put("request", request).toString(),
-            ),
-        )
+        val root = JSONObject(activity.terminalCreate(sessionId, request.toString()))
         return parseTerminalInfo(root) ?: throw IllegalStateException("terminal/create 返回了无效的终端信息")
     }
 
@@ -1276,10 +1260,7 @@ internal class TerminalEngine(
     }
 
     private suspend fun attachOnce(token: Int): AttachOutcome {
-        val opened = activity.openRawStream(
-            "terminal/attach",
-            JSONObject().put("agentId", sessionId).put("id", terminalId).toString(),
-        )
+        val opened = activity.openTerminalAttach(sessionId, terminalId)
         streamRef = opened
         resetInputForAttachment()
         var expectedSequence = 0L

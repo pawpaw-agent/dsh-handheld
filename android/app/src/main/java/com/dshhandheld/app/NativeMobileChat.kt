@@ -1144,7 +1144,7 @@ internal fun NativeMobileChatScreen(
                         menuOpen = false
                         scope.launch {
                             try {
-                                val raw = withContext(Dispatchers.IO) { activity.rpcEnvelopeRaw("workspace/archiveSession", JSONObject().put("request", JSONObject().put("sessionId", session.sessionId)).toString()) }
+                                val raw = withContext(Dispatchers.IO) { activity.archiveSession(session.sessionId) }
                                 val env = JSONObject(raw)
                                 if (env.optBoolean("ok")) {
                                     onToast("会话已归档")
@@ -1186,7 +1186,7 @@ internal fun NativeMobileChatScreen(
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
-                                activity.rpcEnvelopeRaw("workspace/archiveSession", JSONObject().put("request", JSONObject().put("sessionId", session.sessionId).put("stopActivity", true)).toString())
+                                activity.archiveSession(session.sessionId, stopActivity = true)
                             }
                             onToast("已停止并归档")
                             onSessionsRefresh()

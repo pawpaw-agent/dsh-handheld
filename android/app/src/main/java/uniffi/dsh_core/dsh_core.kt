@@ -739,6 +739,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_answer_event(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_commands_execute(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_commands_list(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_download_file(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_events_stream(
@@ -750,6 +754,16 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_dsh_core_checksum_method_dshclient_rpc(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_rpc_envelope(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_schedule_catalog(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_schedule_create(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_schedule_edit(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_schedule_history(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_schedule_run(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_attachment(
     ): Int
@@ -763,7 +777,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_fork(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_session_inbox(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_list(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_session_projections(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_prompt(
     ): Int
@@ -776,6 +794,42 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_dsh_core_checksum_method_dshclient_session_state(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_shutdown(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_terminal_attach(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_terminal_close(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_terminal_create(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_terminal_environment(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_terminal_list(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_terminal_rename(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_terminal_retain(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_terminal_shells(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_terminal_watch(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_update_queue_item(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_workspace_archive_session(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_workspace_files_list(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_workspace_files_read(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_workspace_files_search(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_workspace_files_stat(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_workspace_follow(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_workspace_pin_session(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_workspace_unarchive_session(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshstream_next(
     ): Int
@@ -852,6 +906,10 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_answer_event(`ptr`: Long,`clientId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`outcome`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_commands_execute(`ptr`: Long,`agentId`: RustBuffer.ByValue,`line`: RustBuffer.ByValue,`submittedAttachmentsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_commands_list(`ptr`: Long,`agentId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_download_file(`ptr`: Long,`absolutePath`: RustBuffer.ByValue,`version`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,`maxBytes`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_events_stream(`ptr`: Long,uniffi_out_err: Pointer,
@@ -863,6 +921,16 @@ internal object UniffiLib {
     external fun uniffi_dsh_core_fn_method_dshclient_rpc(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_rpc_envelope(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_schedule_catalog(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_schedule_create(`ptr`: Long,`requestJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_schedule_edit(`ptr`: Long,`requestJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_schedule_history(`ptr`: Long,`id`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_schedule_run(`ptr`: Long,`requestJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_attachment(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`attachmentJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -876,7 +944,11 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_session_fork(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`atSeq`: RustBuffer.ByValue,`allowMigration`: RustBuffer.ByValue,`origin`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_session_inbox(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_list(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_session_projections(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_prompt(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -890,6 +962,42 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_shutdown(`ptr`: Long,uniffi_out_err: Pointer,
     ): Unit
+    external fun uniffi_dsh_core_fn_method_dshclient_terminal_attach(`ptr`: Long,`agentId`: RustBuffer.ByValue,`terminalId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_terminal_close(`ptr`: Long,`agentId`: RustBuffer.ByValue,`terminalId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_terminal_create(`ptr`: Long,`agentId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_terminal_environment(`ptr`: Long,`agentId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_terminal_list(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_terminal_rename(`ptr`: Long,`agentId`: RustBuffer.ByValue,`terminalId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_terminal_retain(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`terminalId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_terminal_shells(`ptr`: Long,`agentId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_terminal_watch(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_update_queue_item(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`itemId`: RustBuffer.ByValue,`actionJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_workspace_archive_session(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`stopActivity`: Byte,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_workspace_files_list(`ptr`: Long,`scopeId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_workspace_files_read(`ptr`: Long,`scopeId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`offset`: Int,`limit`: Int,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_workspace_files_search(`ptr`: Long,`scopeId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`excludedPathsJson`: RustBuffer.ByValue,`includeHidden`: Byte,`respectGitignore`: Byte,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_workspace_files_stat(`ptr`: Long,`scopeId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_workspace_follow(`ptr`: Long,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_workspace_pin_session(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`pin`: Byte,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_workspace_unarchive_session(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_clone_dshstream(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_dsh_core_fn_free_dshstream(`handle`: Long,uniffi_out_err: Pointer,
@@ -1078,6 +1186,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_answer_event() and 0xFFFF) != 15868) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_commands_execute() and 0xFFFF) != 28814) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_commands_list() and 0xFFFF) != 42673) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_download_file() and 0xFFFF) != 53029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1094,6 +1208,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_rpc_envelope() and 0xFFFF) != 63023) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_schedule_catalog() and 0xFFFF) != 26637) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_schedule_create() and 0xFFFF) != 56666) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_schedule_edit() and 0xFFFF) != 49186) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_schedule_history() and 0xFFFF) != 4040) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_schedule_run() and 0xFFFF) != 54961) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_attachment() and 0xFFFF) != 50301) {
@@ -1114,7 +1243,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_fork() and 0xFFFF) != 25309) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_inbox() and 0xFFFF) != 11439) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_list() and 0xFFFF) != 30886) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_projections() and 0xFFFF) != 4172) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_prompt() and 0xFFFF) != 55727) {
@@ -1133,6 +1268,60 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_shutdown() and 0xFFFF) != 50177) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_terminal_attach() and 0xFFFF) != 224) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_terminal_close() and 0xFFFF) != 44991) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_terminal_create() and 0xFFFF) != 47430) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_terminal_environment() and 0xFFFF) != 26784) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_terminal_list() and 0xFFFF) != 13946) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_terminal_rename() and 0xFFFF) != 31184) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_terminal_retain() and 0xFFFF) != 51613) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_terminal_shells() and 0xFFFF) != 27691) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_terminal_watch() and 0xFFFF) != 14967) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_update_queue_item() and 0xFFFF) != 36296) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_workspace_archive_session() and 0xFFFF) != 10865) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_workspace_files_list() and 0xFFFF) != 23100) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_workspace_files_read() and 0xFFFF) != 21144) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_workspace_files_search() and 0xFFFF) != 13256) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_workspace_files_stat() and 0xFFFF) != 34380) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_workspace_follow() and 0xFFFF) != 1043) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_workspace_pin_session() and 0xFFFF) != 45026) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_workspace_unarchive_session() and 0xFFFF) != 12121) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshstream_next() and 0xFFFF) != 28476) {
@@ -1614,6 +1803,16 @@ public interface DshClientInterface {
     fun `answerEvent`(`clientId`: kotlin.String, `eventId`: kotlin.String, `outcome`: kotlin.String, `valueJson`: kotlin.String?): kotlin.String
 
     /**
+     * Execute a slash command (commands/execute); submittedAttachmentsJson must be a JSON array.
+     */
+    fun `commandsExecute`(`agentId`: kotlin.String, `line`: kotlin.String, `submittedAttachmentsJson`: kotlin.String): kotlin.String
+
+    /**
+     * List slash commands available to an agent (commands/list).
+     */
+    fun `commandsList`(`agentId`: kotlin.String): kotlin.String
+
+    /**
      * Download an absolute workspace/media file through `GET /api/file?path=...&v=...`
      * using the API session cookie; follows one same-base redirect to refresh the version.
      * Returns `{dest, bytes, contentType}` JSON after writing `dest_path` atomically.
@@ -1647,6 +1846,31 @@ public interface DshClientInterface {
     fun `rpcEnvelope`(`method`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
 
     /**
+     * Read the schedule catalog/tool schema (schedule/catalog).
+     */
+    fun `scheduleCatalog`(): kotlin.String
+
+    /**
+     * Create a schedule (schedule/create); requestJson must be a JSON object.
+     */
+    fun `scheduleCreate`(`requestJson`: kotlin.String): kotlin.String
+
+    /**
+     * Edit a schedule (schedule/edit); requestJson must be a JSON object.
+     */
+    fun `scheduleEdit`(`requestJson`: kotlin.String): kotlin.String
+
+    /**
+     * Read a schedule's delivery history (schedule/history).
+     */
+    fun `scheduleHistory`(`id`: kotlin.String, `limit`: kotlin.Int): kotlin.String
+
+    /**
+     * Run a schedule now (schedule/run); requestJson must be a JSON object.
+     */
+    fun `scheduleRun`(`requestJson`: kotlin.String): kotlin.String
+
+    /**
      * Read one durable image attachment (base64 data) by reference.
      */
     fun `sessionAttachment`(`sessionId`: kotlin.String, `attachmentJson`: kotlin.String): kotlin.String
@@ -1677,9 +1901,19 @@ public interface DshClientInterface {
     fun `sessionFork`(`sessionId`: kotlin.String, `atSeq`: kotlin.Long?, `allowMigration`: kotlin.Boolean?, `origin`: kotlin.String?): kotlin.String
 
     /**
+     * Read the inbox projection (values.inbox) or None when the projection is unavailable.
+     */
+    fun `sessionInbox`(`sessionId`: kotlin.String): kotlin.String?
+
+    /**
      * `session/list` with the current `_request` wire parameter.
      */
     fun `sessionList`(): kotlin.String
+
+    /**
+     * Read the session projections envelope (session/projections) as value JSON.
+     */
+    fun `sessionProjections`(`sessionId`: kotlin.String): kotlin.String
 
     /**
      * Send a text prompt to a Session; mode is `queue` or `steer`.
@@ -1711,6 +1945,96 @@ public interface DshClientInterface {
      * Idempotent; the object can still be dropped/closed after this returns.
      */
     fun `shutdown`()
+
+    /**
+     * Open the bidirectional attach stream (terminal/attach) for a terminal.
+     */
+    fun `terminalAttach`(`agentId`: kotlin.String, `terminalId`: kotlin.String): DshStream
+
+    /**
+     * Close a terminal (terminal/close).
+     */
+    fun `terminalClose`(`agentId`: kotlin.String, `terminalId`: kotlin.String): kotlin.String
+
+    /**
+     * Create a terminal (terminal/create); requestJson must be a JSON object.
+     */
+    fun `terminalCreate`(`agentId`: kotlin.String, `requestJson`: kotlin.String): kotlin.String
+
+    /**
+     * Read terminal environment/limits (terminal/environment).
+     */
+    fun `terminalEnvironment`(`agentId`: kotlin.String): kotlin.String
+
+    /**
+     * List retained terminals for a session (terminal/list).
+     */
+    fun `terminalList`(`sessionId`: kotlin.String): kotlin.String
+
+    /**
+     * Rename a terminal (terminal/rename).
+     */
+    fun `terminalRename`(`agentId`: kotlin.String, `terminalId`: kotlin.String, `title`: kotlin.String): kotlin.String
+
+    /**
+     * Open the retain stream (terminal/retain) for a terminal.
+     */
+    fun `terminalRetain`(`sessionId`: kotlin.String, `terminalId`: kotlin.String): DshStream
+
+    /**
+     * Read available terminal shells (terminal/shells).
+     */
+    fun `terminalShells`(`agentId`: kotlin.String): kotlin.String
+
+    /**
+     * Open the terminal watch stream (terminal/watch) for a session.
+     */
+    fun `terminalWatch`(`sessionId`: kotlin.String): DshStream
+
+    /**
+     * Edit/remove/steer a queued message via session/updateQueue (actionJson must be a JSON object).
+     */
+    fun `updateQueueItem`(`sessionId`: kotlin.String, `itemId`: kotlin.String, `actionJson`: kotlin.String): kotlin.String
+
+    /**
+     * Archive a session (workspace/archiveSession), optionally stopping active work first; returns the result envelope.
+     */
+    fun `workspaceArchiveSession`(`sessionId`: kotlin.String, `stopActivity`: kotlin.Boolean): kotlin.String
+
+    /**
+     * List a workspace directory (workspaceFiles/list).
+     */
+    fun `workspaceFilesList`(`scopeId`: kotlin.String, `path`: kotlin.String): kotlin.String
+
+    /**
+     * Read a page of a workspace text file (workspaceFiles/read).
+     */
+    fun `workspaceFilesRead`(`scopeId`: kotlin.String, `path`: kotlin.String, `offset`: kotlin.Int, `limit`: kotlin.Int): kotlin.String
+
+    /**
+     * Search workspace files (workspaceFiles/search); excludedPathsJson must be a JSON array.
+     */
+    fun `workspaceFilesSearch`(`scopeId`: kotlin.String, `query`: kotlin.String, `excludedPathsJson`: kotlin.String, `includeHidden`: kotlin.Boolean, `respectGitignore`: kotlin.Boolean): kotlin.String
+
+    /**
+     * Stat a workspace file (workspaceFiles/stat) by file scope id + path.
+     */
+    fun `workspaceFilesStat`(`scopeId`: kotlin.String, `path`: kotlin.String): kotlin.String
+
+    /**
+     * Open the workspace/follow baseline stream (workspace/follow).
+     */
+    fun `workspaceFollow`(): DshStream
+
+    /**
+     * Pin/unpin a session (workspace/pinSession or workspace/unpinSession); returns the result envelope.
+     */
+    fun `workspacePinSession`(`sessionId`: kotlin.String, `pin`: kotlin.Boolean): kotlin.String
+
+    /**
+     * Unarchive a session (workspace/unarchiveSession); returns the result envelope.
+     */
+    fun `workspaceUnarchiveSession`(`sessionId`: kotlin.String): kotlin.String
 
     companion object
 }
@@ -1844,6 +2168,44 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
 
     /**
+     * Execute a slash command (commands/execute); submittedAttachmentsJson must be a JSON array.
+     */
+    @Throws(DshException::class)override fun `commandsExecute`(`agentId`: kotlin.String, `line`: kotlin.String, `submittedAttachmentsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_commands_execute(
+        it,
+
+        FfiConverterString.lower(`agentId`),
+        FfiConverterString.lower(`line`),
+        FfiConverterString.lower(`submittedAttachmentsJson`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * List slash commands available to an agent (commands/list).
+     */
+    @Throws(DshException::class)override fun `commandsList`(`agentId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_commands_list(
+        it,
+
+        FfiConverterString.lower(`agentId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Download an absolute workspace/media file through `GET /api/file?path=...&v=...`
      * using the API session cookie; follows one same-base redirect to refresh the version.
      * Returns `{dest, bytes, contentType}` JSON after writing `dest_path` atomically.
@@ -1954,6 +2316,96 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
         FfiConverterString.lower(`method`),
         FfiConverterString.lower(`argsJson`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read the schedule catalog/tool schema (schedule/catalog).
+     */
+    @Throws(DshException::class)override fun `scheduleCatalog`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_schedule_catalog(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Create a schedule (schedule/create); requestJson must be a JSON object.
+     */
+    @Throws(DshException::class)override fun `scheduleCreate`(`requestJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_schedule_create(
+        it,
+
+        FfiConverterString.lower(`requestJson`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Edit a schedule (schedule/edit); requestJson must be a JSON object.
+     */
+    @Throws(DshException::class)override fun `scheduleEdit`(`requestJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_schedule_edit(
+        it,
+
+        FfiConverterString.lower(`requestJson`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read a schedule's delivery history (schedule/history).
+     */
+    @Throws(DshException::class)override fun `scheduleHistory`(`id`: kotlin.String, `limit`: kotlin.Int): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_schedule_history(
+        it,
+
+        FfiConverterString.lower(`id`),
+        FfiConverterInt.lower(`limit`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Run a schedule now (schedule/run); requestJson must be a JSON object.
+     */
+    @Throws(DshException::class)override fun `scheduleRun`(`requestJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_schedule_run(
+        it,
+
+        FfiConverterString.lower(`requestJson`),_status)
 }
     }
     )
@@ -2080,6 +2532,24 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
 
     /**
+     * Read the inbox projection (values.inbox) or None when the projection is unavailable.
+     */
+    @Throws(DshException::class)override fun `sessionInbox`(`sessionId`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_inbox(
+        it,
+
+        FfiConverterString.lower(`sessionId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * `session/list` with the current `_request` wire parameter.
      */
     @Throws(DshException::class)override fun `sessionList`(): kotlin.String {
@@ -2089,6 +2559,24 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_list(
         it,
         _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read the session projections envelope (session/projections) as value JSON.
+     */
+    @Throws(DshException::class)override fun `sessionProjections`(`sessionId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_projections(
+        it,
+
+        FfiConverterString.lower(`sessionId`),_status)
 }
     }
     )
@@ -2204,6 +2692,348 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 }
     }
 
+
+
+
+    /**
+     * Open the bidirectional attach stream (terminal/attach) for a terminal.
+     */
+    @Throws(DshException::class)override fun `terminalAttach`(`agentId`: kotlin.String, `terminalId`: kotlin.String): DshStream {
+            return FfiConverterTypeDshStream.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_terminal_attach(
+        it,
+
+        FfiConverterString.lower(`agentId`),
+        FfiConverterString.lower(`terminalId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Close a terminal (terminal/close).
+     */
+    @Throws(DshException::class)override fun `terminalClose`(`agentId`: kotlin.String, `terminalId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_terminal_close(
+        it,
+
+        FfiConverterString.lower(`agentId`),
+        FfiConverterString.lower(`terminalId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Create a terminal (terminal/create); requestJson must be a JSON object.
+     */
+    @Throws(DshException::class)override fun `terminalCreate`(`agentId`: kotlin.String, `requestJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_terminal_create(
+        it,
+
+        FfiConverterString.lower(`agentId`),
+        FfiConverterString.lower(`requestJson`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read terminal environment/limits (terminal/environment).
+     */
+    @Throws(DshException::class)override fun `terminalEnvironment`(`agentId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_terminal_environment(
+        it,
+
+        FfiConverterString.lower(`agentId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * List retained terminals for a session (terminal/list).
+     */
+    @Throws(DshException::class)override fun `terminalList`(`sessionId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_terminal_list(
+        it,
+
+        FfiConverterString.lower(`sessionId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Rename a terminal (terminal/rename).
+     */
+    @Throws(DshException::class)override fun `terminalRename`(`agentId`: kotlin.String, `terminalId`: kotlin.String, `title`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_terminal_rename(
+        it,
+
+        FfiConverterString.lower(`agentId`),
+        FfiConverterString.lower(`terminalId`),
+        FfiConverterString.lower(`title`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Open the retain stream (terminal/retain) for a terminal.
+     */
+    @Throws(DshException::class)override fun `terminalRetain`(`sessionId`: kotlin.String, `terminalId`: kotlin.String): DshStream {
+            return FfiConverterTypeDshStream.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_terminal_retain(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`terminalId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read available terminal shells (terminal/shells).
+     */
+    @Throws(DshException::class)override fun `terminalShells`(`agentId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_terminal_shells(
+        it,
+
+        FfiConverterString.lower(`agentId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Open the terminal watch stream (terminal/watch) for a session.
+     */
+    @Throws(DshException::class)override fun `terminalWatch`(`sessionId`: kotlin.String): DshStream {
+            return FfiConverterTypeDshStream.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_terminal_watch(
+        it,
+
+        FfiConverterString.lower(`sessionId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Edit/remove/steer a queued message via session/updateQueue (actionJson must be a JSON object).
+     */
+    @Throws(DshException::class)override fun `updateQueueItem`(`sessionId`: kotlin.String, `itemId`: kotlin.String, `actionJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_update_queue_item(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`itemId`),
+        FfiConverterString.lower(`actionJson`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Archive a session (workspace/archiveSession), optionally stopping active work first; returns the result envelope.
+     */
+    @Throws(DshException::class)override fun `workspaceArchiveSession`(`sessionId`: kotlin.String, `stopActivity`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_workspace_archive_session(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterBoolean.lower(`stopActivity`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * List a workspace directory (workspaceFiles/list).
+     */
+    @Throws(DshException::class)override fun `workspaceFilesList`(`scopeId`: kotlin.String, `path`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_workspace_files_list(
+        it,
+
+        FfiConverterString.lower(`scopeId`),
+        FfiConverterString.lower(`path`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read a page of a workspace text file (workspaceFiles/read).
+     */
+    @Throws(DshException::class)override fun `workspaceFilesRead`(`scopeId`: kotlin.String, `path`: kotlin.String, `offset`: kotlin.Int, `limit`: kotlin.Int): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_workspace_files_read(
+        it,
+
+        FfiConverterString.lower(`scopeId`),
+        FfiConverterString.lower(`path`),
+        FfiConverterInt.lower(`offset`),
+        FfiConverterInt.lower(`limit`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Search workspace files (workspaceFiles/search); excludedPathsJson must be a JSON array.
+     */
+    @Throws(DshException::class)override fun `workspaceFilesSearch`(`scopeId`: kotlin.String, `query`: kotlin.String, `excludedPathsJson`: kotlin.String, `includeHidden`: kotlin.Boolean, `respectGitignore`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_workspace_files_search(
+        it,
+
+        FfiConverterString.lower(`scopeId`),
+        FfiConverterString.lower(`query`),
+        FfiConverterString.lower(`excludedPathsJson`),
+        FfiConverterBoolean.lower(`includeHidden`),
+        FfiConverterBoolean.lower(`respectGitignore`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Stat a workspace file (workspaceFiles/stat) by file scope id + path.
+     */
+    @Throws(DshException::class)override fun `workspaceFilesStat`(`scopeId`: kotlin.String, `path`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_workspace_files_stat(
+        it,
+
+        FfiConverterString.lower(`scopeId`),
+        FfiConverterString.lower(`path`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Open the workspace/follow baseline stream (workspace/follow).
+     */
+    @Throws(DshException::class)override fun `workspaceFollow`(): DshStream {
+            return FfiConverterTypeDshStream.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_workspace_follow(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Pin/unpin a session (workspace/pinSession or workspace/unpinSession); returns the result envelope.
+     */
+    @Throws(DshException::class)override fun `workspacePinSession`(`sessionId`: kotlin.String, `pin`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_workspace_pin_session(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterBoolean.lower(`pin`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Unarchive a session (workspace/unarchiveSession); returns the result envelope.
+     */
+    @Throws(DshException::class)override fun `workspaceUnarchiveSession`(`sessionId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_workspace_unarchive_session(
+        it,
+
+        FfiConverterString.lower(`sessionId`),_status)
+}
+    }
+    )
+    }
 
 
 

@@ -103,8 +103,7 @@ import java.util.Locale
  * - NativeFilePreviewDialog / NativeFilePreviewContent：文件面板、交付物卡片与工具路径共用的全屏预览
  *   （无标题/副标题/底栏保存/分享/打开方式/操作反馈行，仅顶部返回/重新读取图标）。
  *
- * 文件 API 走 NativeClientActivity 已有方法：listWorkspaceFiles / readWorkspaceText / downloadWorkspaceFile，
- * 搜索走 activity.rpcRaw("workspaceFiles/search", ...)。
+ * 文件 API 走 NativeClientActivity 已有方法：listWorkspaceFiles / readWorkspaceText / downloadWorkspaceFile / searchWorkspaceFiles。
  */
 
 private const val TEXT_PAGE_LINES = 1000
@@ -1476,8 +1475,16 @@ private fun searchWorkspace(activity: NativeClientActivity, sessionId: String, q
         .put("excludedPaths", JSONArray())
         .put("includeHidden", false)
         .put("respectGitignore", true)
-    val args = JSONObject().put("workspaceFileScopeId", sessionId).put("request", request).toString()
-    val root = JSONObject(activity.rpcRaw("workspaceFiles/search", args))
+    val excludedPaths = request.optJSONArray("excludedPaths") ?: JSONArray()
+    val root = JSONObject(
+        activity.searchWorkspaceFiles(
+            sessionId,
+            query,
+            excludedPaths.toString(),
+            request.optBoolean("includeHidden", false),
+            request.optBoolean("respectGitignore", true),
+        ),
+    )
     val array = root.optJSONArray("matches") ?: JSONArray()
     val matches = ArrayList<SearchMatch>(array.length())
     for (i in 0 until array.length()) {

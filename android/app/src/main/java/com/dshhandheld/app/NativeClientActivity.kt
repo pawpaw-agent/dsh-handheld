@@ -221,12 +221,45 @@ class NativeClientActivity : ComponentActivity() {
     /** 同 [rpcRaw]，但返回完整 `result` object（可读取 `ok:false,error.details`，如归档活动检查）。 */
     fun rpcEnvelopeRaw(method: String, argsJson: String): String = authed { it.rpcEnvelope(method, argsJson) }
 
-    /** 打开任意 Remote 流（terminal/attach、job/list、workspace/follow 等）。 */
+    /** 打开任意 Remote 流（job/list、workspace/follow 等题外流；高频 terminal 流已 typed）。 */
     fun openRawStream(endpoint: String, argsJson: String = "{}"): DshStream = authed { it.openStream(endpoint, argsJson) }
+
+    // ── typed Remote API（queue/inbox、workspaceFiles、terminal、commands、schedule）──
+
+    fun searchWorkspaceFiles(
+        sessionId: String,
+        query: String,
+        excludedPathsJson: String = "[]",
+        includeHidden: Boolean = false,
+        respectGitignore: Boolean = true,
+    ): String = authed { it.workspaceFilesSearch(sessionId, query, excludedPathsJson, includeHidden, respectGitignore) }
+
+    fun terminalEnvironment(sessionId: String): String = authed { it.terminalEnvironment(sessionId) }
+    fun terminalShells(sessionId: String): String = authed { it.terminalShells(sessionId) }
+    fun terminalList(sessionId: String): String = authed { it.terminalList(sessionId) }
+    fun terminalCreate(sessionId: String, requestJson: String): String = authed { it.terminalCreate(sessionId, requestJson) }
+    fun terminalClose(sessionId: String, terminalId: String): String = authed { it.terminalClose(sessionId, terminalId) }
+    fun terminalRename(sessionId: String, terminalId: String, title: String): String =
+        authed { it.terminalRename(sessionId, terminalId, title) }
+    fun openTerminalWatch(sessionId: String): DshStream = authed { it.terminalWatch(sessionId) }
+    fun openTerminalRetain(sessionId: String, terminalId: String): DshStream = authed { it.terminalRetain(sessionId, terminalId) }
+    fun openTerminalAttach(sessionId: String, terminalId: String): DshStream = authed { it.terminalAttach(sessionId, terminalId) }
+
+    fun openWorkspaceFollow(): DshStream = authed { it.workspaceFollow() }
+    fun archiveSession(sessionId: String, stopActivity: Boolean = false): String =
+        authed { it.workspaceArchiveSession(sessionId, stopActivity) }
+    fun unarchiveSession(sessionId: String): String = authed { it.workspaceUnarchiveSession(sessionId) }
+    fun pinSession(sessionId: String, pin: Boolean): String = authed { it.workspacePinSession(sessionId, pin) }
+
+    fun scheduleCatalog(): String = authed { it.scheduleCatalog() }
+    fun scheduleCreate(requestJson: String): String = authed { it.scheduleCreate(requestJson) }
+    fun scheduleEdit(requestJson: String): String = authed { it.scheduleEdit(requestJson) }
+    fun scheduleRun(requestJson: String): String = authed { it.scheduleRun(requestJson) }
+    fun scheduleHistory(id: String, limit: Int): String = authed { it.scheduleHistory(id, limit) }
 
     /** 读取 workspace/follow 的首个 baseline（items + archivedSessionIds + pinnedSessionIds）。 */
     fun loadWorkspaceSnapshot(timeoutMs: Int = 4_000): JSONObject {
-        val stream = openRawStream("workspace/follow", "{}")
+        val stream = openWorkspaceFollow()
         try {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline) {
@@ -256,8 +289,7 @@ class NativeClientActivity : ComponentActivity() {
      */
     fun downloadWorkspaceFile(sessionId: String, path: String, destPath: String, maxBytes: Long = 50L * 1024 * 1024): String =
         authed { c ->
-            val args = JSONObject().put("workspaceFileScopeId", sessionId).put("path", path).toString()
-            val stat = JSONObject(c.rpc("workspaceFiles/stat", args))
+            val stat = JSONObject(c.workspaceFilesStat(sessionId, path))
             val abs = stat.optString("absolutePath")
             val version = stat.optString("version")
             if (abs.isEmpty()) throw IllegalStateException("文件不存在或不可访问")
@@ -268,20 +300,11 @@ class NativeClientActivity : ComponentActivity() {
 
     /** 读取工作区文件文本的一页。 */
     fun readWorkspaceText(sessionId: String, path: String, offset: Int = 1, limit: Int = 4000): String =
-        authed { c ->
-            val args = JSONObject()
-                .put("workspaceFileScopeId", sessionId)
-                .put("path", path)
-                .put("range", JSONObject().put("offset", offset).put("limit", limit))
-                .toString()
-            c.rpc("workspaceFiles/read", args)
-        }
+        authed { c -> c.workspaceFilesRead(sessionId, path, offset, limit) }
 
     /** 列出工作区目录。 */
     fun listWorkspaceFiles(sessionId: String, path: String): String =
-        authed { c ->
-            c.rpc("workspaceFiles/list", JSONObject().put("workspaceFileScopeId", sessionId).put("path", path).toString())
-        }
+        authed { c -> c.workspaceFilesList(sessionId, path) }
 
     fun loadSessions(): List<NativeSessionItem> = authed { c ->
         val root = JSONObject(c.sessionList())
@@ -324,8 +347,7 @@ class NativeClientActivity : ComponentActivity() {
             }.getOrNull()
         }
         return authed { c ->
-            val args = JSONObject().put("workspaceFileScopeId", sessionId).put("path", trimmed).toString()
-            val stat = JSONObject(c.rpc("workspaceFiles/stat", args))
+            val stat = JSONObject(c.workspaceFilesStat(sessionId, trimmed))
             val absolute = stat.optString("absolutePath")
             val version = stat.optString("version")
             if (absolute.isEmpty()) return@authed null
@@ -372,7 +394,7 @@ class NativeClientActivity : ComponentActivity() {
 
     /** 列出当前会话 Agent 可用的 slash 指令（commands/list）；失败时抛出，由 UI 提示重试。 */
     internal fun loadCommands(sessionId: String): List<NativeCommandDescriptor> = authed { c ->
-        val raw = c.rpc("commands/list", JSONObject().put("agentId", sessionId).toString())
+        val raw = c.commandsList(sessionId)
         val arr = JSONArray(raw)
         val result = ArrayList<NativeCommandDescriptor>(arr.length())
         for (i in 0 until arr.length()) {
@@ -393,8 +415,7 @@ class NativeClientActivity : ComponentActivity() {
 
     /** 执行一条 slash 指令（commands/execute）；返回 null 表示未知/格式不匹配（调用方保留草稿）。 */
     internal fun executeCommand(sessionId: String, line: String, attachments: JSONArray = JSONArray()): NativeCommandExecution? = authed { c ->
-        val args = JSONObject().put("agentId", sessionId).put("line", line).put("submittedAttachments", attachments)
-        val raw = c.rpc("commands/execute", args.toString())
+        val raw = c.commandsExecute(sessionId, line, attachments.toString())
         if (raw.trim() == "null") return@authed null
         val obj = JSONObject(raw)
         val result = obj.optJSONObject("result")
@@ -413,23 +434,12 @@ class NativeClientActivity : ComponentActivity() {
         authed { it.sessionPromptContent(sessionId, contentJson, mode) }
 
     /** 修改一条排队消息：edit / remove / steer（session/updateQueue）。 */
-    fun updateQueueItem(sessionId: String, itemId: String, actionJson: String): String = authed { c ->
-        val args = JSONObject().put(
-            "request",
-            JSONObject()
-                .put("sessionId", sessionId)
-                .put("itemId", itemId)
-                .put("action", JSONObject(actionJson)),
-        )
-        c.rpc("session/updateQueue", args.toString())
-    }
+    fun updateQueueItem(sessionId: String, itemId: String, actionJson: String): String =
+        authed { c -> c.updateQueueItem(sessionId, itemId, actionJson) }
 
     /** 读取会话当前 inbox projection（排队/待插话对账兜底）；不可用返回 null。 */
     fun loadSessionInbox(sessionId: String): JSONObject? = authed { c ->
-        val args = JSONObject().put("request", JSONObject().put("sessionId", sessionId))
-        val root = JSONObject(c.rpc("session/projections", args.toString()))
-        val values = root.optJSONObject("values") ?: root
-        values.optJSONObject("inbox")
+        c.sessionInbox(sessionId)?.let { raw -> runCatching { JSONObject(raw) }.getOrNull() }
     }
 
     /** 读取「繁忙时的发送行为」（ui-conversation.busyEnter：queue / steer）；失败返回 null，由调用方保留已有值。 */
