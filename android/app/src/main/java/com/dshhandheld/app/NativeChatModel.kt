@@ -12,7 +12,7 @@ import kotlin.math.roundToInt
 // 实时事件与 projections 折叠成可直接渲染的行、Turn 汇总、统计和 slash 指令卡片。
 // 与手机 web 对齐（顺序：用户气泡 → Turn 头 → 上下文/思考/工具 → 助手回答 → 操作行）。
 
-internal enum class ChatRowKind { TurnHeader, User, Context, Reasoning, Tool, Assistant, Deliverables, Command }
+internal enum class ChatRowKind { TurnHeader, User, Context, Reasoning, Tool, Assistant, Deliverables, Changes, Command }
 
 internal data class ChatSubCall(
     val callId: String,
@@ -37,6 +37,8 @@ internal data class ChatRow(
     val images: List<NativeImageRef> = emptyList(),
     val files: List<NativeFileAttachment> = emptyList(),
     val deliverables: List<NativeDeliverable> = emptyList(),
+    // 本轮改动卡片：workspace/changes 事件序号（Host 按它提供 summary/diff）
+    val changesSeq: Long = 0L,
     // Turn 头（已完成 / 已停止 / 处理失败；运行中不渲染）
     val turnClosed: Boolean = false,
     val turnStartTime: Long = 0L,
@@ -1301,6 +1303,7 @@ internal class ChatAccumulator {
             "tool/ptc-dispatch-start" -> applyPtcDispatchStart(data, seq, time)
             "tool/ptc-dispatch" -> applyPtcDispatch(data, seq, time)
             "deliverables/presented" -> applyDeliverables(data, seq, time)
+            "workspace/changes" -> applyWorkspaceChanges(data, seq, time)
             "compaction/end" -> {
                 // 压缩期间的过程事件在 web 中折叠为分隔行；这里仅保留一条上下文行避免信息丢失。
                 val turn = currentTurnFor(data)
@@ -1481,6 +1484,19 @@ internal class ChatAccumulator {
         val turn = currentTurnFor(data)
         if (turn > 0) ensureTurnHeader(turn, seq, time)
         appendRow(ChatRow(key = "$seq:d", seq = seq, kind = ChatRowKind.Deliverables, time = time, turn = turn, deliverables = deliverables))
+    }
+
+    /** 每个 Turn 只保留最新一次 workspace/changes 宣告（对齐 Web turn-deliverables 的 changes.seq 覆盖）。 */
+    private fun applyWorkspaceChanges(data: JSONObject, seq: Long, time: Long) {
+        val turn = currentTurnFor(data)
+        if (turn <= 0) return
+        ensureTurnHeader(turn, seq, time)
+        val existing = rows.indexOfLast { it.kind == ChatRowKind.Changes && it.turn == turn }
+        if (existing >= 0) {
+            rows.removeAt(existing)
+            reindex()
+        }
+        appendRow(ChatRow(key = "changes:" + turn + ":" + seq, seq = seq, kind = ChatRowKind.Changes, time = time, turn = turn, changesSeq = seq))
     }
 }
 

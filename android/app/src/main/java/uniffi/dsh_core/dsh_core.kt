@@ -743,6 +743,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_answer_event(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_changes_diff(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_changes_summary(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_commands_execute(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_commands_list(
@@ -939,6 +943,10 @@ internal object UniffiLib {
     external fun uniffi_dsh_core_fn_method_dshclient_agent_presets_select(`ptr`: Long,`agentId`: RustBuffer.ByValue,`agentPreset`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_answer_event(`ptr`: Long,`clientId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`outcome`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_changes_diff(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`seq`: Long,`index`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_changes_summary(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`seq`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_commands_execute(`ptr`: Long,`agentId`: RustBuffer.ByValue,`line`: RustBuffer.ByValue,`submittedAttachmentsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1250,6 +1258,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_answer_event() and 0xFFFF) != 15868) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_changes_diff() and 0xFFFF) != 34596) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_changes_summary() and 0xFFFF) != 59087) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_commands_execute() and 0xFFFF) != 28814) {
@@ -1918,6 +1932,16 @@ public interface DshClientInterface {
     fun `answerEvent`(`clientId`: kotlin.String, `eventId`: kotlin.String, `outcome`: kotlin.String, `valueJson`: kotlin.String?): kotlin.String
 
     /**
+     * Read one listed changed file's comparison via authenticated `GET /api/changes.diff`.
+     */
+    fun `changesDiff`(`sessionId`: kotlin.String, `seq`: kotlin.Long, `index`: kotlin.Long): kotlin.String
+
+    /**
+     * Read one `workspace/changes` event's changed-file summary via authenticated `GET /api/changes.summary`.
+     */
+    fun `changesSummary`(`sessionId`: kotlin.String, `seq`: kotlin.Long): kotlin.String
+
+    /**
      * Execute a slash command (commands/execute); submittedAttachmentsJson must be a JSON array.
      */
     fun `commandsExecute`(`agentId`: kotlin.String, `line`: kotlin.String, `submittedAttachmentsJson`: kotlin.String): kotlin.String
@@ -2376,6 +2400,45 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
         FfiConverterString.lower(`eventId`),
         FfiConverterString.lower(`outcome`),
         FfiConverterOptionalString.lower(`valueJson`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read one listed changed file's comparison via authenticated `GET /api/changes.diff`.
+     */
+    @Throws(DshException::class)override fun `changesDiff`(`sessionId`: kotlin.String, `seq`: kotlin.Long, `index`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_changes_diff(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterLong.lower(`seq`),
+        FfiConverterLong.lower(`index`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read one `workspace/changes` event's changed-file summary via authenticated `GET /api/changes.summary`.
+     */
+    @Throws(DshException::class)override fun `changesSummary`(`sessionId`: kotlin.String, `seq`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_changes_summary(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterLong.lower(`seq`),_status)
 }
     }
     )

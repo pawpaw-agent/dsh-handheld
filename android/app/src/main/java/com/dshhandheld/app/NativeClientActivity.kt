@@ -328,6 +328,14 @@ class NativeClientActivity : ComponentActivity() {
     fun listWorkspaceFiles(sessionId: String, path: String): String =
         authed { c -> c.workspaceFilesList(sessionId, path) }
 
+    /** 读取一个 workspace/changes 事件宣告的改动文件摘要（GET /api/changes.summary；404 时抛错）。 */
+    fun changesSummary(sessionId: String, seq: Long): String =
+        authed { c -> c.changesSummary(sessionId, seq) }
+
+    /** 读取某个改动文件的轮次首尾对比（GET /api/changes.diff；404 时抛错）。 */
+    fun changesDiff(sessionId: String, seq: Long, index: Long): String =
+        authed { c -> c.changesDiff(sessionId, seq, index) }
+
     /** 订阅一个目录的 workspaceFiles/changes 流（ready / change；不递归）。 */
     fun openWorkspaceFilesChanges(sessionId: String, path: String): DshStream =
         authed { c ->

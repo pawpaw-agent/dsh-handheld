@@ -153,6 +153,8 @@ internal data class MobileBootstrap(
     val defaultPreset: String = "ptc",
     /** ui-conversation.busyEnter：运行中 Enter/发送按钮的默认投递方式（queue / steer）。 */
     val busyEnter: String = "queue",
+    /** ui-settings.enabled：显示本轮代码改动卡片（Web 的 developerTools.enabled；手机默认开启）。 */
+    val developerTools: Boolean = true,
 )
 
 internal fun mobilePermissionLabel(value: String, options: List<MobilePermissionOption>): String {
@@ -170,6 +172,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
     var defaultPermission = "workspace-write"
     var defaultPreset = "ptc"
     var busyEnter = "queue"
+    var developerTools = true
     runCatching {
         val root = JSONObject(activity.settingsDescribe())
         val namespaces = root.optJSONArray("namespaces") ?: JSONArray()
@@ -186,6 +189,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
                 "permission" -> value.optString("defaultPreset").takeIf { it.isNotBlank() }?.let { defaultPermission = it }
                 "agent-preset-registry" -> value.optString("selectedDefault").takeIf { it.isNotBlank() }?.let { defaultPreset = it }
                 "ui-conversation" -> busyEnter = normalizeBusyEnter(value.optString("busyEnter"))
+                "ui-settings" -> developerTools = value.optBoolean("enabled", true)
             }
         }
     }
@@ -280,7 +284,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
         }
         presets = parsed
     }
-    return MobileBootstrap(themeMode, groups, defaultModel, permissions, defaultPermission, presets, defaultPreset, busyEnter)
+    return MobileBootstrap(themeMode, groups, defaultModel, permissions, defaultPermission, presets, defaultPreset, busyEnter, developerTools)
 }
 
 // ── 根壳 ────────────────────────────────────────────────────────────────
@@ -554,6 +558,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                 onSessionsRefresh = { refresh() },
                                 onToast = { showToast(it) },
                                 busyEnter = bootstrap.busyEnter,
+                                showCodeDiff = bootstrap.developerTools,
                                 onSessionModel = { provider, model, effort ->
                                     val resolved = resolveMobileModelChoice(bootstrap.modelGroups, provider, model, effort)
                                     if (resolved != null && (modelChoice?.provider != resolved.provider || modelChoice?.model != resolved.model || modelChoice?.effort != resolved.effort)) {

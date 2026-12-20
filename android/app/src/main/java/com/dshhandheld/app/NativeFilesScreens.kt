@@ -2011,7 +2011,7 @@ private fun BinaryPreviewBody(displayName: String, message: String) {
 
 // ── 纯函数：路径 / 排序 / 分类 / 高亮 / 错误映射 / API 解析 ──────────────
 
-private fun basenameOf(path: String): String = path.substringAfterLast('/').ifBlank { path }
+internal fun basenameOf(path: String): String = path.substringAfterLast('/').ifBlank { path }
 
 private fun joinRootPath(root: String, rel: String): String {
     val trimmedRoot = root.trim()
