@@ -2459,6 +2459,40 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a live dsh web server with a recorded workspace/changes event; set DSH_LIVE_BASE, DSH_LIVE_TOKEN, DSH_LIVE_SESSION_ID, DSH_LIVE_CHANGES_SEQ"]
+    fn live_changes_review_smoke() {
+        let base = std::env::var("DSH_LIVE_BASE").expect("DSH_LIVE_BASE not set");
+        let token = std::env::var("DSH_LIVE_TOKEN").expect("DSH_LIVE_TOKEN not set");
+        let session = std::env::var("DSH_LIVE_SESSION_ID").expect("DSH_LIVE_SESSION_ID not set");
+        let seq: i64 = std::env::var("DSH_LIVE_CHANGES_SEQ")
+            .expect("DSH_LIVE_CHANGES_SEQ not set")
+            .parse()
+            .expect("DSH_LIVE_CHANGES_SEQ is not an integer");
+        let client = DshClient::connect(base, token, "answer".into()).expect("connect failed");
+        let summary = client.changes_summary(session.clone(), seq).expect("changes.summary failed");
+        let summary_value: Value = serde_json::from_str(&summary).expect("invalid changes.summary JSON");
+        let files = summary_value["files"].as_array().expect("changes.summary missing files");
+        assert!(!files.is_empty(), "changes.summary returned no files");
+        let first = &files[0];
+        let path = first["path"].as_str().expect("summary file missing path");
+        let display = first["display"].as_str().expect("summary file missing display");
+        assert!(!path.is_empty() && !display.is_empty());
+        assert_eq!(summary_value["turn"], 1);
+        assert!(summary_value["total"].as_i64().unwrap_or(0) >= 1);
+
+        let diff = client.changes_diff(session, seq, 0).expect("changes.diff failed");
+        let diff_value: Value = serde_json::from_str(&diff).expect("invalid changes.diff JSON");
+        assert_eq!(diff_value["kind"], "text");
+        assert_eq!(diff_value["path"], first["path"]);
+        let hunks = diff_value["hunks"].as_array().expect("changes.diff missing hunks");
+        assert!(!hunks.is_empty(), "changes.diff returned no hunks");
+        let lines = hunks[0]["lines"].as_array().expect("hunk missing lines");
+        assert!(lines.iter().any(|line| line.as_str().is_some_and(|text| text.starts_with('+'))));
+        eprintln!("live changes.summary ok: files={} summary={summary}", files.len());
+        eprintln!("live changes.diff ok: hunks={} diff={diff}", hunks.len());
+    }
+
+    #[test]
     fn session_state_rename_fork_args_match_wire_shape() {
         let state = session_state_args("s1");
         assert_eq!(state["request"]["sessionId"], "s1");
