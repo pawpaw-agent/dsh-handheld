@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **文件预览去标题与底栏按钮（2026-12-20，fix/file-preview-chrome）**：用户要求「文件查看都不要下面的按钮和标题显示」。
+  - `NativeFilesScreens.kt`：`NativeFilePreviewContent`（右侧文件面板预览与交付物全屏预览共用）移除 `PreviewHeader` 的文件名/副标题文字（仅保留顶部返回、重新读取图标）；移除所有非图片预览的 `PreviewActionBar`（保存/分享/打开方式）及操作反馈行；同步删除 `onSave`/`onShare`/`onOpen`/`busy`/`feedback` 状态、`PreviewActionBar`/`PreviewActionItem`/`previewSubtitle` 与未使用的 `FileActionIcons.open`。图片/文本/代码/Markdown/二进制/加载/失败预览均无底栏按钮与标题文字；二进制占位页同时去掉居中的文件名与「类型 · 大小」标题（仅保留扩展名徽标图标 + 原因提示）。
+  - 二进制提示与图片解码失败文案去掉「可保存/分享/使用其它应用打开」承诺；文本「加载更多」、返回、重载、失败重试保持不变；交付物卡片（聊天内）仍保留保存/分享按钮。
+  - 验证：全量 Android 单测 132 项、verify、assemble、comments check、CI 三项通过；模拟器（AVD dsh-test x86_64，深色）打开文件面板 `aftercache.py` 文本预览：顶部仅返回/重载图标、无文件名/副标题，底部无保存/分享/打开方式按钮，代码等宽显示、返回可回到列表；打开 `12d_AP-L1-SL- Directory structure & UNIX commands.pdf` 二进制预览：无标题/类型·大小文字、无底栏按钮，仅 PDF 徽标 + 「PDF 暂不支持应用内预览。」；无崩溃。（图片预览共用同一标题/底栏逻辑；交付物全屏预览同一 composable。）
+  - 限制：二进制不可预览页仅保留扩展名徽标图标 + 原因提示（不显示文件名/类型·大小）；预览页与交付物全屏预览不再提供保存/分享/打开方式（如需这些操作使用聊天内交付物卡片）；文本加载更多/返回/重载/失败重试保留。
 - **流式闪烁修复（2026-12-20，fix/stream-flicker）**：用户反馈「流式响应疯狂闪烁」。根因：① 每个 `assistant-stream` chunk 都 `forceScrollTick++`，触发自动跟随 effect 在每个 token 都执行 `scrollToItem(尾 spacer)` + `scrollBy(200_000)`，整页反复跳尾/补底；② 每 chunk `publishChat` 全页重组；③ 临时行 key 用过滤后的 list index，块显隐会换 key 导致整行重建；④ 新内容增高到补底之间 `ChatToBottomButton` 反复闪现。
   - **发布合并**：chunk 只更新 `ChatAccumulator`，经 `MutableStateFlow` 信号由 collector 每 ~32ms `publishChat` 一次（~30fps），不再逐 token 重组；`start`/`end` 仍立即发布。
   - **跟随**：流式贴底改 `scrollBy` 轻量补底，不再走 `forceScrollTick` 的 `scrollToItem(尾 spacer)`；引入 sticky `streamStickToBottom`（发送/贴底事件/回到底部置 true；用户拖动/惯性上翻时由 `snapshotFlow { chatAtBottom() to isScrollInProgress }` 更新，程序化滚动用 `programmaticScroll` 标记避免误判；自动跟随/`jumpToBottomNow` 同样包标记）。
