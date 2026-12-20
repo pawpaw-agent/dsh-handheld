@@ -299,13 +299,13 @@ class NativeChatModelTest {
 
     @Test
     fun turnTailsProjectOneActionsRowPerClosedTurn() {
-        fun row(key: String, seq: Long, kind: ChatRowKind, turn: Int, text: String = "", usage: Long? = null, time: Long = 0L, closed: Boolean = false, endTime: Long = 0L) =
-            ChatRow(key = key, seq = seq, kind = kind, turn = turn, text = text, usageTotal = usage, time = time, turnClosed = closed, turnEndTime = endTime)
+        fun row(key: String, seq: Long, kind: ChatRowKind, turn: Int, text: String = "", usage: Long? = null, time: Long = 0L, closed: Boolean = false, endTime: Long = 0L, messageId: String = "") =
+            ChatRow(key = key, seq = seq, kind = kind, turn = turn, text = text, usageTotal = usage, time = time, turnClosed = closed, turnEndTime = endTime, messageId = messageId)
         val rows = listOf(
             row("u1", 1, ChatRowKind.User, 1, text = "q1"),
             row("h1", 2, ChatRowKind.TurnHeader, 1, closed = true, endTime = 900),
-            row("a1", 3, ChatRowKind.Assistant, 1, text = "draft", usage = 10, time = 500),
-            row("a2", 4, ChatRowKind.Assistant, 1, text = "final", usage = 20, time = 800),
+            row("a1", 3, ChatRowKind.Assistant, 1, text = "draft", usage = 10, time = 500, messageId = "m-draft"),
+            row("a2", 4, ChatRowKind.Assistant, 1, text = "final", usage = 20, time = 800, messageId = "m-final"),
             // 运行中的 turn 2：不产出 tail，且让 turn 1 的分支不可用（有后续内容）
             row("u2", 5, ChatRowKind.User, 2, text = "q2"),
             row("h2", 6, ChatRowKind.TurnHeader, 2),
@@ -318,12 +318,13 @@ class NativeChatModelTest {
         assertEquals(20L, t1.usageTotal)
         assertEquals(800L, t1.time)
         assertFalse(t1.branchable)
+        assertEquals("m-final", t1.messageId)
 
         // 工具行结尾的关闭 Turn：tail 挂在最后一行之后，文本/用量取最后一条 assistant 回复
         val closed = rows.dropLast(2) + listOf(
             row("t1", 7, ChatRowKind.Tool, 1),
             row("h2", 8, ChatRowKind.TurnHeader, 2, closed = true, endTime = 1400),
-            row("a3", 9, ChatRowKind.Assistant, 2, text = "answer 2", usage = 30, time = 1300),
+            row("a3", 9, ChatRowKind.Assistant, 2, text = "answer 2", usage = 30, time = 1300, messageId = "m-2"),
         )
         val tails = deriveTurnTails(closed)
         assertEquals(setOf("t1", "a3"), tails.keys)
@@ -332,6 +333,7 @@ class NativeChatModelTest {
         assertEquals("answer 2", tails.getValue("a3").text)
         assertEquals(30L, tails.getValue("a3").usageTotal)
         assertTrue(tails.getValue("a3").branchable)
+        assertEquals("m-2", tails.getValue("a3").messageId)
     }
 
     @Test

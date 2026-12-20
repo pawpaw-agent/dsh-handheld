@@ -267,6 +267,31 @@ class NativeClientActivity : ComponentActivity() {
     fun sessionSelectModel(sessionId: String, provider: String, model: String, reasoningEffort: String?): String =
         authed { it.sessionSelectModel(sessionId, provider, model, reasoningEffort?.takeIf { effort -> effort.isNotBlank() }) }
     fun cotTranslationLimitsJson(): String = authed { it.cotTranslationLimits() }
+    fun messageFeedbackList(sessionId: String): String = authed { c ->
+        val request = JSONObject().put("sessionId", sessionId)
+        c.rpc("messageFeedback/list", JSONObject().put("request", request).toString())
+    }
+
+    fun messageFeedbackPut(
+        sessionId: String,
+        messageId: String,
+        rating: String,
+        note: String?,
+        category: String?,
+        ifVersion: String?,
+    ): String = authed { c ->
+        val request = JSONObject().put("sessionId", sessionId).put("messageId", messageId)
+            .put("rating", rating).put("ifVersion", ifVersion ?: JSONObject.NULL)
+        if (note != null) request.put("note", note)
+        if (category != null) request.put("category", category)
+        c.rpc("messageFeedback/put", JSONObject().put("request", request).toString())
+    }
+
+    fun messageFeedbackDelete(sessionId: String, messageId: String, ifVersion: String): String = authed { c ->
+        val request = JSONObject().put("sessionId", sessionId).put("messageId", messageId).put("ifVersion", ifVersion)
+        c.rpc("messageFeedback/delete", JSONObject().put("request", request).toString())
+    }
+
 
     fun openJobList(sessionId: String): DshStream = authed { it.jobList(sessionId) }
     fun openJobFollow(sessionId: String, jobId: String, from: Int): DshStream =

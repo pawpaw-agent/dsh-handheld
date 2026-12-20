@@ -640,6 +640,8 @@ internal data class ChatTurnTail(
     val usageTotal: Long? = null,
     val time: Long = 0L,
     val branchable: Boolean = false,
+    /** 最终助手消息 id（messageFeedback 的反馈目标）；无持久消息时为空。 */
+    val messageId: String = "",
 )
 
 /**
@@ -664,6 +666,7 @@ internal fun deriveTurnTails(rows: List<ChatRow>): Map<String, ChatTurnTail> {
             usageTotal = finalAnswer?.usageTotal,
             time = finalAnswer?.time ?: header?.turnEndTime?.takeIf { it > 0L } ?: anchor.time,
             branchable = finalAnswer != null && finalAnswer.text.isNotBlank() && turn == latestContentTurn,
+            messageId = finalAnswer?.messageId.orEmpty(),
         )
     }
     return result
@@ -1384,7 +1387,7 @@ internal class ChatAccumulator {
             appendRow(ChatRow(key = "$seq:r", seq = seq, kind = ChatRowKind.Reasoning, time = time, turn = turn, step = step, text = parsed.reasoning))
         }
         if (parsed.text.isNotEmpty() || parsed.images.isNotEmpty()) {
-            appendRow(ChatRow(key = "$seq:a", seq = seq, kind = ChatRowKind.Assistant, time = time, turn = turn, step = step, text = parsed.text, images = parsed.images, usageTotal = usageTotal, usageOutput = usageOutput))
+            appendRow(ChatRow(key = "$seq:a", seq = seq, kind = ChatRowKind.Assistant, time = time, turn = turn, step = step, text = parsed.text, images = parsed.images, usageTotal = usageTotal, usageOutput = usageOutput, messageId = data.optJSONObject("message")?.optString("id").orEmpty()))
         }
         if (live) clearStreamingFor(turn, step)
     }
