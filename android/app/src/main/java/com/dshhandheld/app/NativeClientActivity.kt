@@ -292,6 +292,14 @@ class NativeClientActivity : ComponentActivity() {
         c.rpc("messageFeedback/delete", JSONObject().put("request", request).toString())
     }
 
+    fun sessionFeedbackRecord(sessionId: String, text: String?, category: String?): String = authed { c ->
+        val request = JSONObject().put("sessionId", sessionId)
+        if (text != null) request.put("text", text)
+        if (category != null) request.put("category", category)
+        c.rpc("sessionFeedback/record", JSONObject().put("request", request).toString())
+    }
+
+
 
     fun openJobList(sessionId: String): DshStream = authed { it.jobList(sessionId) }
     fun openJobFollow(sessionId: String, jobId: String, from: Int): DshStream =

@@ -51,7 +51,12 @@ internal data class NativeMessageFeedbackItem(
     val category: String? = null,
 )
 
-internal data class NativeFeedbackTarget(val messageId: String, val rating: String)
+internal data class NativeFeedbackTarget(
+    val messageId: String = "",
+    val rating: String = "",
+    /** true 表示会话级反馈（/feedback 弹窗，走 sessionFeedback/record）；否则为消息级。 */
+    val sessionWide: Boolean = false,
+)
 
 internal data class NativeFeedbackMutation(
     val ok: Boolean,
@@ -124,11 +129,22 @@ internal fun parseMessageFeedbackDelete(raw: String): NativeFeedbackMutation {
     )
 }
 
+internal fun parseSessionFeedbackRecord(raw: String): NativeFeedbackMutation {
+    val result = unwrapFeedbackEnvelope(raw) ?: return NativeFeedbackMutation(false, errorCode = "invalid")
+    if (result.optBoolean("ok", false)) return NativeFeedbackMutation(true)
+    val error = result.optJSONObject("error")
+    return NativeFeedbackMutation(
+        ok = false,
+        errorCode = error?.optString("code")?.takeIf { it.isNotEmpty() } ?: "unknown",
+    )
+}
+
 internal fun feedbackErrorMessage(code: String?): String = when (code) {
     "version-conflict" -> "这条反馈已在别处改动，已显示最新状态"
     "note-too-large" -> "描述太长，请缩短后再提交"
     "note-blank" -> "反馈详情不能只有空白"
     "target-not-found" -> "这条消息已不可用于反馈"
+    "session-not-found" -> "会话已不可用，无法记录反馈"
     "transport", "invalid", "unknown" -> "反馈保存失败"
     else -> "反馈保存失败"
 }
@@ -159,24 +175,36 @@ internal fun NativeFeedbackDialog(
         scope.launch {
             val raw = withContext(Dispatchers.IO) {
                 runCatching {
-                    activity.messageFeedbackPut(
-                        sessionId = sessionId,
-                        messageId = target.messageId,
-                        rating = target.rating,
-                        note = trimmed.takeIf { it.isNotEmpty() },
-                        category = category,
-                        ifVersion = existing?.version,
-                    )
+                    if (target.sessionWide) {
+                        activity.sessionFeedbackRecord(
+                            sessionId = sessionId,
+                            text = trimmed.takeIf { it.isNotEmpty() },
+                            category = category,
+                        )
+                    } else {
+                        activity.messageFeedbackPut(
+                            sessionId = sessionId,
+                            messageId = target.messageId,
+                            rating = target.rating,
+                            note = trimmed.takeIf { it.isNotEmpty() },
+                            category = category,
+                            ifVersion = existing?.version,
+                        )
+                    }
                 }.getOrNull()
             }
-            val result = raw?.let(::parseMessageFeedbackPut) ?: NativeFeedbackMutation(false, errorCode = "transport")
+            val result = when {
+                raw == null -> NativeFeedbackMutation(false, errorCode = "transport")
+                target.sessionWide -> parseSessionFeedbackRecord(raw)
+                else -> parseMessageFeedbackPut(raw)
+            }
             submitting = false
             if (result.ok) {
-                onUpdated(result.item)
+                if (!target.sessionWide) onUpdated(result.item)
                 onClose()
                 onToast("感谢你的反馈")
             } else {
-                if (result.errorCode == "version-conflict") onUpdated(result.current)
+                if (!target.sessionWide && result.errorCode == "version-conflict") onUpdated(result.current)
                 error = feedbackErrorMessage(result.errorCode)
             }
         }

@@ -742,6 +742,10 @@ internal fun NativeMobileChatScreen(
     /** 从 `+` 菜单或 slash 面板选中指令：带 input 的插入本地化 token 等用户补参数，无 input 的直接执行。 */
     fun pickCommand(cmd: NativeCommandDescriptor) {
         if (sending) return
+        if (cmd.name == "feedback") {
+            feedbackTarget = NativeFeedbackTarget(sessionWide = true)
+            return
+        }
         val face = chatCommandFace(cmd.name, cmd.definitionId, cmd.description)
         if (cmd.inputHint != null) {
             val trimmed = input.trimStart()
@@ -821,6 +825,15 @@ internal fun NativeMobileChatScreen(
                 }
                 val invocation = if (text.startsWith("/")) chatCommandInvocation(rawInput, catalog) else null
                 if (invocation != null) {
+                    if (shouldOpenSessionFeedback(invocation)) {
+                        if (image != null || file != null) {
+                            onToast("/feedback 不接受附件，请先移除附件")
+                            return@launch
+                        }
+                        input = ""
+                        feedbackTarget = NativeFeedbackTarget(sessionWide = true)
+                        return@launch
+                    }
                     commandName = invocation.descriptor.name
                     val hasAttachments = image != null || file != null
                     if (hasAttachments && !invocation.descriptor.acceptsAttachments) {
@@ -1297,7 +1310,7 @@ internal fun NativeMobileChatScreen(
             activity = activity,
             sessionId = session.sessionId,
             target = target,
-            existing = feedbackItems[target.messageId],
+            existing = if (target.sessionWide) null else feedbackItems[target.messageId],
             onUpdated = { item ->
                 feedbackItems = if (item != null) {
                     feedbackItems + (item.messageId to item)

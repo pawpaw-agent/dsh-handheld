@@ -107,6 +107,12 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **`/feedback` 会话级反馈弹窗（2026-12-21，feat/session-feedback）**：对齐 Web 的浏览端反馈装饰：裸 `/feedback`（菜单或发送）打开同一反馈弹窗记录会话级反馈；带参数仍走 Host `/feedback <text>` 指令。
+  - **弹窗复用**：`NativeFeedbackTarget` 增加 `sessionWide`；`NativeFeedbackDialog` 在会话模式下调用 `activity.sessionFeedbackRecord(sessionId, text?, category?)`（`sessionFeedback/record` RPC）并把空文本/空分类省略；成功关闭并提示「感谢你的反馈」，`session-not-found` 映射「会话已不可用，无法记录反馈」并保留草稿；消息模式沿用既有 `put`/`ifVersion`/冲突逻辑。新增 `parseSessionFeedbackRecord` 兼容服务结果与嵌套包层；`feedbackErrorMessage` 增加 `session-not-found`。
+  - **指令拦截**：`shouldOpenSessionFeedback(invocation)` 判断 `feedback` 命令且 `canonicalLine.trim() == "/feedback"`；发送裸 `/feedback` 或 `/反馈` 清空输入并打开会话级弹窗，带附件时提示不接受附件；`/反馈 做得不错` 等带参数行继续执行 Host 指令；指令菜单选中「反馈」直接打开弹窗（不再插入/执行）。
+  - **真实 Host 验证**：隔离 Host（3099）创建会话后实际调用 `sessionFeedback/record`：带 `text`+`category` 与空 body 两次均返回 `{ok:true,value:{recorded:true}}`，与 `parseSessionFeedbackRecord` 假设一致；临时 Host 已停止清理，3080 未触碰。
+  - **测试/验证**：`NativeMessageFeedbackTest` 新增 `parsesSessionFeedbackRecordAndNotFound`（成功/嵌套/`session-not-found`/非法 JSON/错误文案）；`NativeChatModelTest` 断言裸 `/feedback`、`/反馈` 打开弹窗，带参数与 `/compact` 不拦截；全量 Android **223 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改（67 passed/5 ignored）。
+  - **限制/后续**：仅验证成功响应，未在真实 Host 上验证 `session-not-found` 业务错误路径；会话级反馈无列表/撤回（Host 为 log-only，不提供查询）；未真机验证；`feedbackErrorMessage` 对未知码仍回退「反馈保存失败」。
 - **按 Turn 分支（2026-12-21，feat/branch-at-turn）**：对齐 Web 的完成轮次尾部操作行：任何已完成 Turn 只要以助手文本回复收尾都可按该 Turn 的 `turn/end` seq 分支，不再仅限最新一轮。
   - **模型/规则**：`ChatRow` 增加 `turnEndSeq`，`closeTurnHeader` 记录 `turn/end` 的 seq；`ChatTurnTail` 增加 `branchSeq`；`deriveTurnTails` 按 Web `TurnTailNodeView` 规则计算 `branchable`：最终助手回复文本非空、是 Turn 内最后一项对话内容（User/Assistant/Reasoning/Tool/Context/Command；交付物与改动卡片是 tail 扩展不计入）、结束原因非 `error`、且 turn/end seq > 0；不再要求最新 Turn。
   - **调用链**：`NativeClientActivity.forkSession(sessionId, atSeq = null)` 把 `atSeq` 传给 `session/fork`；聊天页 `forkSession(atSeq)` 由 `onBranch` 传入 `tail.branchSeq`（会话抽屉的默认分支仍传 null，选择最新完成轮）。Web 的不可用文案「仅可从已完成轮次的最后一条消息分支」保持不变。
