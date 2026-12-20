@@ -119,7 +119,7 @@ private val FileBadgeAmber = Color(0xFFE08A1E)
 private val FileBadgeTeal = Color(0xFF0D9488)
 private val FileBadgeGray = Color(0xFF8A9099)
 
-/** 预览底栏/交付物操作图标（Lucide 线框风格；自绘避免依赖额外 drawable 资源）。 */
+/** 交付物卡片保存/分享操作图标（Lucide 线框风格；自绘避免依赖额外 drawable 资源）。 */
 private object FileActionIcons {
     val download: ImageVector = lineIcon("FileDownload") {
         moveTo(12f, 15f); lineTo(12f, 3f)
@@ -130,11 +130,6 @@ private object FileActionIcons {
         moveTo(4f, 12f); lineTo(4f, 20f); lineTo(20f, 20f); lineTo(20f, 12f)
         moveTo(8f, 7f); lineTo(12f, 3f); lineTo(16f, 7f)
         moveTo(12f, 3f); lineTo(12f, 15f)
-    }
-    val open: ImageVector = lineIcon("FileOpen") {
-        moveTo(18f, 13f); lineTo(18f, 20f); lineTo(4f, 20f); lineTo(4f, 6f); lineTo(11f, 6f)
-        moveTo(14f, 4f); lineTo(20f, 4f); lineTo(20f, 10f)
-        moveTo(20f, 4f); lineTo(11f, 13f)
     }
 }
 
@@ -1108,7 +1103,7 @@ internal fun NativeFilePreviewDialog(
     }
 }
 
-/** 预览主体：标题栏 + 按类型渲染（文本/代码/Markdown 纯文本、图片 Bitmap、二进制提示）+ 底栏保存/分享/打开方式（图片按用户要求不显示底栏三个按钮）。 */
+/** 预览主体：仅顶部返回/重载图标 + 按类型渲染内容（文本/代码/Markdown 纯文本、图片 Bitmap、二进制提示）；不显示标题文字与底部保存/分享/打开方式按钮。 */
 @Composable
 private fun NativeFilePreviewContent(
     activity: NativeClientActivity,
@@ -1124,12 +1119,9 @@ private fun NativeFilePreviewContent(
     val kind = remember(displayName) { previewKindFor(displayName) }
     var state by remember(path) { mutableStateOf<PreviewState>(PreviewState.Loading) }
     var reloadTick by remember(path) { mutableIntStateOf(0) }
-    var busy by remember(path) { mutableStateOf<String?>(null) }
-    var feedback by remember(path) { mutableStateOf<ActionFeedback?>(null) }
 
     LaunchedEffect(sessionId, path, reloadTick) {
         state = PreviewState.Loading
-        feedback = null
         try {
             state = withContext(Dispatchers.IO) { loadPreview(activity, sessionId, path, displayName, kind, context) }
         } catch (t: Throwable) {
@@ -1138,66 +1130,7 @@ private fun NativeFilePreviewContent(
         }
     }
 
-    val onReload: () -> Unit = { if (busy == null) reloadTick++ }
-    val onSave: () -> Unit = {
-        if (busy == null) {
-            val name = displayName
-            busy = "save"
-            feedback = ActionFeedback("正在保存…")
-            scope.launch {
-                try {
-                    val dest = withContext(Dispatchers.IO) {
-                        val downloaded = downloadToCache(activity, sessionId, path, context)
-                        NativeFileStore.saveToDownloads(context, downloaded.file, name)
-                    }
-                    feedback = ActionFeedback("已保存到 $dest")
-                } catch (t: Throwable) {
-                    if (t is CancellationException) throw t
-                    feedback = ActionFeedback("保存失败：" + friendlyFileError(t.message, "保存失败"), error = true)
-                } finally {
-                    busy = null
-                }
-            }
-        }
-    }
-    val onShare: () -> Unit = {
-        if (busy == null) {
-            val name = displayName
-            busy = "share"
-            feedback = ActionFeedback("正在准备分享…")
-            scope.launch {
-                try {
-                    val downloaded = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, path, context) }
-                    val ok = NativeFileStore.share(context, downloaded.file, name)
-                    feedback = if (ok) null else ActionFeedback("没有可用于分享的应用", error = true)
-                } catch (t: Throwable) {
-                    if (t is CancellationException) throw t
-                    feedback = ActionFeedback("分享失败：" + friendlyFileError(t.message, "分享失败"), error = true)
-                } finally {
-                    busy = null
-                }
-            }
-        }
-    }
-    val onOpen: () -> Unit = {
-        if (busy == null) {
-            val name = displayName
-            busy = "open"
-            feedback = ActionFeedback("正在准备文件…")
-            scope.launch {
-                try {
-                    val downloaded = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, path, context) }
-                    val ok = NativeFileStore.openWith(context, downloaded.file, name)
-                    feedback = if (ok) null else ActionFeedback("没有可以打开此文件的应用", error = true)
-                } catch (t: Throwable) {
-                    if (t is CancellationException) throw t
-                    feedback = ActionFeedback("打开失败：" + friendlyFileError(t.message, "打开失败"), error = true)
-                } finally {
-                    busy = null
-                }
-            }
-        }
-    }
+    val onReload: () -> Unit = { reloadTick++ }
     val onLoadMore: () -> Unit = {
         val current = state
         if (current is PreviewState.Text && !current.loadingMore && !current.eof) {
@@ -1237,11 +1170,9 @@ private fun NativeFilePreviewContent(
 
     Column(modifier = modifier.fillMaxSize().background(p.bgBase).testTag("native-file-preview")) {
         PreviewHeader(
-            displayName = displayName,
-            subtitle = previewSubtitle(displayName, kind, state),
             onBack = onClose,
             onReload = onReload,
-            reloadEnabled = busy == null && state != PreviewState.Loading,
+            reloadEnabled = state != PreviewState.Loading,
         )
         FilesHairline(p.borderL2)
         Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -1260,114 +1191,26 @@ private fun NativeFilePreviewContent(
                         modifier = Modifier.fillMaxSize().padding(6.dp),
                     )
                 }
-                is PreviewState.Binary -> BinaryPreviewBody(displayName = displayName, bytes = s.bytes, message = s.message)
+                is PreviewState.Binary -> BinaryPreviewBody(displayName = displayName, message = s.message)
                 is PreviewState.Text -> TextPreviewBody(state = s, code = kind == PreviewKind.CODE, onLoadMore = onLoadMore)
             }
-        }
-        if (kind != PreviewKind.IMAGE) {
-            feedback?.let { StatusLine(it, Modifier.fillMaxWidth()) }
-            PreviewActionBar(
-                enabled = busy == null,
-                onSave = onSave,
-                onShare = onShare,
-                onOpen = onOpen,
-            )
         }
     }
 }
 
 @Composable
 private fun PreviewHeader(
-    displayName: String,
-    subtitle: String,
     onBack: () -> Unit,
     onReload: () -> Unit,
     reloadEnabled: Boolean,
 ) {
-    val p = LocalDshPalette.current
     Row(
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(start = 2.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FilesIconAction(R.drawable.lucide_ic_chevron_left, "返回", onBack)
-        Column(Modifier.weight(1f).padding(horizontal = 4.dp), verticalArrangement = Arrangement.Center) {
-            Text(
-                text = displayName,
-                color = p.textPrimary,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle.isNotEmpty()) {
-                Text(
-                    text = subtitle,
-                    color = p.textTertiary,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Spacer(Modifier.weight(1f))
         FilesIconAction(R.drawable.lucide_ic_refresh_cw, "重新读取", onReload, enabled = reloadEnabled)
-    }
-}
-
-@Composable
-private fun PreviewActionBar(
-    enabled: Boolean,
-    onSave: () -> Unit,
-    onShare: () -> Unit,
-    onOpen: () -> Unit,
-) {
-    val p = LocalDshPalette.current
-    Column(Modifier.fillMaxWidth()) {
-        FilesHairline(p.borderL2)
-        Row(
-            modifier = Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PreviewActionItem(FileActionIcons.download, "保存", "保存到下载", enabled, onSave, Modifier.weight(1f), primary = true)
-            PreviewActionItem(FileActionIcons.share, "分享", "分享文件", enabled, onShare, Modifier.weight(1f))
-            PreviewActionItem(FileActionIcons.open, "打开方式", "使用其它应用打开", enabled, onOpen, Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun PreviewActionItem(
-    icon: ImageVector,
-    label: String,
-    description: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    primary: Boolean = false,
-) {
-    val p = LocalDshPalette.current
-    val tint = when {
-        !enabled -> p.textCaption
-        primary -> p.accent
-        else -> p.textSecondary
-    }
-    Column(
-        modifier = modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, onClick = onClick).padding(vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(19.dp))
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = label,
-            color = if (primary && enabled) p.accent else if (enabled) p.textSecondary else p.textCaption,
-            fontSize = 11.sp,
-            lineHeight = 15.sp,
-            fontWeight = if (primary) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-        )
     }
 }
 
@@ -1430,7 +1273,7 @@ private fun TextPreviewBody(state: PreviewState.Text, code: Boolean, onLoadMore:
 }
 
 @Composable
-private fun BinaryPreviewBody(displayName: String, bytes: Long, message: String) {
+private fun BinaryPreviewBody(displayName: String, message: String) {
     val p = LocalDshPalette.current
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1443,23 +1286,6 @@ private fun BinaryPreviewBody(displayName: String, bytes: Long, message: String)
                 FileSheetBadge(displayName, tileSize = 40.dp)
             }
             Spacer(Modifier.height(14.dp))
-            Text(
-                text = displayName,
-                color = p.textPrimary,
-                fontSize = 15.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val meta = listOf(previewTypeLabel(displayName, PreviewKind.BINARY), formatBytes(bytes))
-                .filter { it.isNotEmpty() }.joinToString(" · ")
-            if (meta.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text(meta, color = p.textTertiary, fontSize = 12.sp)
-            }
-            Spacer(Modifier.height(12.dp))
             Text(
                 text = message,
                 color = p.textSecondary,
@@ -1584,37 +1410,14 @@ private fun previewKindFor(name: String): PreviewKind {
     }
 }
 
-private fun previewTypeLabel(displayName: String, kind: PreviewKind): String {
-    val ext = fileExtensionOf(displayName).uppercase(Locale.ROOT)
-    return when (kind) {
-        PreviewKind.IMAGE -> "图片"
-        PreviewKind.MARKDOWN -> "Markdown"
-        PreviewKind.CODE -> if (ext.isEmpty()) "代码" else "$ext 代码"
-        PreviewKind.TEXT -> "文本"
-        PreviewKind.BINARY -> if (ext.isEmpty()) "文件" else ext
-    }
-}
-
-private fun previewSubtitle(displayName: String, kind: PreviewKind, state: PreviewState): String = when (state) {
-    PreviewState.Loading -> "正在读取…"
-    is PreviewState.Failed -> "读取失败"
-    is PreviewState.Image -> listOf("图片", formatBytes(state.bytes)).filter { it.isNotEmpty() }.joinToString(" · ")
-    is PreviewState.Binary -> listOf(previewTypeLabel(displayName, kind), formatBytes(state.bytes))
-        .filter { it.isNotEmpty() }.joinToString(" · ")
-    is PreviewState.Text -> {
-        val lineText = if (state.eof) "${state.lineCount} 行" else "已读 ${state.lineCount} 行"
-        listOf(previewTypeLabel(displayName, kind), formatBytes(state.bytes), lineText)
-            .filter { it.isNotEmpty() }.joinToString(" · ")
-    }
-}
 
 private fun binaryHint(displayName: String, rawError: String?): String {
     val ext = fileExtensionOf(displayName)
     return when {
-        rawError?.contains("workspace-file/too-large") == true -> "文件过大，暂不支持应用内预览，仍可保存或分享。"
-        ext == "pdf" -> "PDF 暂不支持应用内预览，可保存或分享后在其它应用中查看。"
-        ext in BINARY_EXTENSIONS -> "此文件暂不支持应用内预览，可保存、分享或使用其它应用打开。"
-        else -> "此文件不是文本文件，暂不支持应用内预览，可保存、分享或使用其它应用打开。"
+        rawError?.contains("workspace-file/too-large") == true -> "文件过大，暂不支持应用内预览。"
+        ext == "pdf" -> "PDF 暂不支持应用内预览。"
+        ext in BINARY_EXTENSIONS -> "此文件暂不支持应用内预览。"
+        else -> "此文件不是文本文件，暂不支持应用内预览。"
     }
 }
 
@@ -1775,7 +1578,7 @@ private fun loadPreview(
             val downloaded = downloadToCache(activity, sessionId, path, context)
             val bitmap = decodeImageFile(downloaded.file)
             if (bitmap != null) PreviewState.Image(bitmap, downloaded.bytes)
-            else PreviewState.Binary(downloaded.bytes, "图片无法解码，可保存或分享后在其它应用中查看。")
+            else PreviewState.Binary(downloaded.bytes, "图片无法解码。")
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             PreviewState.Failed(friendlyFileError(t.message, "读取失败"))
