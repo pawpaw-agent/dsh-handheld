@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **分支后自动进入子会话 + 反馈列表重连重载（2026-12-21，feat/fork-nav-feedback-resync）**：补上按 Turn 分支与消息反馈的两个手机端收尾体验。
+  - **分支自动进入**：`NativeMobileChatScreen` 增加 `onSessionForked(childId)` 回调；`forkSession(atSeq)` 捕获 `session/fork` 返回的子会话 id，提示「已创建分支会话」后交给父页面（不再只 `onSessionsRefresh`）。`MobileDshApp` 在 IO 线程重新 `loadSessions()`，用 `findForkedSession(sessions, childId)` 找到子会话后设置 `sessions`/`selectedSession` 并关闭抽屉/右栏/Jobs；若列表尚未包含子会话则 `refresh()` 退回清单选择。
+  - **反馈列表重连重载**：聊天页新增 `feedbackReloadKey`，`messageFeedback/list` 的 `LaunchedEffect` 以 `session.sessionId/activity/feedbackReloadKey` 为 key；App 级事件流收到 `events/ready` 时递增 key 重新读取反馈索引（失败保留旧索引），对齐 Web `connection/reset` 时对非 cold 反馈做 resync。
+  - **测试/验证**：新增 `NativeForkedSessionSelectionTest`（命中子会话、空 id、列表未包含、空列表）；全量 Android **224 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改（67 passed / 5 ignored）。上一轮已在真实隔离 Host 上验证 `session/fork atSeq=19` 返回子会话仅含 Turn1；本轮新增的 `loadSessions` 自动选择逻辑基于 Host 会话列表与本地纯函数测试。
+  - **限制/后续**：子会话若在 `loadSessions` 返回时尚未出现，只刷新列表不自动选中；反馈 resync 仅由 App 事件流 `events/ready` 触发，聊天 follow 流单独重连不触发；分支无 `session/fork` 权限门控；未真机点击验证。
 - **`/feedback` 会话级反馈弹窗（2026-12-21，feat/session-feedback）**：对齐 Web 的浏览端反馈装饰：裸 `/feedback`（菜单或发送）打开同一反馈弹窗记录会话级反馈；带参数仍走 Host `/feedback <text>` 指令。
   - **弹窗复用**：`NativeFeedbackTarget` 增加 `sessionWide`；`NativeFeedbackDialog` 在会话模式下调用 `activity.sessionFeedbackRecord(sessionId, text?, category?)`（`sessionFeedback/record` RPC）并把空文本/空分类省略；成功关闭并提示「感谢你的反馈」，`session-not-found` 映射「会话已不可用，无法记录反馈」并保留草稿；消息模式沿用既有 `put`/`ifVersion`/冲突逻辑。新增 `parseSessionFeedbackRecord` 兼容服务结果与嵌套包层；`feedbackErrorMessage` 增加 `session-not-found`。
   - **指令拦截**：`shouldOpenSessionFeedback(invocation)` 判断 `feedback` 命令且 `canonicalLine.trim() == "/feedback"`；发送裸 `/feedback` 或 `/反馈` 清空输入并打开会话级弹窗，带附件时提示不接受附件；`/反馈 做得不错` 等带参数行继续执行 Host 指令；指令菜单选中「反馈」直接打开弹窗（不再插入/执行）。
