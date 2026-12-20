@@ -110,7 +110,7 @@ internal fun parseXlsx(
         val target = relationships[relId] ?: ("xl/worksheets/sheet" + (index + 1) + ".xml")
         val sheetBytes = zip.entries[target]
             ?: return XlsxParseResult.Error("缺少工作表 " + name)
-        val parsed = parseSheet(sheetBytes, sharedStrings, styles, maxRows, maxCols, cellBudget)
+        val parsed = parseSheet(sheetBytes, sharedStrings, styles, theme, maxRows, maxCols, cellBudget)
             ?: return XlsxParseResult.Error("工作表 " + name + " 无法解析")
         if (parsed.truncated || parsed.cellCount > cellBudget) {
             truncated = true
@@ -246,6 +246,7 @@ private fun parseSheet(
     bytes: ByteArray,
     sharedStrings: List<String>,
     styles: XlsxStyles,
+    theme: XlsxTheme,
     maxRows: Int,
     maxCols: Int,
     maxCells: Int,
@@ -328,7 +329,7 @@ private fun parseSheet(
     val columnWidths = (1..usedColumns).map { widthMap[it] ?: 0f }
     val rowHeights = (1..maxUsedRow).map { rowHeightMap[it] ?: 0f }
     val merges = parseMerges(doc, maxRows, maxCols)
-    val conditionalRules = parseConditionalRules(doc, maxRows, maxCols, styles.dxfs)
+    val conditionalRules = parseConditionalRules(doc, maxRows, maxCols, styles.dxfs, theme)
     val formatted = applyConditionalFormatting(result, rawValues, conditionalRules)
     return ParsedSheet(formatted, cellCount, truncated, columnWidths, merges, rowHeights)
 }
@@ -337,15 +338,22 @@ private data class SpreadsheetRange(val rowStart: Int, val rowEnd: Int, val colS
 
 private data class CellRef(val row: Int, val col: Int)
 
+private data class XlsxColorScaleStop(
+    val type: String,
+    val value: Double?,
+    val color: Int,
+)
+
 private data class XlsxConditionalRule(
     val ranges: List<SpreadsheetRange>,
-    val dxf: XlsxDxfStyle,
+    val dxf: XlsxDxfStyle?,
     val priority: Int,
     val type: String,
     val operator: String,
     val formula1: String,
     val formula2: String,
     val text: String,
+    val colorStops: List<XlsxColorScaleStop> = emptyList(),
 )
 
 private fun parseCellRef(ref: String): CellRef? {
@@ -378,8 +386,8 @@ private fun parseConditionalRules(
     maxRows: Int,
     maxCols: Int,
     dxfs: List<XlsxDxfStyle>,
+    theme: XlsxTheme,
 ): List<XlsxConditionalRule> {
-    if (dxfs.isEmpty()) return emptyList()
     val rules = ArrayList<XlsxConditionalRule>()
     val compareOps = setOf(
         "greaterthan", "lessthan", "greaterthanorequal", "lessthanorequal",
@@ -393,6 +401,10 @@ private fun parseConditionalRules(
         directChildren(element, "cfRule").forEach { ruleElement ->
             val type = attr(ruleElement, "type")?.lowercase(Locale.ROOT).orEmpty()
             val operator = attr(ruleElement, "operator")?.lowercase(Locale.ROOT).orEmpty()
+            if (type == "colorscale") {
+                parseColorScaleRule(ruleElement, ranges, theme)?.let { rules += it }
+                return@forEach
+            }
             if (type != "cellis" && type !in textTypes && type !in blankTypes) return@forEach
             val dxfId = attr(ruleElement, "dxfId")?.toIntOrNull() ?: return@forEach
             val dxf = dxfs.getOrNull(dxfId) ?: return@forEach
@@ -421,6 +433,39 @@ private fun parseConditionalRules(
     }
     // 数字越小优先级越高；后应用高优先级规则，使其覆盖低优先级已写入的颜色。
     return rules.sortedByDescending { it.priority }
+}
+
+private fun parseColorScaleRule(
+    ruleElement: Element,
+    ranges: List<SpreadsheetRange>,
+    theme: XlsxTheme,
+): XlsxConditionalRule? {
+    val scale = directChildren(ruleElement, "colorScale").firstOrNull() ?: return null
+    val cfvos = directChildren(scale, "cfvo")
+    val colors = directChildren(scale, "color")
+    val count = minOf(cfvos.size, colors.size)
+    if (count < 2) return null
+    val stops = ArrayList<XlsxColorScaleStop>(count)
+    for (i in 0 until count) {
+        val stopType = attr(cfvos[i], "type")?.lowercase(Locale.ROOT).orEmpty()
+        if (stopType !in setOf("min", "max", "num", "percent", "percentile")) return null
+        val value = attr(cfvos[i], "val")?.toDoubleOrNull()
+        if (stopType != "min" && stopType != "max" && value == null) return null
+        val color = parseExcelColor(colors[i], theme) ?: return null
+        stops += XlsxColorScaleStop(stopType, if (stopType == "min" || stopType == "max") null else value, color)
+    }
+    val priority = attr(ruleElement, "priority")?.toIntOrNull() ?: Int.MAX_VALUE
+    return XlsxConditionalRule(
+        ranges = ranges,
+        dxf = null,
+        priority = priority,
+        type = "colorscale",
+        operator = "",
+        formula1 = "",
+        formula2 = "",
+        text = "",
+        colorStops = stops,
+    )
 }
 
 /** 条件格式公式里的常量：数字或带引号字符串；单元格引用/函数/布尔表达式返回 null（不支持）。 */
@@ -498,13 +543,17 @@ private fun applyConditionalFormatting(
     if (rules.isEmpty()) return rows
     val out = rows.map { it.toMutableList() }.toMutableList()
     for (rule in rules) {
+        if (rule.type == "colorscale") {
+            for (range in rule.ranges) applyColorScale(rule, range, out, rawValues)
+            continue
+        }
+        val dxf = rule.dxf ?: continue
         for (range in rule.ranges) {
             for (rowIndex in range.rowStart..range.rowEnd) {
                 val row = out.getOrNull(rowIndex) ?: continue
                 for (colIndex in range.colStart..range.colEnd) {
                     val cell = row.getOrNull(colIndex) ?: continue
                     if (!conditionalMatches(rule, cell, rawValues[rowIndex to colIndex])) continue
-                    val dxf = rule.dxf
                     row[colIndex] = cell.copy(
                         fillColor = dxf.fillColor ?: cell.fillColor,
                         textColor = dxf.textColor ?: cell.textColor,
@@ -515,6 +564,81 @@ private fun applyConditionalFormatting(
         }
     }
     return out.map { it.toList() }
+}
+
+private fun applyColorScale(
+    rule: XlsxConditionalRule,
+    range: SpreadsheetRange,
+    rows: MutableList<MutableList<SpreadsheetCell>>,
+    rawValues: Map<Pair<Int, Int>, Double>,
+) {
+    if (rule.colorStops.size < 2) return
+    val values = ArrayList<Double>()
+    for (rowIndex in range.rowStart..range.rowEnd) {
+        for (colIndex in range.colStart..range.colEnd) {
+            rawValues[rowIndex to colIndex]?.let { values.add(it) }
+        }
+    }
+    if (values.isEmpty()) return
+    val minimum = values.minOrNull() ?: return
+    val maximum = values.maxOrNull() ?: return
+    val sorted = values.sorted()
+    val thresholds = ArrayList<Double>(rule.colorStops.size)
+    for (stop in rule.colorStops) {
+        thresholds += when (stop.type) {
+            "min" -> minimum
+            "max" -> maximum
+            "num" -> stop.value ?: return
+            "percent" -> minimum + (maximum - minimum) * (stop.value ?: return) / 100.0
+            "percentile" -> percentileOf(sorted, stop.value ?: return)
+            else -> return
+        }
+    }
+    val colors = rule.colorStops.map { it.color }
+    for (rowIndex in range.rowStart..range.rowEnd) {
+        val row = rows.getOrNull(rowIndex) ?: continue
+        for (colIndex in range.colStart..range.colEnd) {
+            val value = rawValues[rowIndex to colIndex] ?: continue
+            val cell = row.getOrNull(colIndex) ?: continue
+            row[colIndex] = cell.copy(fillColor = colorScaleColor(value, thresholds, colors))
+        }
+    }
+}
+
+private fun percentileOf(sorted: List<Double>, percentile: Double): Double {
+    if (sorted.isEmpty()) return 0.0
+    val clamped = percentile.coerceIn(0.0, 100.0)
+    val position = (sorted.size - 1) * clamped / 100.0
+    val lower = kotlin.math.floor(position).toInt()
+    val upper = kotlin.math.ceil(position).toInt().coerceAtMost(sorted.size - 1)
+    if (lower == upper) return sorted[lower]
+    val fraction = position - lower
+    return sorted[lower] + (sorted[upper] - sorted[lower]) * fraction
+}
+
+private fun colorScaleColor(value: Double, thresholds: List<Double>, colors: List<Int>): Int {
+    if (colors.isEmpty()) return 0xFF000000.toInt()
+    if (value <= thresholds.first()) return colors.first()
+    if (value >= thresholds.last()) return colors.last()
+    for (index in 0 until thresholds.size - 1) {
+        val start = thresholds[index]
+        val end = thresholds[index + 1]
+        if (value in start..end) {
+            if (end == start) return colors[index]
+            return blendColor(colors[index], colors[index + 1], (value - start) / (end - start))
+        }
+    }
+    return colors.last()
+}
+
+private fun blendColor(from: Int, to: Int, fraction: Double): Int {
+    val t = fraction.coerceIn(0.0, 1.0)
+    fun channel(fromValue: Int, toValue: Int): Int = (fromValue + (toValue - fromValue) * t).roundToInt().coerceIn(0, 255)
+    val alpha = channel((from ushr 24) and 0xFF, (to ushr 24) and 0xFF)
+    val red = channel((from ushr 16) and 0xFF, (to ushr 16) and 0xFF)
+    val green = channel((from ushr 8) and 0xFF, (to ushr 8) and 0xFF)
+    val blue = channel(from and 0xFF, to and 0xFF)
+    return (alpha shl 24) or (red shl 16) or (green shl 8) or blue
 }
 
 private fun parseMerges(doc: Document, maxRows: Int, maxCols: Int): List<SpreadsheetMerge> {
