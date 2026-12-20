@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **流式响应持续闪烁修复（2026-12-20，fix/stream-backpressure-flicker）**：用户反馈「流式响应屏幕一直在闪」。定位到上一批 mux 背压改动的缺陷：每流队列上限 256，`deliver_stream_event` 在队列满时直接移除该流（无日志）；`DshStream::next` 排空已入队帧后返回 `Closed`，`NativeMobileChat` 的 `Closed` 分支置 `streamDown=true` 并触发自动重连/重取 snapshot baseline；assistant-stream 突发或手机端消费者稍慢时反复断开重连 → 屏幕持续闪。
+  - **Rust 修复（dsh.rs）**：队列仍为 256 有界，但满时不再丢弃流；`deliver_stream_event` 改为 async，队列满则等待 1ms 重试直到消费者腾出槽位（真背压）；仅当流被取消/已关闭/registry 移除时退出；terminal 帧等待空间后投递并从 registry 移除。这样保持内存上限且不会因瞬时积压静默断开流。
+  - **Kotlin 诊断**：`NativeMobileChat` 的 follow/`$events` 流错误、End/Closed 与自动重连新增 DiagLog（`follow 流结束/关闭`、`流断开自动重连 #N ok=...` 等），方便后续若仍闪可取证；不改 UI 结构、不改 UniFFI 签名。
+  - **回归测试**：改写 `slow_stream_consumer_backpressure_preserves_stream_and_events`（容量 1，第二条投递等待而不移除流，顺序保持、流仍在 registry）；新增 `burst_stream_backpressure_preserves_order_without_disconnect`（mock WS 一次发送 600 条 item > 256 队列，消费者延迟 200ms，仍按序收齐 600 条并正常收到 End；旧实现会在约 256 条后断开为 Closed）。`cargo test -p dsh-core --locked` 65 passed / 3 ignored。
+  - **限制/未做**：未在用户手机录屏/日志中直接抓到断开重连证据（此前 NativeMobileChat 对 Closed/重连无日志），本修复基于代码路径与可复现单测；若用户设备仍闪，可查看新加的 follow/events/重连 DiagLog。背压等待期间同一 mux 的其它流读取会暂缓（消费者恢复后继续）；未做真实手机长流压力测试。Android 全量 139 项单测/verify/assemble 与手机安装见提交验证。
 - **Rust 核心后续功能·收尾验证（2026-12-20）**：目标剩余的真实 sshd/live smoke 已完成并全部通过（未触碰用户 127.0.0.1:3080 的 dsh web）。
   - **环境**：本地测试 sshd `127.0.0.1:2222`（`/tmp/sshd_test/sshd_config`，client_key）；独立 `DSH_HOME=/tmp/dsh-live-home` 的临时 `dsh web --profile web --no-open --host 127.0.0.1 --port 3099`；临时 token 从启动输出抽取，隔离 profile 不共享用户配置。
   - **命令**：`DSH_SSH_TEST_PORT=2222 DSH_SSH_TEST_USER=xsj DSH_SSH_TEST_KEY=/tmp/sshd_test/client_key DSH_SSH_TEST_KNOWN_HOSTS=/tmp/sshd_test/smoke_known_hosts DSH_SSH_TEST_REMOTE_PORT=3099 DSH_LIVE_BASE=http://127.0.0.1:3099 DSH_LIVE_TOKEN=<temp> cargo test -p dsh-core --locked -- --ignored --nocapture --test-threads=1`。
