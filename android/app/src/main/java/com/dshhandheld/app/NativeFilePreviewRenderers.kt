@@ -525,10 +525,17 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         "h5" -> HtmlHeading(el.text(), 14.sp, 22.sp, p)
         "h6" -> HtmlHeading(el.text(), 13.sp, 20.sp, p)
         "p" -> {
-            val images = htmlImageOnlyChildren(el)
-            if (images != null) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    images.forEach { HtmlBlockImage(it, imageContext) }
+            val images = el.select("img")
+            if (images.isNotEmpty()) {
+                val withoutImages = el.clone().also { clone -> clone.select("img").remove() }
+                val hasText = withoutImages.text().isNotBlank()
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (hasText) {
+                        Text(htmlInlineAnnotated(withoutImages, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
+                    }
+                    images.forEach { image ->
+                        HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
+                    }
                 }
             } else {
                 Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
@@ -561,7 +568,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         "table" -> HtmlTable(el, onOpenUrl)
         "hr" -> Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
         "div", "section", "article", "main", "header", "footer" -> HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext)
-        "img" -> HtmlBlockImage(el, imageContext)
+        "img" -> HtmlBlockImage(el, imageContext, linkUrl = htmlAnchorHref(el), onOpenUrl = onOpenUrl)
         "a", "span", "strong", "b", "em", "i", "u", "s", "code" ->
             Text(buildAnnotatedString { htmlInline(el, p, this, onOpenUrl) }, color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         else -> if (el.children().isEmpty()) {
@@ -572,21 +579,28 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
     }
 }
 
-/** 仅含空白/图片的段落按块级图片渲染；含其他文字/元素时退回行内 alt 占位。 */
-private fun htmlImageOnlyChildren(el: Element): List<Element>? {
-    val images = ArrayList<Element>()
-    for (node in el.childNodes()) {
-        when (node) {
-            is TextNode -> if (node.text().isNotBlank()) return null
-            is Element -> if (node.tagName().equals("img", ignoreCase = true)) images.add(node) else return null
-            else -> Unit
+/** 图片外层若为允许的 <a href>，点击优先打开链接（与 HTML 原语义一致），否则打开 lightbox。 */
+private fun htmlAnchorHref(img: Element): String? {
+    var parent = img.parent()
+    while (parent != null) {
+        val tag = parent.tagName().lowercase()
+        if (tag == "a") {
+            val href = parent.attr("href").trim()
+            return href.takeIf { it.isNotEmpty() }
         }
+        if (tag == "p" || tag == "div" || tag == "section" || tag == "article" || tag == "body") break
+        parent = parent.parent()
     }
-    return images.takeIf { it.isNotEmpty() }
+    return null
 }
 
 @Composable
-private fun HtmlBlockImage(el: Element, imageContext: MarkdownImageContext?) {
+private fun HtmlBlockImage(
+    el: Element,
+    imageContext: MarkdownImageContext?,
+    linkUrl: String? = null,
+    onOpenUrl: (String) -> Unit = {},
+) {
     val p = LocalDshPalette.current
     val src = el.attr("src").trim()
     val alt = el.attr("alt").trim()
@@ -632,7 +646,9 @@ private fun HtmlBlockImage(el: Element, imageContext: MarkdownImageContext?) {
                 val shownWidth = if (rawHeight > maxHeight) (maxHeight.value * aspect).dp else maxWidth
                 Box(
                     modifier = Modifier.width(shownWidth).height(shownHeight).clip(RoundedCornerShape(12.dp))
-                        .clickable { ctx.onOpenImage(loaded, alt.ifBlank { "图片" }) },
+                        .clickable {
+                            if (linkUrl != null) onOpenUrl(linkUrl) else ctx.onOpenImage(loaded, alt.ifBlank { "图片" })
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(

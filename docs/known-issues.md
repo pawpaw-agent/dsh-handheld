@@ -107,6 +107,10 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **HTML 混合段落图片与链接图片（2026-12-21，feat/html-mixed-images）**：继续补齐 HTML 预览图片能力：含文字的段落不再只显示图片 alt 占位，图片单独加载展示；被链接包裹的图片点击打开链接。
+  - **渲染**：`HtmlBlock` 的 `<p>` 提取后代 `img`：克隆段落并移除图片后渲染正文文字（不再输出行内 alt 占位），图片在文字下方以块级 `HtmlBlockImage` 展示；直接 `img` 同路径；`htmlAnchorHref` 向上查找最近的 `<a href>`（到 p/div/section/article/body 停止），`HtmlBlockImage` 有链接时点击交给 `onOpenUrl`，否则打开 lightbox；`<p><a href><img></a></p>` 也能点击链接。
+  - **测试/验证**：`NativeFilePreviewRenderersTest` 新增 `htmlMixedParagraphKeepsTextAndImagePlaceholder`（混合段落保留前后文字 + 图片占位、不泄露 src）；全量 Android **205 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：列表项/标题/表格单元格内的图片仍显示 alt 占位；图文并非真正行内混排（图片堆叠在文字下方）；不应用 CSS/布局/脚本；远程图片直连、无缓存；未真机验证。
 - **xlsx 合并单元格/列宽/颜色/斜体/对齐（2026-12-21，feat/xlsx-layout-styles）**：延续 xlsx 预览对齐 Web FortuneSheet 的布局与视觉信息，手机端表格更接近原表。
   - **解析模型**：`NativeSpreadsheetModel` 解析字体斜体/颜色、纯色填充 `fills`、`cellXfs` 的对齐方式（left/start、center、right/end），`SpreadsheetCell` 增加 italic/textColor/fillColor/align；解析工作表 `<cols>` 列宽与 `<mergeCells>`（`SpreadsheetMerge`，0 起含首尾），`SpreadsheetSheet` 增加 `columnWidths`/`merges`，`rowCount`/`columnCount` 计入合并范围；保留既有数字/日期格式与加粗。
   - **UI**：`NativeSpreadsheetView` 按 `<cols>` 字符宽度换算列宽（56–320dp，默认 14 字符），列头/单元格按列宽布局；水平合并单元格跨列渲染、被覆盖格跳过；垂直合并保留左上角内容并在后续行留空占位（无 rowspan/行高调整）；应用 Excel 填充色/文字色/斜体/加粗/对齐（无显式对齐时数值右对齐/文本左对齐），斑马纹取合并起始行；点按单元格弹窗标题显示合并范围（如 A1:C1）。修复 while 循环内 `col` 被点击 lambda 捕获导致点到最后一列的真实 bug（改为不可变 `cellCol`）。
