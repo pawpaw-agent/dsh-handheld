@@ -297,6 +297,53 @@ class NativeSpreadsheetModelTest {
         assertEquals("50", sheet.rows[1][0].text)
     }
 
+    private fun dataBarFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Bars" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+                <row r="1"><c r="A1"><v>0</v></c><c r="B1"><v>0</v></c></row>
+                <row r="2"><c r="A2"><v>50</v></c><c r="B2"><v>50</v></c></row>
+                <row r="3"><c r="A3"><v>100</v></c><c r="B3"><v>100</v></c></row>
+            </sheetData>
+            <conditionalFormatting sqref="A1:A3"><cfRule type="dataBar" priority="1"><dataBar minLength="0" maxLength="100">
+                <cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/>
+            </dataBar></cfRule></conditionalFormatting>
+            <conditionalFormatting sqref="B1:B3"><cfRule type="dataBar" priority="1"><dataBar showValue="0" minLength="20" maxLength="80">
+                <cfvo type="num" val="0"/><cfvo type="max"/><color rgb="FF00AA00"/>
+            </dataBar></cfRule></conditionalFormatting>
+            </worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun appliesDataBarConditionalFormatting() {
+        val result = parseXlsx(dataBarFixture()) as XlsxParseResult.Ok
+        val sheet = result.workbook.sheets[0]
+        val a1 = sheet.rows[0][0]
+        val a2 = sheet.rows[1][0]
+        val a3 = sheet.rows[2][0]
+        assertEquals(0f, a1.dataBarFraction ?: -1f, 0.001f)
+        assertEquals(0.5f, a2.dataBarFraction ?: -1f, 0.001f)
+        assertEquals(1f, a3.dataBarFraction ?: -1f, 0.001f)
+        assertEquals(0xFF638EC6.toInt(), a2.dataBarColor)
+        assertTrue(a2.dataBarShowValue)
+        assertEquals("50", a2.text)
+
+        val b1 = sheet.rows[0][1]
+        val b2 = sheet.rows[1][1]
+        val b3 = sheet.rows[2][1]
+        // minLength=20 / maxLength=80：0→0.2，50→0.5，100→0.8；showValue=0 时文本仍保留但 UI 不显示。
+        assertEquals(0.2f, b1.dataBarFraction ?: -1f, 0.001f)
+        assertEquals(0.5f, b2.dataBarFraction ?: -1f, 0.001f)
+        assertEquals(0.8f, b3.dataBarFraction ?: -1f, 0.001f)
+        assertEquals(0xFF00AA00.toInt(), b2.dataBarColor)
+        assertFalse(b2.dataBarShowValue)
+        assertEquals("50", b2.text)
+    }
+
     @Test
     fun rejectsBrokenZipAndMissingWorkbook() {
         assertTrue(parseXlsx(byteArrayOf(1, 2, 3, 4)) is XlsxParseResult.Error)

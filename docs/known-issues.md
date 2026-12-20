@@ -107,6 +107,12 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **xlsx 数据条条件格式（dataBar）（2026-12-21，feat/xlsx-data-bar）**：在 cellIs/文本/色阶之后，支持 xlsx 数据条并在手机端单元格内绘制。
+  - **模型/解析**：`SpreadsheetCell` 增加 `dataBarFraction`/`dataBarColor`/`dataBarShowValue`（默认 null/true，不影响既有构造与相等断言）；`cfRule type="dataBar"` 解析内嵌 `<dataBar>`：两个 `cfvo`（min/max/num/percent/percentile，num/percent/percentile 需 val）、`<color>`（复用 theme 解析）、`showValue`（默认 true；`0`/`false` 隐藏原值）、`minLength`/`maxLength`（0–100 钳制）。
+  - **应用**：按每个 `sqref` 范围已加载单元格的原始数值计算阈值；`fraction=(value-start)/(end-start)` 钳制 0..1，再按 `minLength + (maxLength-minLength)*fraction` 映射为条长占比；写入 `dataBarFraction/dataBarColor/dataBarShowValue`；不覆盖单元格填充/文字/粗体，可与 dxf/色阶规则并存；仍按 priority 从低到高应用。
+  - **UI**：`NativeSpreadsheetView` 在单元格背景上用 `drawBehind` 绘制半透明（alpha 0.42）数据条，文本叠在上方；`showValue=false` 时隐藏网格内文本（内容仍保留在模型中）；合并覆盖格不绘制；选中/复制逻辑保持不变。
+  - **测试/验证**：`NativeSpreadsheetModelTest` 新增 `dataBarFixture`/`appliesDataBarConditionalFormatting`（A 列 min/max 色条 0/50/100 → fraction 0/0.5/1、颜色 0xFF638EC6、showValue=true；B 列 num0/max + minLength20/maxLength80 → 0.2/0.5/0.8、颜色 0xFF00AA00、showValue=false，文本仍为 "50"）；`NativeSpreadsheetViewTest` 新增 `dataBarHidesValueWhenShowValueDisabled`（隐藏 "50"、保留 "Shown"）；全量 Android **228 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改（67 passed / 5 ignored）。
+  - **限制/后续**：不处理负值轴/负值条/渐变方向与 dxf 数据条配色；条为半透明纯色近似而非 Excel 渐变/边框；`showValue=false` 时网格无文本但模型保留；iconSet 仍未支持；未真机验证。
 - **xlsx 色阶条件格式（colorScale）（2026-12-21，feat/xlsx-color-scale）**：在上一轮 cellIs/文本条件格式基础上，支持 2–3 色（及多色）色阶填充。
   - **解析**：`cfRule type="colorScale"` 解析内嵌 `<colorScale>` 的 `cfvo`（min/max/num/percent/percentile；num/percent/percentile 需 val，其余 null）与 `color`（复用 styles theme 的 `parseExcelColor`，支持 rgb/theme+tint/indexed）；至少 2 个 stop；`dxfId` 不再必需；范围仍按 `sqref` 解析并按 maxRows/maxCols 钳制。
   - **应用**：按每个 `sqref` 范围内已加载单元格的原始数值计算 min/max（或 num/percent/percentile 阈值），对色阶中的值做 RGB 线性插值并写入 `fillColor`（含 alpha 插值）；首/末阈值外取端色；同一单元格多规则仍按 priority 从低到高应用（数字越小越优先）；色阶不改文字/粗体/格式。
