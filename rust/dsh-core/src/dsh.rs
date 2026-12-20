@@ -5,6 +5,8 @@
 //! - POST /api/<namespace>/<method> with a client-request envelope
 
 use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -30,9 +32,14 @@ fn fail(message: impl Into<String>) -> DshError {
     DshError::Failed(message.into())
 }
 
+const MUX_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone)]
 struct MuxHandle {
     ws_tx: tokio::sync::mpsc::UnboundedSender<Message>,
     streams: Arc<Mutex<HashMap<String, mpsc::Sender<DshStreamEvent>>>>,
+    /// Set by the mux reader/writer when the carrier is gone so open_stream can re-mux instead of reusing a dead socket.
+    alive: Arc<AtomicBool>,
 }
 
 struct Inner {
@@ -334,6 +341,13 @@ fn parse_stream_server_message(raw: &str) -> Option<(String, DshStreamEvent)> {
     Some((stream_id, event))
 }
 
+/// Unique sibling temp file so concurrent downloads to the same destination never share/clobber a .part path.
+fn download_temp_path(dest: &std::path::Path) -> PathBuf {
+    let mut name = dest.as_os_str().to_os_string();
+    name.push(format!(".part.{}", uuid::Uuid::new_v4()));
+    PathBuf::from(name)
+}
+
 async fn connect_mux(base: &str, cookie: &str) -> Result<MuxHandle, DshError> {
     let ws_base = if let Some(rest) = base.strip_prefix("https://") {
         format!("wss://{rest}")
@@ -351,19 +365,24 @@ async fn connect_mux(base: &str, cookie: &str) -> Result<MuxHandle, DshError> {
         "Cookie",
         HeaderValue::from_str(cookie).map_err(|e| fail(format!("invalid cookie: {e}")))?,
     );
-    let (ws, _response) = tokio_tungstenite::connect_async(request)
+    let (ws, _response) = tokio::time::timeout(MUX_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
         .await
+        .map_err(|_| fail(format!("WebSocket mux connect timed out after {}s", MUX_CONNECT_TIMEOUT.as_secs())))?
         .map_err(|e| fail(format!("WebSocket mux connect failed: {e}")))?;
     let (mut writer, mut reader) = ws.split();
     let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive_for_writer = alive.clone();
     tokio::spawn(async move {
         while let Some(message) = ws_rx.recv().await {
             if writer.send(message).await.is_err() {
                 break;
             }
         }
+        alive_for_writer.store(false, Ordering::SeqCst);
         let _ = writer.close().await;
     });
+    let alive_for_reader = alive.clone();
     let streams: Arc<Mutex<HashMap<String, mpsc::Sender<DshStreamEvent>>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let streams_for_reader = streams.clone();
@@ -390,6 +409,7 @@ async fn connect_mux(base: &str, cookie: &str) -> Result<MuxHandle, DshError> {
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => {
+                    alive_for_reader.store(false, Ordering::SeqCst);
                     let senders: Vec<_> = streams_for_reader
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -406,6 +426,7 @@ async fn connect_mux(base: &str, cookie: &str) -> Result<MuxHandle, DshError> {
                 }
                 Some(Ok(_)) => {}
                 Some(Err(e)) => {
+                    alive_for_reader.store(false, Ordering::SeqCst);
                     let senders: Vec<_> = streams_for_reader
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -423,7 +444,7 @@ async fn connect_mux(base: &str, cookie: &str) -> Result<MuxHandle, DshError> {
             }
         }
     });
-    Ok(MuxHandle { ws_tx, streams })
+    Ok(MuxHandle { ws_tx, streams, alive })
 }
 
 #[derive(uniffi::Object)]
@@ -466,7 +487,12 @@ impl DshStream {
         let timeout = if timeout_ms > 0 { timeout_ms as u64 } else { 1_000 };
         let receiver = self.receiver.lock().unwrap_or_else(|e| e.into_inner());
         match receiver.recv_timeout(Duration::from_millis(timeout)) {
-            Ok(event) => Some(event),
+            Ok(event) => {
+                if matches!(&event, DshStreamEvent::End | DshStreamEvent::Error { .. }) {
+                    self.closed.store(true, Ordering::SeqCst);
+                }
+                Some(event)
+            }
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => {
                 self.closed.store(true, Ordering::SeqCst);
@@ -496,6 +522,81 @@ impl DshStream {
             .map_err(|_| fail("stream mux socket is closed"))
     }
 }
+impl DshClient {
+    /// Snapshot the immutable connection fields so network I/O never runs while holding the client mutex.
+    fn connection(&self) -> (String, String, Client, Arc<Runtime>) {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.base.clone(),
+            guard.cookie.clone(),
+            guard.client.clone(),
+            guard.runtime.clone(),
+        )
+    }
+
+    /// Return the current live mux, dropping a dead handle so the next open_stream reconnects.
+    fn live_mux(&self) -> Option<MuxHandle> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let alive = guard
+            .mux
+            .as_ref()
+            .map(|mux| mux.alive.load(Ordering::SeqCst))
+            .unwrap_or(false);
+        if !alive {
+            guard.mux = None;
+        }
+        guard.mux.clone()
+    }
+
+    /// Shared unary RPC transport. Returns the server `result` object (`{ok,value}` or `{ok:false,error}`).
+    fn call_rpc_result(&self, method: String, args_json: String) -> Result<Value, DshError> {
+        let method = method.trim().trim_start_matches('/').to_string();
+        if method.is_empty() || method.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+            return Err(fail(format!("invalid Remote method: {method}")));
+        }
+        let args: Value = serde_json::from_str(&args_json)
+            .map_err(|e| fail(format!("invalid args JSON: {e}")))?;
+        if !args.is_object() {
+            return Err(fail("Remote args must be a JSON object"));
+        }
+        let (base, cookie, client, runtime) = self.connection();
+        let rpc_id = uuid::Uuid::new_v4().to_string();
+        let message = json!({
+            "type": "client-request",
+            "rpcId": rpc_id,
+            "method": method,
+            "payload": { "args": args },
+        });
+        let endpoint = format!("{base}/api/{method}");
+        let response = runtime
+            .block_on(async {
+                client
+                    .post(&endpoint)
+                    .header(CONTENT_TYPE, "application/json")
+                    .header(COOKIE, &cookie)
+                    .json(&message)
+                    .send()
+                    .await
+            })
+            .map_err(|e| fail(format!("RPC transport failed: {e}")))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(fail(format!("RPC HTTP {}", status.as_u16())));
+        }
+        let body: Value = runtime
+            .block_on(response.json::<Value>())
+            .map_err(|e| fail(format!("invalid RPC response JSON: {e}")))?;
+        let envelope_type = body.get("type").and_then(Value::as_str);
+        let returned_id = body.get("rpcId").and_then(Value::as_str);
+        if envelope_type != Some("server-response") || returned_id != Some(rpc_id.as_str()) {
+            return Err(fail("invalid server-response envelope"));
+        }
+        body.get("result")
+            .cloned()
+            .ok_or_else(|| fail("server-response missing result"))
+    }
+}
+
 #[uniffi::export]
 impl DshClient {
     /// Exchange the launch token for an API cookie and keep the API session.
@@ -563,53 +664,7 @@ impl DshClient {
 
     /// Call a unary Remote method; argsJson must be a JSON object; returns the value JSON.
     pub fn rpc(&self, method: String, args_json: String) -> Result<String, DshError> {
-        let method = method.trim().trim_start_matches('/').to_string();
-        if method.is_empty() || method.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
-            return Err(fail(format!("invalid Remote method: {method}")));
-        }
-        let args: Value = serde_json::from_str(&args_json)
-            .map_err(|e| fail(format!("invalid args JSON: {e}")))?;
-        if !args.is_object() {
-            return Err(fail("Remote args must be a JSON object"));
-        }
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let rpc_id = uuid::Uuid::new_v4().to_string();
-        let message = json!({
-            "type": "client-request",
-            "rpcId": rpc_id,
-            "method": method,
-            "payload": { "args": args },
-        });
-        let endpoint = format!("{}/api/{}", guard.base, method);
-        let response = guard
-            .runtime
-            .block_on(async {
-                guard
-                    .client
-                    .post(&endpoint)
-                    .header(CONTENT_TYPE, "application/json")
-                    .header(COOKIE, &guard.cookie)
-                    .json(&message)
-                    .send()
-                    .await
-            })
-            .map_err(|e| fail(format!("RPC transport failed: {e}")))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(fail(format!("RPC HTTP {}", status.as_u16())));
-        }
-        let body: Value = guard
-            .runtime
-            .block_on(response.json::<Value>())
-            .map_err(|e| fail(format!("invalid RPC response JSON: {e}")))?;
-        let envelope_type = body.get("type").and_then(Value::as_str);
-        let returned_id = body.get("rpcId").and_then(Value::as_str);
-        if envelope_type != Some("server-response") || returned_id != Some(rpc_id.as_str()) {
-            return Err(fail("invalid server-response envelope"));
-        }
-        let result = body
-            .get("result")
-            .ok_or_else(|| fail("server-response missing result"))?;
+        let result = self.call_rpc_result(method, args_json)?;
         if result.get("ok").and_then(Value::as_bool) == Some(true) {
             let value = result.get("value").cloned().unwrap_or(Value::Null);
             Ok(serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string()))
@@ -768,21 +823,27 @@ impl DshClient {
         if !args.is_object() {
             return Err(fail("stream args must be a JSON object"));
         }
-        let (runtime, ws_tx, streams) = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.mux.is_none() {
-                let mux = guard
-                    .runtime
-                    .block_on(connect_mux(&guard.base, &guard.cookie))?;
-                guard.mux = Some(mux);
-            }
-            let mux = guard.mux.as_ref().expect("mux just initialized");
-            (
-                guard.runtime.clone(),
-                mux.ws_tx.clone(),
-                mux.streams.clone(),
-            )
+        let runtime = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.runtime.clone()
         };
+        let mut mux = self.live_mux();
+        if mux.is_none() {
+            // Connect outside the client/mux locks so a slow/hanging handshake cannot block RPCs or other streams.
+            let (base, cookie, _, _) = self.connection();
+            let fresh = runtime.block_on(connect_mux(&base, &cookie))?;
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.mux.as_ref().filter(|existing| existing.alive.load(Ordering::SeqCst)) {
+                Some(existing) => mux = Some(existing.clone()),
+                None => {
+                    guard.mux = Some(fresh.clone());
+                    mux = Some(fresh);
+                }
+            }
+        }
+        let mux = mux.ok_or_else(|| fail("stream mux is unavailable"))?;
+        let ws_tx = mux.ws_tx.clone();
+        let streams = mux.streams.clone();
         let stream_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::channel::<DshStreamEvent>();
         streams
@@ -796,6 +857,7 @@ impl DshClient {
             "payload": { "args": args },
         });
         if ws_tx.send(Message::Text(open.to_string().into())).is_err() {
+            mux.alive.store(false, Ordering::SeqCst);
             streams
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -815,53 +877,7 @@ impl DshClient {
     /// Like `rpc` but returns the full server `result` object (`{ok,value}` or `{ok:false,error}`)
     /// so callers can inspect structured error details (e.g. workspace/session-active activity).
     pub fn rpc_envelope(&self, method: String, args_json: String) -> Result<String, DshError> {
-        let method = method.trim().trim_start_matches('/').to_string();
-        if method.is_empty() || method.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
-            return Err(fail(format!("invalid Remote method: {method}")));
-        }
-        let args: Value = serde_json::from_str(&args_json)
-            .map_err(|e| fail(format!("invalid args JSON: {e}")))?;
-        if !args.is_object() {
-            return Err(fail("Remote args must be a JSON object"));
-        }
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let rpc_id = uuid::Uuid::new_v4().to_string();
-        let message = json!({
-            "type": "client-request",
-            "rpcId": rpc_id,
-            "method": method,
-            "payload": { "args": args },
-        });
-        let endpoint = format!("{}/api/{}", guard.base, method);
-        let response = guard
-            .runtime
-            .block_on(async {
-                guard
-                    .client
-                    .post(&endpoint)
-                    .header(CONTENT_TYPE, "application/json")
-                    .header(COOKIE, &guard.cookie)
-                    .json(&message)
-                    .send()
-                    .await
-            })
-            .map_err(|e| fail(format!("RPC transport failed: {e}")))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(fail(format!("RPC HTTP {}", status.as_u16())));
-        }
-        let body: Value = guard
-            .runtime
-            .block_on(response.json::<Value>())
-            .map_err(|e| fail(format!("invalid RPC response JSON: {e}")))?;
-        let envelope_type = body.get("type").and_then(Value::as_str);
-        let returned_id = body.get("rpcId").and_then(Value::as_str);
-        if envelope_type != Some("server-response") || returned_id != Some(rpc_id.as_str()) {
-            return Err(fail("invalid server-response envelope"));
-        }
-        let result = body
-            .get("result")
-            .ok_or_else(|| fail("server-response missing result"))?;
+        let result = self.call_rpc_result(method, args_json)?;
         Ok(result.to_string())
     }
 
@@ -881,9 +897,9 @@ impl DshClient {
         if dest_path.trim().is_empty() || dest_path.contains('\0') {
             return Err(fail("invalid destination path"));
         }
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, cookie, client, runtime) = self.connection();
         let build_url = |version: &str| -> Result<reqwest::Url, DshError> {
-            let mut url = reqwest::Url::parse(&format!("{}/api/file", guard.base))
+            let mut url = reqwest::Url::parse(&format!("{base}/api/file"))
                 .map_err(|e| fail(format!("invalid base URL: {e}")))?;
             {
                 let mut pairs = url.query_pairs_mut();
@@ -897,13 +913,11 @@ impl DshClient {
         let mut url = build_url(&version)?;
         let mut response = None;
         for _ in 0..2 {
-            let resp = guard
-                .runtime
+            let resp = runtime
                 .block_on(async {
-                    guard
-                        .client
+                    client
                         .get(url.clone())
-                        .header(COOKIE, &guard.cookie)
+                        .header(COOKIE, &cookie)
                         .send()
                         .await
                 })
@@ -911,9 +925,9 @@ impl DshClient {
             if resp.status() == StatusCode::FOUND || resp.status() == StatusCode::SEE_OTHER {
                 if let Some(location) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) {
                     url = reqwest::Url::parse(location)
-                        .or_else(|_| reqwest::Url::parse(&format!("{}/{}", guard.base, location.trim_start_matches('/'))))
+                        .or_else(|_| reqwest::Url::parse(&format!("{}/{}", base, location.trim_start_matches('/'))))
                         .map_err(|e| fail(format!("invalid redirect URL: {e}")))?;
-                    if url.origin().ascii_serialization() != reqwest::Url::parse(&guard.base)
+                    if url.origin().ascii_serialization() != reqwest::Url::parse(&base)
                         .map(|u| u.origin().ascii_serialization())
                         .unwrap_or_default()
                     {
@@ -936,21 +950,44 @@ impl DshClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_string();
-        let bytes = guard
-            .runtime
-            .block_on(response.bytes())
-            .map_err(|e| fail(format!("file download read failed: {e}")))?;
-        if max_bytes > 0 && bytes.len() as i64 > max_bytes {
-            return Err(fail(format!("file download exceeds {max_bytes} bytes")));
-        }
-        let dest = std::path::PathBuf::from(&dest_path);
+        let dest = PathBuf::from(&dest_path);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| fail(format!("create download dir failed: {e}")))?;
         }
-        let tmp = dest.with_extension("part");
-        std::fs::write(&tmp, &bytes).map_err(|e| fail(format!("write download failed: {e}")))?;
-        std::fs::rename(&tmp, &dest).map_err(|e| fail(format!("finalize download failed: {e}")))?;
-        Ok(json!({ "dest": dest_path, "bytes": bytes.len(), "contentType": content_type }).to_string())
+        let tmp = download_temp_path(&dest);
+        let mut file = std::fs::File::create(&tmp).map_err(|e| fail(format!("create download temp failed: {e}")))?;
+        // Stream to disk with a hard cap: never buffer an unbounded response body in memory.
+        let stream_result: Result<u64, DshError> = runtime.block_on(async {
+            let mut stream = response.bytes_stream();
+            let mut total: u64 = 0;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| fail(format!("file download read failed: {e}")))?;
+                total = total.saturating_add(chunk.len() as u64);
+                if max_bytes > 0 && total > max_bytes as u64 {
+                    return Err(fail(format!("file download exceeds {max_bytes} bytes")));
+                }
+                file.write_all(&chunk).map_err(|e| fail(format!("write download failed: {e}")))?;
+            }
+            Ok(total)
+        });
+        let flush_result = file.flush().map_err(|e| fail(format!("write download failed: {e}")));
+        drop(file);
+        let total = match stream_result {
+            Ok(total) => total,
+            Err(error) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(error);
+            }
+        };
+        if let Err(error) = flush_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(fail(format!("finalize download failed: {e}")));
+        }
+        Ok(json!({ "dest": dest_path, "bytes": total, "contentType": content_type }).to_string())
     }
 }
 
@@ -1397,5 +1434,197 @@ mod tests {
         assert_eq!(next["outcome"]["kind"], "next");
         assert!(event_result_args("c1", "e4", "bad", None).is_err());
         assert!(event_result_args("c1", "e5", "result", Some("not-json")).is_err());
+    }
+    fn raw_client(base: String) -> DshClient {
+        let runtime = Arc::new(Runtime::new().unwrap());
+        let client = runtime.block_on(async { Client::new() });
+        DshClient {
+            inner: Mutex::new(Inner {
+                base,
+                cookie: "dsh-auth-test=abc".into(),
+                client,
+                runtime,
+                mux: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn download_streams_with_cap_and_cleans_temp_files() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for (status, body) in [(200u16, "x".repeat(2048)), (200u16, "hello world".to_string())] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (headers, _) = read_request(&mut stream);
+                assert!(headers.starts_with("GET /api/file?"), "{headers}");
+                respond(&mut stream, status, "Content-Type: application/octet-stream\r\n", &body);
+            }
+        });
+        let client = raw_client(format!("http://127.0.0.1:{port}"));
+        let dir = std::env::temp_dir().join(format!("dsh-download-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("file.bin");
+
+        let error = client
+            .download_file("/remote".into(), String::new(), dest.to_string_lossy().to_string(), 1024)
+            .unwrap_err();
+        assert!(error.to_string().contains("exceeds 1024 bytes"), "{error}");
+        assert!(!dest.exists());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".part."))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files leaked: {leftovers:?}");
+
+        let receipt = client
+            .download_file("/remote".into(), String::new(), dest.to_string_lossy().to_string(), 64)
+            .unwrap();
+        let receipt: Value = serde_json::from_str(&receipt).unwrap();
+        assert_eq!(receipt["bytes"], 11);
+        assert_eq!(receipt["contentType"], "application/octet-stream");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "hello world");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".part."))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files leaked: {leftovers:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn download_temp_paths_are_unique_siblings() {
+        let dest = PathBuf::from("/tmp/dsh-download-target.bin");
+        let first = download_temp_path(&dest);
+        let second = download_temp_path(&dest);
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), dest.parent());
+        assert!(first.file_name().unwrap().to_string_lossy().starts_with("dsh-download-target.bin.part."));
+    }
+
+    #[test]
+    fn open_stream_reconnects_after_dead_mux() {
+        use tokio::net::TcpListener as AsyncListener;
+        use tokio_tungstenite::accept_async;
+
+        let server_runtime = Runtime::new().unwrap();
+        let listener = server_runtime.block_on(async { AsyncListener::bind("127.0.0.1:0").await.unwrap() });
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            server_runtime.block_on(async move {
+                for round in 0..2u32 {
+                    let (tcp, _) = listener.accept().await.unwrap();
+                    let mut ws = accept_async(tcp).await.unwrap();
+                    let msg = ws.next().await.unwrap().unwrap();
+                    let open: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+                    assert_eq!(open["endpoint"], "$events");
+                    let sid = open["streamId"].as_str().unwrap().to_string();
+                    if round == 0 {
+                        let end = json!({"type":"end","streamId":sid});
+                        ws.send(Message::Text(end.to_string().into())).await.unwrap();
+                    } else {
+                        let item = json!({"type":"item","streamId":sid,"value":{"revived":true}});
+                        ws.send(Message::Text(item.to_string().into())).await.unwrap();
+                        let end = json!({"type":"end","streamId":sid});
+                        ws.send(Message::Text(end.to_string().into())).await.unwrap();
+                    }
+                    let _ = ws.close(None).await;
+                }
+            });
+        });
+        let client = raw_client(format!("http://{addr}"));
+        let first = client.open_stream("$events".into(), "{}".into()).unwrap();
+        assert!(matches!(first.next(5_000), Some(DshStreamEvent::End)));
+        assert!(first.next(10).is_none());
+        assert!(first.send_item("{}".into()).is_err());
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while client.live_mux().is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(client.live_mux().is_none(), "dead mux was not observed as dead");
+
+        let second = client.open_stream("$events".into(), "{}".into()).unwrap();
+        match second.next(5_000) {
+            Some(DshStreamEvent::Item { value_json }) => {
+                assert_eq!(serde_json::from_str::<Value>(&value_json).unwrap()["revived"], true);
+            }
+            other => panic!("expected item from reconnected mux, got {other:?}"),
+        }
+        assert!(matches!(second.next(5_000), Some(DshStreamEvent::End)));
+        first.shutdown();
+        second.shutdown();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn concurrent_rpc_calls_do_not_serialize_on_client_lock() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let saw_second_before_first_replied = Arc::new(AtomicBool::new(false));
+        let flag = saw_second_before_first_replied.clone();
+        let server = std::thread::spawn(move || {
+            let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+            let (mut first_stream, _) = listener.accept().unwrap();
+            let (first_headers, first_body) = read_request(&mut first_stream);
+            assert!(first_headers.starts_with("POST /api/slow/one"), "{first_headers}");
+            let flag_for_first = flag.clone();
+            let first = std::thread::spawn(move || {
+                let request: Value = serde_json::from_str(&first_body).unwrap();
+                let rpc_id = request["rpcId"].as_str().unwrap().to_string();
+                let woke = gate_rx.recv_timeout(Duration::from_millis(1200)).is_ok();
+                if woke {
+                    flag_for_first.store(true, Ordering::SeqCst);
+                }
+                let reply = json!({"type":"server-response","rpcId":rpc_id,"result":{"ok":true,"value":{"woke":woke}}});
+                respond(&mut first_stream, 200, "Content-Type: application/json\r\n", &reply.to_string());
+            });
+            let (mut second_stream, _) = listener.accept().unwrap();
+            let (second_headers, second_body) = read_request(&mut second_stream);
+            assert!(second_headers.starts_with("POST /api/fast/two"), "{second_headers}");
+            let _ = gate_tx.send(());
+            let request: Value = serde_json::from_str(&second_body).unwrap();
+            let rpc_id = request["rpcId"].as_str().unwrap().to_string();
+            let reply = json!({"type":"server-response","rpcId":rpc_id,"result":{"ok":true,"value":{"fast":true}}});
+            respond(&mut second_stream, 200, "Content-Type: application/json\r\n", &reply.to_string());
+            first.join().unwrap();
+        });
+        let client = Arc::new(raw_client(format!("http://127.0.0.1:{port}")));
+        let first_client = client.clone();
+        let first = std::thread::spawn(move || first_client.rpc("slow/one".into(), "{}".into()));
+        std::thread::sleep(Duration::from_millis(40));
+        let second_client = client.clone();
+        let second = std::thread::spawn(move || second_client.rpc("fast/two".into(), "{}".into()));
+        let first_value: Value = serde_json::from_str(&first.join().unwrap().unwrap()).unwrap();
+        let second_value: Value = serde_json::from_str(&second.join().unwrap().unwrap()).unwrap();
+        assert_eq!(second_value["fast"], true);
+        assert_eq!(first_value["woke"], true);
+        assert!(saw_second_before_first_replied.load(Ordering::SeqCst));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn rpc_envelope_returns_remote_error_without_string_throwing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (_, body) = read_request(&mut stream);
+            let request: Value = serde_json::from_str(&body).unwrap();
+            let rpc_id = request["rpcId"].as_str().unwrap();
+            let reply = json!({"type":"server-response","rpcId":rpc_id,"result":{"ok":false,"error":{"code":"session/conflict","message":"busy"}}});
+            respond(&mut stream, 200, "Content-Type: application/json\r\n", &reply.to_string());
+        });
+        let client = raw_client(format!("http://127.0.0.1:{port}"));
+        let envelope = client.rpc_envelope("session/rename".into(), "{}".into()).unwrap();
+        let parsed: Value = serde_json::from_str(&envelope).unwrap();
+        assert_eq!(parsed["ok"], false);
+        assert_eq!(parsed["error"]["code"], "session/conflict");
+        server.join().unwrap();
     }
 }
