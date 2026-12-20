@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **PDF 双指缩放与页码跳转（2026-12-21，feat/pdf-pinch-pagejump）**：补齐 PDF 预览的手机端手势与长文档导航（对齐 Web PDF 查看器的缩放手感/页码入口）。
+  - **双指缩放**：每页 Box 增加 `awaitEachGesture` 双指检测（仅按下指针 >1 且 `calculateZoom` 有变化时消费事件并更新缩放，单指仍交给 LazyColumn 垂直滚动/页面横向滚动）；`pdfZoomAfterPinch` 钳制 0.5–3 倍；HUD 的 −/+ 沿用同一范围（上限由 2.5 提升到 3）；双击仍切换 1/2 倍；缩放后按容器宽度重渲染（480–2600px），页面宽度随 zoom 变化并可横向滚动。
+  - **页码跳转**：底部页码指示「n / N」改为可点击，打开 `PdfPageJumpDialog`：数字键盘输入（过滤非数字、最多 6 位）、显示总页数、`clampPdfPage` 钳制 1..N、非法输入禁用「跳转」、键盘 Go 可直接跳转；跳转通过 `listState.scrollToItem(page-1)` 并关闭弹窗；取消按钮。
+  - **测试/验证**：新增 `NativePdfPreviewTest`（双指缩放乘算与 0.5/3 钳制；页码输入 5/99/0/-3/abc/空/pageCount=0）；新增 `NativePdfPreviewUiTest`（弹窗标题/总页数/输入 99 后点击跳转回报 10）；全量 Android **215 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：Robolectric 无法验证真实双指手势与 PdfRenderer 渲染，仅验证缩放数学与弹窗；缩放时不支持双指平移（松手后用单指横向滚动）；重载后缩放重置；高倍缩放受 2600px 渲染上限影响清晰度；PDF 文字层/选择/搜索仍不做；未真机验证。
 - **xlsx 单元格边框 + HTML 标题/表格图片（2026-12-21，feat/borders-html-heading-table-images）**：继续补齐预览细节：xlsx 自定义边框上屏；HTML 标题与表格单元格内的图片不再只显示 alt。
   - **xlsx 边框**：解析 `styles.xml` 的 `<borders>`（left/right/top/bottom 的 style 与颜色，颜色走 rgb/theme+tint/indexed 同一解析，未指定颜色默认黑色；style 为空/none 视为无边框），`cellXfs` 通过 `borderId` 绑定；`SpreadsheetCell` 增加 borderTop/Right/Bottom/Left，`styleSpreadsheetCell` 一并复制；UI 在非覆盖单元格上用 `drawWithContent` 叠加 1.5dp 彩色边线（保留原有浅网格），合并区域由左上角单元格的边框绘制；默认浅网格仍覆盖无自定义边框的单元格。
   - **HTML 标题/表格图片**：`h1`–`h6` 提取后代 `img`，克隆移除图片后渲染标题文字，图片在标题下方走 `HtmlBlockImage`（链接优先/否则 lightbox）；`HtmlTable` 接收 `imageContext`，单元格含图片时克隆移除后显示文字 + 图片列（仍受 150dp 单元格宽度约束）。
