@@ -84,15 +84,25 @@ impl client::Handler for ClientHandler {
 }
 
 struct Inner {
-    runtime: Option<Runtime>,
+    /// Shared so `exec`/`start_forward` can clone it under the mutex and release the
+    /// mutex before blocking on the runtime; the last owner shuts the runtime down.
+    runtime: Option<Arc<Runtime>>,
     handle: Option<Arc<client::Handle<ClientHandler>>>,
     forward_task: Option<tokio::task::JoinHandle<()>>,
     local_port: Option<u16>,
 }
 
+/// Upper bound on waiting for the graceful SSH disconnect during shutdown.
+const SHUTDOWN_DISCONNECT_TIMEOUT: Duration = Duration::from_millis(1_000);
+/// Grace period given to worker threads when we own the last runtime reference.
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
+
 #[derive(uniffi::Object)]
 pub struct SshSession {
     inner: Mutex<Inner>,
+    /// Serializes `start_forward` so two concurrent calls cannot bind two listeners
+    /// and leak the first forward task. Never held while blocking on the runtime.
+    forward_lock: Mutex<()>,
 }
 
 fn map_key_error(error: &russh::keys::Error, path: &str) -> SshError {
@@ -112,33 +122,35 @@ async fn exec_command(
     command: String,
     timeout_ms: u64,
 ) -> Result<String, SshError> {
-    let mut channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|e| fail(format!("exec channel open failed: {e}")))?;
-    channel
-        .exec(true, command)
-        .await
-        .map_err(|e| fail(format!("exec failed: {e}")))?;
-    let output = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let sink = output.clone();
-    let read = async move {
+    let timeout_ms = timeout_ms.max(1);
+    let operation = async {
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| fail(format!("exec channel open failed: {e}")))?;
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|e| fail(format!("exec failed: {e}")))?;
+        let mut output = Vec::<u8>::new();
         while let Some(msg) = channel.wait().await {
             match msg {
                 ChannelMsg::Data { data } => {
-                    sink.lock().unwrap().extend_from_slice(&data);
+                    output.extend_from_slice(&data);
                 }
                 ChannelMsg::ExtendedData { data, .. } => {
-                    sink.lock().unwrap().extend_from_slice(&data);
+                    output.extend_from_slice(&data);
                 }
                 ChannelMsg::Close => break,
                 _ => {}
             }
         }
+        Ok::<String, SshError>(String::from_utf8_lossy(&output).trim().to_string())
     };
-    let _ = tokio::time::timeout(Duration::from_millis(timeout_ms.max(1)), read).await;
-    let bytes = output.lock().unwrap().clone();
-    Ok(String::from_utf8_lossy(&bytes).trim().to_string())
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), operation).await {
+        Ok(result) => result,
+        Err(_) => Err(fail(format!("exec timed out after {timeout_ms}ms"))),
+    }
 }
 
 async fn forward_stream(
@@ -213,6 +225,15 @@ async fn run_forward(
             }
             Err(_) => continue,
         }
+    }
+}
+
+/// Shut the runtime down when this is the last owner; otherwise an in-flight
+/// `exec`/`start_forward` still holds a clone and will drop it when it finishes.
+fn shutdown_runtime(runtime: Arc<Runtime>) {
+    match Arc::try_unwrap(runtime) {
+        Ok(runtime) => runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT),
+        Err(runtime) => drop(runtime),
     }
 }
 
@@ -318,18 +339,28 @@ impl SshSession {
         }
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
-                runtime: Some(runtime),
+                runtime: Some(Arc::new(runtime)),
                 handle: Some(Arc::new(handle)),
                 forward_task: None,
                 local_port: None,
             }),
+            forward_lock: Mutex::new(()),
         }))
     }
 
     pub fn exec(&self, command: String, timeout_ms: i32) -> Result<String, SshError> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let runtime = guard.runtime.as_ref().ok_or_else(|| fail("SSH session is closed"))?;
-        let handle = guard.handle.as_ref().ok_or_else(|| fail("SSH session is closed"))?.clone();
+        let (runtime, handle) = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let runtime = guard
+                .runtime
+                .clone()
+                .ok_or_else(|| fail("SSH session is closed"))?;
+            let handle = guard
+                .handle
+                .clone()
+                .ok_or_else(|| fail("SSH session is closed"))?;
+            (runtime, handle)
+        };
         let timeout = if timeout_ms > 0 { timeout_ms as u64 } else { 8_000 };
         runtime.block_on(exec_command(&handle, command, timeout))
     }
@@ -343,12 +374,25 @@ impl SshSession {
         if !(1..=65535).contains(&remote_port) {
             return Err(fail(format!("invalid remote port: {remote_port}")));
         }
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(port) = guard.local_port {
-            return Ok(port as i32);
-        }
-        let runtime = guard.runtime.as_ref().ok_or_else(|| fail("SSH session is closed"))?;
-        let handle = guard.handle.as_ref().ok_or_else(|| fail("SSH session is closed"))?.clone();
+        // Keep the inner mutex off the runtime: only clone what we need, then bind
+        // outside any lock. `forward_lock` makes concurrent start_forward calls
+        // behave like the old single-lock version (the second call reuses the port).
+        let _start_guard = self.forward_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (runtime, handle) = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(port) = guard.local_port {
+                return Ok(port as i32);
+            }
+            let runtime = guard
+                .runtime
+                .clone()
+                .ok_or_else(|| fail("SSH session is closed"))?;
+            let handle = guard
+                .handle
+                .clone()
+                .ok_or_else(|| fail("SSH session is closed"))?;
+            (runtime, handle)
+        };
         let bound = runtime.block_on(async move {
             let mut last_error: Option<String> = None;
             for candidate in local_ports {
@@ -369,6 +413,13 @@ impl SshSession {
             Err(last_error.unwrap_or_else(|| "no local port candidates".to_string()))
         });
         let (listener, local_port) = bound.map_err(|e| fail(format!("local forward bind failed: {e}")))?;
+        // Re-check under the inner mutex: shutdown may have cleared the session while
+        // we were binding. Spawn and record in the same short critical section so a
+        // concurrent shutdown either aborts the task or observes the closed state here.
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.runtime.is_none() || guard.handle.is_none() {
+            return Err(fail("SSH session is closed"));
+        }
         let task = runtime.spawn(run_forward(handle, listener, remote_host, remote_port as u16));
         guard.forward_task = Some(task);
         guard.local_port = Some(local_port);
@@ -381,29 +432,41 @@ impl SshSession {
     }
 
     pub fn is_alive(&self) -> bool {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .handle
-            .as_ref()
-            .map(|handle| !handle.is_closed())
-            .unwrap_or(false)
+        // Clone under the short mutex and probe outside it so this can never wait
+        // behind a long exec/probe.
+        let handle = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.handle.clone()
+        };
+        handle.map(|handle| !handle.is_closed()).unwrap_or(false)
     }
 
     pub fn shutdown(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(task) = guard.forward_task.take() {
+        // Detach everything under the mutex, then release it before any network or
+        // runtime work. In-flight exec/start_forward calls keep their own runtime Arc;
+        // shutdown_runtime() lets the last owner tear the runtime down.
+        let (handle, runtime, forward_task) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let forward_task = guard.forward_task.take();
+            let handle = guard.handle.take();
+            let runtime = guard.runtime.take();
+            guard.local_port = None;
+            (handle, runtime, forward_task)
+        };
+        if let Some(task) = forward_task {
             task.abort();
         }
-        guard.local_port = None;
-        if let Some(handle) = guard.handle.take() {
-            if let Some(runtime) = guard.runtime.take() {
+        if let Some(runtime) = runtime {
+            if let Some(handle) = handle {
                 let _ = runtime.block_on(async {
-                    handle.disconnect(Disconnect::ByApplication, "", "en").await
+                    tokio::time::timeout(
+                        SHUTDOWN_DISCONNECT_TIMEOUT,
+                        handle.disconnect(Disconnect::ByApplication, "", "en"),
+                    )
+                    .await
                 });
-                runtime.shutdown_timeout(Duration::from_millis(200));
             }
-        } else if let Some(runtime) = guard.runtime.take() {
-            runtime.shutdown_timeout(Duration::from_millis(200));
+            shutdown_runtime(runtime);
         }
     }
 }
@@ -418,6 +481,46 @@ mod tests {
         let _ = rt;
         // SshError renders its message.
         assert_eq!(fail("x").to_string(), "x");
+    }
+
+    fn closed_session() -> SshSession {
+        SshSession {
+            inner: Mutex::new(Inner {
+                runtime: None,
+                handle: None,
+                forward_task: None,
+                local_port: None,
+            }),
+            forward_lock: Mutex::new(()),
+        }
+    }
+
+    #[test]
+    fn closed_session_operations_fail_fast() {
+        let session = closed_session();
+        assert!(!session.is_alive());
+        assert_eq!(
+            session.exec("true".into(), 100).unwrap_err().to_string(),
+            "SSH session is closed"
+        );
+        assert_eq!(
+            session
+                .start_forward("127.0.0.1".into(), 80, vec![0])
+                .unwrap_err()
+                .to_string(),
+            "SSH session is closed"
+        );
+        assert_eq!(
+            session
+                .start_forward("127.0.0.1".into(), 0, vec![0])
+                .unwrap_err()
+                .to_string(),
+            "invalid remote port: 0"
+        );
+        assert!(session.local_base_url().is_none());
+        // Shutdown must be safe and idempotent even before a session existed.
+        session.shutdown();
+        session.shutdown();
     }
 
     #[test]

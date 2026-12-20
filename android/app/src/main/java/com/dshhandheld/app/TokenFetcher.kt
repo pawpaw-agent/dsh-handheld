@@ -36,15 +36,16 @@ object TokenFetcher {
         }
         val token = outcome.token
         if (token == null) {
-            DiagLog.w(TAG, "autoFetchToken: 无候选；fall back to manual token")
+            DiagLog.w(TAG, "autoFetchToken: 没有已验证的候选；保留现有 token")
             return null
         }
-        if (outcome.verified) {
-            // 只记长度：令牌前缀本身也是凭据
-            DiagLog.i(TAG, "autoFetchToken: SUCCESS（已验证）len=${token.length}")
-        } else {
-            DiagLog.w(TAG, "autoFetchToken: 无一验证通过，回退首候选 len=${token.length}")
+        // 双重保险：Rust 只在验证通过时返回 token；未验证候选绝不覆盖 SecurePrefs 中已有 token。
+        if (!outcome.verified) {
+            DiagLog.w(TAG, "autoFetchToken: 候选未验证，拒绝写入 len=${token.length}")
+            return null
         }
+        // 只记长度：令牌前缀本身也是凭据
+        DiagLog.i(TAG, "autoFetchToken: SUCCESS（已验证）len=${token.length}")
         SecurePrefs.putString(prefs, PREF_SERVER_TOKEN, token)
         return token
     }
