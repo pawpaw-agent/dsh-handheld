@@ -132,6 +132,7 @@ class HarnessEventsClient(
             }
         } finally {
             runCatching { stream?.shutdown() }
+            runCatching { client.shutdown() }
             runCatching { client.close() }
         }
     }

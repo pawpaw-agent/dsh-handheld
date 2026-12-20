@@ -22,14 +22,74 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)]
 pub enum DshError {
-    #[error("{0}")]
-    Failed(String),
+    /// The API cookie or launch token was rejected (HTTP 401 / rejected token exchange).
+    // UniFFI Kotlin error classes expose fields as properties; avoid a field named `message`
+    // because it collides with kotlin.Throwable.message. `detail` carries the display text.
+    #[error("{detail}")]
+    Unauthorized { detail: String },
+    /// The Host refused access (HTTP 403, including a WebSocket mux handshake rejection).
+    #[error("{detail}")]
+    Forbidden { detail: String },
+    /// A connect/RPC/stream operation exceeded its deadline.
+    #[error("{detail}")]
+    Timeout { detail: String },
+    /// Network / WebSocket transport failure.
+    #[error("{detail}")]
+    Transport { detail: String },
+    /// Malformed JSON/envelope/stream response.
+    #[error("{detail}")]
+    Protocol { detail: String },
+    /// Non-auth HTTP status failure; `detail` preserves the historical text.
+    #[error("{detail}")]
+    Http { status: i32, detail: String },
+    /// Remote RPC returned `{ ok: false, error: { code, message } }`.
+    #[error("{code}: {detail}")]
+    Remote { code: String, detail: String },
+    /// Local validation or generic failure.
+    #[error("{detail}")]
+    Failed { detail: String },
 }
 
 fn fail(message: impl Into<String>) -> DshError {
-    DshError::Failed(message.into())
+    DshError::Failed { detail: message.into() }
+}
+
+fn protocol_error(message: impl Into<String>) -> DshError {
+    DshError::Protocol { detail: message.into() }
+}
+
+fn http_error(status: StatusCode, message: impl Into<String>) -> DshError {
+    let detail = message.into();
+    match status.as_u16() {
+        401 => DshError::Unauthorized { detail },
+        403 => DshError::Forbidden { detail },
+        _ => DshError::Http { status: status.as_u16() as i32, detail },
+    }
+}
+
+fn transport_error(context: &str, error: reqwest::Error) -> DshError {
+    let detail = format!("{context}: {error}");
+    if error.is_timeout() {
+        DshError::Timeout { detail }
+    } else {
+        DshError::Transport { detail }
+    }
+}
+
+fn mux_connect_error(error: tokio_tungstenite::tungstenite::Error) -> DshError {
+    let detail = format!("WebSocket mux connect failed: {error}");
+    match &error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            let status = response.status().as_u16();
+            match status {
+                401 => DshError::Unauthorized { detail },
+                403 => DshError::Forbidden { detail },
+                _ => DshError::Http { status: status as i32, detail },
+            }
+        }
+        _ => DshError::Transport { detail },
+    }
 }
 
 const MUX_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -53,6 +113,8 @@ struct Inner {
 #[derive(uniffi::Object)]
 pub struct DshClient {
     inner: Mutex<Inner>,
+    /// Set by `shutdown`; all later RPC/stream operations fail and no new mux is created.
+    closed: AtomicBool,
 }
 
 fn extract_cookie_pair(raw: &str) -> Option<String> {
@@ -367,8 +429,13 @@ async fn connect_mux(base: &str, cookie: &str) -> Result<MuxHandle, DshError> {
     );
     let (ws, _response) = tokio::time::timeout(MUX_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
         .await
-        .map_err(|_| fail(format!("WebSocket mux connect timed out after {}s", MUX_CONNECT_TIMEOUT.as_secs())))?
-        .map_err(|e| fail(format!("WebSocket mux connect failed: {e}")))?;
+        .map_err(|_| DshError::Timeout {
+            detail: format!(
+                "WebSocket mux connect timed out after {}s",
+                MUX_CONNECT_TIMEOUT.as_secs()
+            ),
+        })?
+        .map_err(mux_connect_error)?;
     let (mut writer, mut reader) = ws.split();
     let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
     let alive = Arc::new(AtomicBool::new(true));
@@ -511,7 +578,7 @@ impl DshStream {
             return Err(fail("stream is closed"));
         }
         let value: Value = serde_json::from_str(&value_json)
-            .map_err(|e| fail(format!("invalid stream item JSON: {e}")))?;
+            .map_err(|e| protocol_error(format!("invalid stream item JSON: {e}")))?;
         let message = json!({
             "type": "item",
             "streamId": self.stream_id,
@@ -519,10 +586,19 @@ impl DshStream {
         });
         self.ws_tx
             .send(Message::Text(message.to_string().into()))
-            .map_err(|_| fail("stream mux socket is closed"))
+            .map_err(|_| DshError::Transport {
+                detail: "stream mux socket is closed".into(),
+            })
     }
 }
 impl DshClient {
+    fn ensure_open(&self) -> Result<(), DshError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(fail("DshClient is shut down"));
+        }
+        Ok(())
+    }
+
     /// Snapshot the immutable connection fields so network I/O never runs while holding the client mutex.
     fn connection(&self) -> (String, String, Client, Arc<Runtime>) {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -550,6 +626,7 @@ impl DshClient {
 
     /// Shared unary RPC transport. Returns the server `result` object (`{ok,value}` or `{ok:false,error}`).
     fn call_rpc_result(&self, method: String, args_json: String) -> Result<Value, DshError> {
+        self.ensure_open()?;
         let method = method.trim().trim_start_matches('/').to_string();
         if method.is_empty() || method.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
             return Err(fail(format!("invalid Remote method: {method}")));
@@ -578,22 +655,22 @@ impl DshClient {
                     .send()
                     .await
             })
-            .map_err(|e| fail(format!("RPC transport failed: {e}")))?;
+            .map_err(|e| transport_error("RPC transport failed", e))?;
         let status = response.status();
         if !status.is_success() {
-            return Err(fail(format!("RPC HTTP {}", status.as_u16())));
+            return Err(http_error(status, format!("RPC HTTP {}", status.as_u16())));
         }
         let body: Value = runtime
             .block_on(response.json::<Value>())
-            .map_err(|e| fail(format!("invalid RPC response JSON: {e}")))?;
+            .map_err(|e| protocol_error(format!("invalid RPC response JSON: {e}")))?;
         let envelope_type = body.get("type").and_then(Value::as_str);
         let returned_id = body.get("rpcId").and_then(Value::as_str);
         if envelope_type != Some("server-response") || returned_id != Some(rpc_id.as_str()) {
-            return Err(fail("invalid server-response envelope"));
+            return Err(protocol_error("invalid server-response envelope"));
         }
         body.get("result")
             .cloned()
-            .ok_or_else(|| fail("server-response missing result"))
+            .ok_or_else(|| protocol_error("server-response missing result"))
     }
 }
 
@@ -631,15 +708,16 @@ impl DshClient {
             .append_pair("interactions", &interactions);
         let response = runtime
             .block_on(async { client.get(url).send().await })
-            .map_err(|e| fail(format!("token exchange failed: {e}")))?;
+            .map_err(|e| transport_error("token exchange failed", e))?;
         let status = response.status();
         if status != StatusCode::FOUND
             && status != StatusCode::SEE_OTHER
             && status != StatusCode::TEMPORARY_REDIRECT
         {
-            return Err(fail(format!(
-                "token exchange rejected: HTTP {}", status.as_u16()
-            )));
+            return Err(http_error(
+                status,
+                format!("token exchange rejected: HTTP {}", status.as_u16()),
+            ));
         }
         let mut cookie: Option<String> = None;
         for value in response.headers().get_all(SET_COOKIE) {
@@ -650,7 +728,7 @@ impl DshClient {
                 }
             }
         }
-        let cookie = cookie.ok_or_else(|| fail("token exchange returned no session cookie"))?;
+        let cookie = cookie.ok_or_else(|| protocol_error("token exchange returned no session cookie"))?;
         Ok(std::sync::Arc::new(Self {
             inner: Mutex::new(Inner {
                 base,
@@ -659,6 +737,7 @@ impl DshClient {
                 runtime: Arc::new(runtime),
                 mux: None,
             }),
+            closed: AtomicBool::new(false),
         }))
     }
 
@@ -670,9 +749,9 @@ impl DshClient {
             Ok(serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string()))
         } else {
             let error = result.get("error").cloned().unwrap_or(Value::Null);
-            let code = error.get("code").and_then(Value::as_str).unwrap_or("unknown");
-            let message = error.get("message").and_then(Value::as_str).unwrap_or("RPC failed");
-            Err(fail(format!("{code}: {message}")))
+            let code = error.get("code").and_then(Value::as_str).unwrap_or("unknown").to_string();
+            let message = error.get("message").and_then(Value::as_str).unwrap_or("RPC failed").to_string();
+            Err(DshError::Remote { code, detail: message })
         }
     }
     /// Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
@@ -812,6 +891,7 @@ impl DshClient {
 
     /// Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
     pub fn open_stream(&self, endpoint: String, args_json: String) -> Result<Arc<DshStream>, DshError> {
+        self.ensure_open()?;
         let endpoint = endpoint.trim().trim_start_matches('/').to_string();
         if endpoint.is_empty()
             || endpoint.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
@@ -862,7 +942,9 @@ impl DshClient {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&stream_id);
-            return Err(fail("stream mux socket is closed"));
+            return Err(DshError::Transport {
+                detail: "stream mux socket is closed".into(),
+            });
         }
         Ok(Arc::new(DshStream {
             receiver: Mutex::new(rx),
@@ -891,6 +973,7 @@ impl DshClient {
         dest_path: String,
         max_bytes: i64,
     ) -> Result<String, DshError> {
+        self.ensure_open()?;
         if absolute_path.trim().is_empty() || absolute_path.contains('\0') {
             return Err(fail("invalid download path"));
         }
@@ -921,7 +1004,7 @@ impl DshClient {
                         .send()
                         .await
                 })
-                .map_err(|e| fail(format!("file download failed: {e}")))?;
+                .map_err(|e| transport_error("file download failed", e))?;
             if resp.status() == StatusCode::FOUND || resp.status() == StatusCode::SEE_OTHER {
                 if let Some(location) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) {
                     url = reqwest::Url::parse(location)
@@ -942,7 +1025,10 @@ impl DshClient {
         let response = response.ok_or_else(|| fail("file download redirect without location"))?;
         let status = response.status();
         if !status.is_success() {
-            return Err(fail(format!("file download HTTP {}", status.as_u16())));
+            return Err(http_error(
+                status,
+                format!("file download HTTP {}", status.as_u16()),
+            ));
         }
         let content_type = response
             .headers()
@@ -961,7 +1047,7 @@ impl DshClient {
             let mut stream = response.bytes_stream();
             let mut total: u64 = 0;
             while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(|e| fail(format!("file download read failed: {e}")))?;
+                let chunk = chunk.map_err(|e| transport_error("file download read failed", e))?;
                 total = total.saturating_add(chunk.len() as u64);
                 if max_bytes > 0 && total > max_bytes as u64 {
                     return Err(fail(format!("file download exceeds {max_bytes} bytes")));
@@ -988,6 +1074,35 @@ impl DshClient {
             return Err(fail(format!("finalize download failed: {e}")));
         }
         Ok(json!({ "dest": dest_path, "bytes": total, "contentType": content_type }).to_string())
+    }
+    /// Close the shared stream mux, fail active streams, and reject all future calls.
+    /// Idempotent; the object can still be dropped/closed after this returns.
+    pub fn shutdown(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mux = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.mux.take()
+        };
+        let Some(mux) = mux else {
+            return;
+        };
+        mux.alive.store(false, Ordering::SeqCst);
+        let senders: Vec<_> = mux
+            .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, sender)| sender)
+            .collect();
+        for sender in senders {
+            let _ = sender.send(DshStreamEvent::Error {
+                code: "gateway/transport".into(),
+                message: "client shut down".into(),
+            });
+        }
+        let _ = mux.ws_tx.send(Message::Close(None));
     }
 }
 
@@ -1077,6 +1192,7 @@ mod tests {
             respond(&mut stream, 401, "", "unauthorized");
         });
         let error = DshClient::connect(format!("http://127.0.0.1:{port}"), "bad".into(), "answer".into()).err().unwrap();
+        assert!(matches!(&error, DshError::Unauthorized { .. }), "{error:?}");
         assert!(error.to_string().contains("HTTP 401"), "{error}");
         server.join().unwrap();
     }
@@ -1146,6 +1262,7 @@ mod tests {
                 runtime: runtime.clone(),
                 mux: None,
             }),
+            closed: AtomicBool::new(false),
         };
         let stream = dsh
             .open_stream(
@@ -1208,6 +1325,7 @@ mod tests {
                 runtime: runtime.clone(),
                 mux: None,
             }),
+            closed: AtomicBool::new(false),
         };
         let events = dsh.events_stream().unwrap();
         let follow = dsh.session_follow("s1".into(), false).unwrap();
@@ -1446,6 +1564,7 @@ mod tests {
                 runtime,
                 mux: None,
             }),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -1625,6 +1744,97 @@ mod tests {
         let parsed: Value = serde_json::from_str(&envelope).unwrap();
         assert_eq!(parsed["ok"], false);
         assert_eq!(parsed["error"]["code"], "session/conflict");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn token_rejected_forbidden_is_typed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_request(&mut stream);
+            respond(&mut stream, 403, "", "forbidden");
+        });
+        let error = DshClient::connect(format!("http://127.0.0.1:{port}"), "bad".into(), "answer".into())
+            .err()
+            .unwrap();
+        assert!(matches!(&error, DshError::Forbidden { .. }), "{error:?}");
+        assert!(error.to_string().contains("HTTP 403"), "{error}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn rpc_http_and_remote_errors_are_typed_with_legacy_messages() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            // connect
+            let (mut stream, _) = listener.accept().unwrap();
+            let (headers, _) = read_request(&mut stream);
+            assert!(headers.starts_with("GET /connect?"), "{headers}");
+            respond(&mut stream, 302, "Set-Cookie: dsh-auth-test=abc; Path=/\r\n", "");
+            // RPC -> 401
+            let (mut stream, _) = listener.accept().unwrap();
+            let (_, _) = read_request(&mut stream);
+            respond(&mut stream, 401, "", "unauthorized");
+            // RPC -> envelope ok:false
+            let (mut stream, _) = listener.accept().unwrap();
+            let (_, body) = read_request(&mut stream);
+            let request: Value = serde_json::from_str(&body).unwrap();
+            let rpc_id = request["rpcId"].as_str().unwrap();
+            let reply = json!({"type":"server-response","rpcId":rpc_id,"result":{"ok":false,"error":{"code":"session/conflict","message":"busy"}}});
+            respond(&mut stream, 200, "Content-Type: application/json\r\n", &reply.to_string());
+        });
+        let client = DshClient::connect(format!("http://127.0.0.1:{port}"), "secret".into(), "answer".into()).unwrap();
+        let unauthorized = client.rpc("session/list".into(), "{}".into()).unwrap_err();
+        assert!(matches!(&unauthorized, DshError::Unauthorized { .. }), "{unauthorized:?}");
+        assert!(unauthorized.to_string().contains("RPC HTTP 401"), "{unauthorized}");
+        let remote = client.rpc("session/rename".into(), "{}".into()).unwrap_err();
+        assert!(matches!(&remote, DshError::Remote { code, detail } if code == "session/conflict" && detail == "busy"), "{remote:?}");
+        assert_eq!(remote.to_string(), "session/conflict: busy");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_fails_streams_and_rejects_future_calls() {
+        use tokio::net::TcpListener as AsyncListener;
+        use tokio_tungstenite::accept_async;
+
+        let server_runtime = Runtime::new().unwrap();
+        let listener = server_runtime.block_on(async { AsyncListener::bind("127.0.0.1:0").await.unwrap() });
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            server_runtime.block_on(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(tcp).await.unwrap();
+                let msg = ws.next().await.unwrap().unwrap();
+                let open: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+                assert_eq!(open["type"], "open");
+                // Wait for the client's Close frame (bounded so a regression cannot hang CI forever).
+                let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+                let _ = ws.close(None).await;
+            });
+        });
+        let client = raw_client(format!("http://{addr}"));
+        let stream = client.open_stream("$events".into(), "{}".into()).unwrap();
+        client.shutdown();
+        match stream.next(2_000) {
+            Some(DshStreamEvent::Error { code, message }) => {
+                assert_eq!(code, "gateway/transport");
+                assert_eq!(message, "client shut down");
+            }
+            other => panic!("expected shutdown error, got {other:?}"),
+        }
+        assert!(stream.next(10).is_none());
+        let rpc_error = client.rpc("session/list".into(), "{}".into()).unwrap_err();
+        assert!(rpc_error.to_string().contains("shut down"), "{rpc_error}");
+        assert!(client.open_stream("$events".into(), "{}".into()).is_err());
+        assert!(client
+            .download_file("/remote".into(), String::new(), "/tmp/dsh-shutdown-test".into(), 0)
+            .is_err());
+        client.shutdown();
+        assert!(client.live_mux().is_none());
         server.join().unwrap();
     }
 }
