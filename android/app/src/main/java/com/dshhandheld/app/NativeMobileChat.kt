@@ -2418,12 +2418,7 @@ private fun RenameSessionContent(initial: String, onDismiss: () -> Unit, onConfi
 @Composable
 internal fun MobileApprovalTakeover(interaction: NativeInteraction, busy: Boolean, onAnswer: (String) -> Unit) {
     val p = LocalDshPalette.current
-    val req = interaction.request
-    val toolName = req.optString("toolName").ifBlank { "工具" }
-    val reason = req.optString("reason").trim()
-    val displayReason = req.optJSONObject("displayReason")
-    val headline = reason.ifBlank { "工具 $toolName 请求越权执行" }
-    val desc = displayReason?.optString("zh").orEmpty().ifBlank { displayReason?.optString("en").orEmpty() }
+    val presentation = approvalCardPresentation(interaction.request)
     val shape = RoundedCornerShape(20.dp)
     Column(Modifier.fillMaxWidth().clip(shape).background(p.inputMajor).border(1.dp, p.warnSecondary, shape)) {
         Row(Modifier.fillMaxWidth().background(p.warnTertiary).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2431,14 +2426,10 @@ internal fun MobileApprovalTakeover(interaction: NativeInteraction, busy: Boolea
             Spacer(Modifier.width(8.dp))
             Text("等待审批", color = p.warn, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
-            Text(toolName, color = p.textTertiary, fontSize = 12.sp)
+            Text(presentation.toolLabel, color = p.textTertiary, fontSize = 12.sp)
         }
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
-            Text(headline, color = p.textPrimary, fontSize = 15.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
-            if (desc.isNotBlank() && desc != headline) {
-                Spacer(Modifier.height(4.dp))
-                Text(desc, color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp)
-            }
+            Text(presentation.title, color = p.textPrimary, fontSize = 15.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             MobButton("拒绝", onClick = { onAnswer(JSONObject.quote("rejected")) }, modifier = Modifier.weight(1f).testTag("approval-reject"), primary = false, enabled = !busy)

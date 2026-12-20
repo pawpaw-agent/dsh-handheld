@@ -29,8 +29,13 @@ class NativeCardUiTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun approvalRequest(reason: String = "escalate sandbox to danger-full-access") =
-        JSONObject().put("toolName", "bash").put("reason", reason)
+    private fun approvalRequest(
+        reason: String = "escalate sandbox to danger-full-access",
+        toolName: String = "bash",
+        displayReason: JSONObject? = null,
+    ) = JSONObject().put("toolName", toolName).put("reason", reason).apply {
+        displayReason?.let { put("displayReason", it) }
+    }
 
     private fun questionRequest(spec: String) = JSONObject(spec)
 
@@ -43,8 +48,32 @@ class NativeCardUiTest {
             }
         }
         composeRule.onNodeWithText("等待审批").assertIsDisplayed()
-        composeRule.onNodeWithText("bash").assertIsDisplayed()
+        composeRule.onNodeWithText("运行命令").assertIsDisplayed()
         composeRule.onNodeWithText("允许一次").assertIsDisplayed()
+        composeRule.onNodeWithTag("approval-allow").performClick()
+        composeRule.waitForIdle()
+        assertEquals("\"allowed-once\"", answer)
+    }
+
+    @Test
+    fun approvalCard_prefersLocalizedDisplayReasonOverEnglishReason() {
+        var answer: String? = null
+        val request = approvalRequest(
+            reason = "escalate sandbox to danger-full-access",
+            displayReason = JSONObject()
+                .put("en", "Run with full permissions")
+                .put("zh", "以完全权限运行命令"),
+        )
+        composeRule.setContent {
+            DshMobileTheme {
+                MobileApprovalTakeover(NativeInteraction("evt-1b", "approval/request", request), busy = false) { answer = it }
+            }
+        }
+        composeRule.onNodeWithText("等待审批").assertIsDisplayed()
+        composeRule.onNodeWithText("以完全权限运行命令").assertIsDisplayed()
+        composeRule.onNodeWithText("运行命令").assertIsDisplayed()
+        composeRule.onNodeWithText("escalate sandbox to danger-full-access").assertDoesNotExist()
+        composeRule.onNodeWithText("Run with full permissions").assertDoesNotExist()
         composeRule.onNodeWithTag("approval-allow").performClick()
         composeRule.waitForIdle()
         assertEquals("\"allowed-once\"", answer)
