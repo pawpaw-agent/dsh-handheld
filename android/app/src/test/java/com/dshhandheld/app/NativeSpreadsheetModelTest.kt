@@ -115,6 +115,45 @@ class NativeSpreadsheetModelTest {
         assertEquals(SpreadsheetCell("42", numeric = true), row[5])
     }
 
+    private fun visualFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Visual" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/styles.xml", """<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="3"><font/><font><b/></font><font><i/><color rgb="FFFF0000"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0"/><xf numFmtId="0" fontId="2" fillId="1"><alignment horizontal="center"/></xf><xf numFmtId="0" fontId="0" fillId="0"><alignment horizontal="right"/></xf><xf numFmtId="0" fontId="1" fillId="0"><alignment horizontal="left"/></xf></cellXfs></styleSheet>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="20" customWidth="1"/><col min="2" max="3" width="10"/></cols><sheetData>
+                <row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Note</t></is></c><c r="B1" s="2"><v>7</v></c><c r="C1" s="3" t="inlineStr"><is><t>Left</t></is></c></row>
+                <row r="2"><c r="A2" t="inlineStr"><is><t>Plain</t></is></c></row>
+                <row r="3"><c r="A3" s="1" t="inlineStr"><is><t>Merged</t></is></c><c r="B3"><v>1</v></c></row>
+                <row r="4"><c r="E4" s="1" t="inlineStr"><is><t>Tall</t></is></c></row>
+            </sheetData><mergeCells count="2"><mergeCell ref="A3:C3"/><mergeCell ref="E4:E5"/></mergeCells></worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun parsesMergesColumnWidthsColorsItalicAndAlignment() {
+        val result = parseXlsx(visualFixture()) as XlsxParseResult.Ok
+        val sheet = result.workbook.sheets[0]
+        assertEquals("Visual", sheet.name)
+        assertEquals(listOf(20f, 10f, 10f, 0f, 0f), sheet.columnWidths)
+        assertEquals(listOf(SpreadsheetMerge(2, 2, 0, 2), SpreadsheetMerge(3, 4, 4, 4)), sheet.merges)
+        assertEquals(5, sheet.rowCount)
+        assertEquals(5, sheet.columnCount)
+        val note = sheet.rows[0][0]
+        assertEquals("Note", note.text)
+        assertEquals(true, note.italic)
+        assertEquals(false, note.bold)
+        assertEquals(0xFFFF0000.toInt(), note.textColor)
+        assertEquals(0xFFFFFF00.toInt(), note.fillColor)
+        assertEquals(SpreadsheetAlign.Center, note.align)
+        assertEquals(SpreadsheetAlign.Right, sheet.rows[0][1].align)
+        assertEquals(true, sheet.rows[0][2].bold)
+        assertEquals(SpreadsheetAlign.Left, sheet.rows[0][2].align)
+        assertEquals("Merged", sheet.rows[2][0].text)
+        assertEquals("Tall", sheet.rows[3][4].text)
+    }
+
     @Test
     fun rejectsBrokenZipAndMissingWorkbook() {
         assertTrue(parseXlsx(byteArrayOf(1, 2, 3, 4)) is XlsxParseResult.Error)
