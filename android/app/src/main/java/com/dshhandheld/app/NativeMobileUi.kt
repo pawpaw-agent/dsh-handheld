@@ -301,6 +301,10 @@ internal fun MobileDshRoot(activity: NativeClientActivity) {
     }
 }
 
+/** 分支成功后从最新会话列表里找到子会话；空 id/列表尚未包含时返回 null（调用方退回刷新）。 */
+internal fun findForkedSession(sessions: List<NativeSessionItem>, childId: String): NativeSessionItem? =
+    if (childId.isBlank()) null else sessions.firstOrNull { it.sessionId == childId }
+
 private enum class MobileRightTab { Start, Files, Terminal }
 private enum class MobilePicker { Model, Permission, Workspace, Preset }
 
@@ -556,6 +560,24 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                 onOpenRightPanel = { rightTab = MobileRightTab.Start },
                                 onOpenJobs = { jobsOpen = true },
                                 onSessionsRefresh = { refresh() },
+                                onSessionForked = { childId ->
+                                    scope.launch {
+                                        val loaded = withContext(Dispatchers.IO) {
+                                            runCatching { activity.loadSessions() }.getOrNull()
+                                        }
+                                        val item = loaded?.let { findForkedSession(it, childId) }
+                                        if (item != null) {
+                                            sessions = loaded
+                                            selectedSession = item
+                                            drawerOpen = false
+                                            rightTab = null
+                                            jobsOpen = false
+                                        } else {
+                                            // 事件流/列表尚未包含子会话：退回刷新，稍后可在侧栏选择。
+                                            refresh()
+                                        }
+                                    }
+                                },
                                 onToast = { showToast(it) },
                                 busyEnter = bootstrap.busyEnter,
                                 showCodeDiff = bootstrap.developerTools,

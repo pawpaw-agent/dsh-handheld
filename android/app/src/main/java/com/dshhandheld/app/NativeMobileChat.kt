@@ -135,6 +135,7 @@ internal fun NativeMobileChatScreen(
     onToast: (String) -> Unit,
     onSessionModel: (String, String, String) -> Unit,
     onBackHome: () -> Unit,
+    onSessionForked: (String) -> Unit = {},
     busyEnter: String = "queue",
     showCodeDiff: Boolean = true,
 ) {
@@ -149,6 +150,7 @@ internal fun NativeMobileChatScreen(
     }
     var feedbackItems by remember(session.sessionId) { mutableStateOf<Map<String, NativeMessageFeedbackItem>>(emptyMap()) }
     var feedbackTarget by remember(session.sessionId) { mutableStateOf<NativeFeedbackTarget?>(null) }
+    var feedbackReloadKey by remember(session.sessionId) { mutableIntStateOf(0) }
     var acc by remember(session.sessionId) { mutableStateOf<ChatAccumulator?>(null) }
     var olderRows by remember(session.sessionId) { mutableStateOf<List<ChatRow>>(emptyList()) }
     var chatState by remember(session.sessionId) { mutableStateOf(ChatState()) }
@@ -157,7 +159,7 @@ internal fun NativeMobileChatScreen(
     var running by remember(session.sessionId) { mutableStateOf(session.running) }
     // 与 Web 端一致：除 follow 流内的 turn/start|end 外，也消费 App 级 api-session/status，
     // 这样即使当前 follow 流重连/漏事件，手机上的运行中指示也能跟 Host/Web 对齐。
-    LaunchedEffect(session.sessionId, activity) {
+    LaunchedEffect(session.sessionId, activity, feedbackReloadKey) {
         val raw = withContext(Dispatchers.IO) {
             runCatching { activity.messageFeedbackList(session.sessionId) }.getOrNull()
         }
@@ -171,6 +173,8 @@ internal fun NativeMobileChatScreen(
             if (event.name == "api-session/status" && event.args.length() >= 2 && event.args.optString(0) == session.sessionId) {
                 running = event.args.optBoolean(1, running)
             }
+            // 事件流重连（events/ready）后重新读取反馈列表，对齐 Web 的 connection/reset resync。
+            if (event.name == "events/ready") feedbackReloadKey++
         }
     }
     var eventsClientId by remember(session.sessionId) { mutableStateOf<String?>(null) }
@@ -943,9 +947,9 @@ internal fun NativeMobileChatScreen(
     fun forkSession(atSeq: Long?) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { activity.forkSession(session.sessionId, atSeq) }
+                val childId = withContext(Dispatchers.IO) { activity.forkSession(session.sessionId, atSeq) }
                 onToast("已创建分支会话")
-                onSessionsRefresh()
+                onSessionForked(childId)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
