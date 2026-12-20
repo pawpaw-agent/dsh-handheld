@@ -323,7 +323,8 @@ internal fun NativeMobileChatScreen(
             error = null
             var lastSeq = 0L
             followLoop@ while (isActive) {
-                val event = withContext(Dispatchers.IO) { stream.next(500) } ?: continue
+                val event = withContext(Dispatchers.IO) { stream.next(500) }
+                if (event is DshStreamEvent.Timeout) continue
                 when (event) {
                     is DshStreamEvent.Item -> {
                         val frame = JSONObject(event.valueJson)
@@ -395,11 +396,12 @@ internal fun NativeMobileChatScreen(
                         streamDown = true
                         break
                     }
-                    DshStreamEvent.End -> {
+                    DshStreamEvent.End, DshStreamEvent.Closed -> {
                         status = "会话流已结束"
                         streamDown = true
                         break
                     }
+                    DshStreamEvent.Timeout -> Unit
                 }
             }
         } catch (ce: CancellationException) {
@@ -419,7 +421,8 @@ internal fun NativeMobileChatScreen(
         try {
             stream = withContext(Dispatchers.IO) { activity.openEvents() }
             while (isActive) {
-                val event = withContext(Dispatchers.IO) { stream.next(500) } ?: continue
+                val event = withContext(Dispatchers.IO) { stream.next(500) }
+                if (event is DshStreamEvent.Timeout) continue
                 when (event) {
                     is DshStreamEvent.Item -> {
                         val frame = JSONObject(event.valueJson)
@@ -454,11 +457,12 @@ internal fun NativeMobileChatScreen(
                         streamDown = true
                         break
                     }
-                    DshStreamEvent.End -> {
+                    DshStreamEvent.End, DshStreamEvent.Closed -> {
                         eventsClientId = null
                         streamDown = true
                         break
                     }
+                    DshStreamEvent.Timeout -> Unit
                 }
             }
         } catch (ce: CancellationException) {

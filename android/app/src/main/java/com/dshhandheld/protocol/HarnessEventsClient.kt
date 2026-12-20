@@ -98,7 +98,8 @@ class HarnessEventsClient(
             var clientId: String? = null
             DiagLog.i(TAG, "事件流已连接（Rust 核心）：$baseUrl/api/remote.mux")
             while (!stopped) {
-                val event = stream.next(500) ?: continue
+                val event = stream.next(500)
+                if (event is DshStreamEvent.Timeout) continue
                 when (event) {
                     is DshStreamEvent.Item -> {
                         val frame = runCatching { JSONObject(event.valueJson) }.getOrNull() ?: continue
@@ -127,7 +128,8 @@ class HarnessEventsClient(
                         }
                     }
                     is DshStreamEvent.Error -> throw IllegalStateException("事件流错误：${event.code}: ${event.message}")
-                    DshStreamEvent.End -> throw IllegalStateException("事件流结束")
+                    DshStreamEvent.End, DshStreamEvent.Closed -> throw IllegalStateException("事件流结束")
+                    DshStreamEvent.Timeout -> Unit
                 }
             }
         } finally {

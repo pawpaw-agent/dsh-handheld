@@ -1271,7 +1271,8 @@ internal fun NativeJobsPanel(activity: NativeClientActivity, sessionId: String, 
                 stream = s
                 listError = null
                 while (isActive) {
-                    val event = withContext(Dispatchers.IO) { s.next(500) } ?: continue
+                    val event = withContext(Dispatchers.IO) { s.next(500) }
+                    if (event is DshStreamEvent.Timeout) continue
                     when (event) {
                         is DshStreamEvent.Item -> {
                             val frame = runCatching { JSONObject(event.valueJson) }.getOrNull() ?: continue
@@ -1286,7 +1287,8 @@ internal fun NativeJobsPanel(activity: NativeClientActivity, sessionId: String, 
                             loaded = true
                             break
                         }
-                        DshStreamEvent.End -> break
+                        DshStreamEvent.End, DshStreamEvent.Closed -> break
+                        DshStreamEvent.Timeout -> Unit
                     }
                 }
             } catch (ce: CancellationException) {
@@ -1654,7 +1656,8 @@ private fun JobOutputBlock(activity: NativeClientActivity, sessionId: String, jo
                 stream = s
                 streamError = null
                 while (isActive) {
-                    val event = withContext(Dispatchers.IO) { s.next(500) } ?: continue
+                    val event = withContext(Dispatchers.IO) { s.next(500) }
+                    if (event is DshStreamEvent.Timeout) continue
                     when (event) {
                         is DshStreamEvent.Item -> {
                             val frame = runCatching { JSONObject(event.valueJson) }.getOrNull() ?: continue
@@ -1696,10 +1699,11 @@ private fun JobOutputBlock(activity: NativeClientActivity, sessionId: String, jo
                             retryable = currentJob.live
                             break
                         }
-                        DshStreamEvent.End -> {
+                        DshStreamEvent.End, DshStreamEvent.Closed -> {
                             retryable = currentJob.live
                             break
                         }
+                        DshStreamEvent.Timeout -> Unit
                     }
                 }
             } catch (ce: CancellationException) {

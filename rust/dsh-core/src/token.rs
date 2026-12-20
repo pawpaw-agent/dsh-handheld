@@ -33,7 +33,9 @@ pub struct TokenFetchOutcome {
 }
 
 fn fail(message: impl Into<String>) -> SshError {
-    SshError::Failed(message.into())
+    SshError::Failed {
+        detail: message.into(),
+    }
 }
 
 fn collect_command() -> String {
@@ -169,7 +171,9 @@ pub fn fetch_launch_token(
     remote_port: i32,
 ) -> Result<TokenFetchOutcome, SshError> {
     if !(1..=65535).contains(&remote_port) {
-        return Err(SshError::Failed(format!("invalid remote port: {remote_port}")));
+        return Err(SshError::Failed {
+            detail: format!("invalid remote port: {remote_port}"),
+        });
     }
     let started = Instant::now();
     fetch_launch_token_with(
@@ -386,7 +390,9 @@ mod tests {
             TOTAL_FETCH_BUDGET_MS,
             |_command, _timeout_ms| {
                 calls += 1;
-                Err(fail("exec channel open failed: connection closed"))
+                Err(SshError::Closed {
+                    detail: "exec channel open failed: connection closed".into(),
+                })
             },
             || 0,
         );
@@ -407,7 +413,9 @@ mod tests {
             TOTAL_FETCH_BUDGET_MS,
             |_command, timeout_ms| {
                 seen_timeout = timeout_ms;
-                Err(fail(format!("exec timed out after {timeout_ms}ms")))
+                Err(SshError::Timeout {
+                    detail: format!("exec timed out after {timeout_ms}ms"),
+                })
             },
             || 0,
         );
@@ -435,7 +443,9 @@ mod tests {
                     verify_calls.push(timeout_ms);
                     // Simulate each verify hanging until its exec timeout fires.
                     now.set(now.get() + timeout_ms as u64);
-                    Err(fail(format!("exec timed out after {timeout_ms}ms")))
+                    Err(SshError::Timeout {
+                        detail: format!("exec timed out after {timeout_ms}ms"),
+                    })
                 }
             },
             move || clock.get(),
@@ -489,7 +499,9 @@ mod tests {
                     } else {
                         // Consume exactly the remaining budget and time out.
                         now.set(now.get() + timeout_ms as u64);
-                        Err(fail(format!("exec timed out after {timeout_ms}ms")))
+                        Err(SshError::Timeout {
+                            detail: format!("exec timed out after {timeout_ms}ms"),
+                        })
                     }
                 }
             },

@@ -22,14 +22,105 @@ pub enum SshAuth {
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)]
 pub enum SshError {
-    #[error("{0}")]
-    Failed(String),
+    /// Password/private-key authentication was rejected or the key passphrase was wrong.
+    #[error("{detail}")]
+    Auth { detail: String },
+    /// Known-hosts verification failed (mismatch, unknown in strict mode, or learn failure).
+    #[error("{detail}")]
+    HostKey { detail: String },
+    /// Connect, auth or exec exceeded its deadline.
+    #[error("{detail}")]
+    Timeout { detail: String },
+    /// SSH channel or network transport failure.
+    #[error("{detail}")]
+    Transport { detail: String },
+    /// The session was already closed or shut down.
+    #[error("{detail}")]
+    Closed { detail: String },
+    /// Local validation or generic failure; `detail` keeps the historical text.
+    #[error("{detail}")]
+    Failed { detail: String },
 }
 
 fn fail(message: impl Into<String>) -> SshError {
-    SshError::Failed(message.into())
+    SshError::Failed {
+        detail: message.into(),
+    }
+}
+
+fn closed_session_error() -> SshError {
+    SshError::Closed {
+        detail: "SSH session is closed".into(),
+    }
+}
+
+fn is_timeout_error(error: &russh::Error) -> bool {
+    matches!(
+        error,
+        russh::Error::ConnectionTimeout
+            | russh::Error::KeepaliveTimeout
+            | russh::Error::InactivityTimeout
+    )
+}
+
+fn is_disconnect_error(error: &russh::Error) -> bool {
+    matches!(error, russh::Error::Disconnect | russh::Error::HUP)
+}
+
+fn is_transport_error(error: &russh::Error) -> bool {
+    is_disconnect_error(error)
+        || matches!(
+            error,
+            russh::Error::IO(_) | russh::Error::SendError | russh::Error::Pending
+        )
+}
+
+/// Classify a `client::connect` failure. A handler rejection always means the
+/// known-hosts check refused the server; otherwise timeouts stay typed and the
+/// historical connect message is preserved.
+fn map_connect_error(rejection: Option<String>, error: &russh::Error) -> SshError {
+    if let Some(detail) = rejection {
+        return SshError::HostKey { detail };
+    }
+    let lower = error.to_string().to_lowercase();
+    let detail = if lower.contains("refused") {
+        "Connection refused: 电脑上没有 SSH 服务在监听（端口填对了吗？）".to_string()
+    } else {
+        format!("SSH connection failed: {error}")
+    };
+    if is_timeout_error(error) {
+        SshError::Timeout { detail }
+    } else {
+        SshError::Transport { detail }
+    }
+}
+
+/// Classify a russh error from authentication. Transport failures keep their
+/// category; everything else (credential/algorithm rejection) is an `Auth` error.
+fn map_auth_error(stage: &str, error: &russh::Error) -> SshError {
+    let detail = format!("{stage}: {error}");
+    if is_timeout_error(error) {
+        SshError::Timeout { detail }
+    } else if is_transport_error(error) {
+        SshError::Transport { detail }
+    } else {
+        SshError::Auth { detail }
+    }
+}
+
+/// Classify a russh error from opening a channel or starting an exec. A dropped
+/// connection means the session is closed; timeouts and other channel failures
+/// keep their own categories.
+fn map_channel_error(stage: &str, error: &russh::Error) -> SshError {
+    let detail = format!("{stage}: {error}");
+    if is_timeout_error(error) {
+        SshError::Timeout { detail }
+    } else if is_disconnect_error(error) {
+        SshError::Closed { detail }
+    } else {
+        SshError::Transport { detail }
+    }
 }
 
 #[derive(Clone)]
@@ -109,7 +200,9 @@ fn map_key_error(error: &russh::keys::Error, path: &str) -> SshError {
     let text = error.to_string();
     let lower = text.to_lowercase();
     if lower.contains("encrypted") || lower.contains("decrypt") || lower.contains("password") {
-        return fail("私钥带口令或口令不正确：请在连接设置里填写正确的私钥口令");
+        return SshError::Auth {
+            detail: "私钥带口令或口令不正确：请在连接设置里填写正确的私钥口令".to_string(),
+        };
     }
     if lower.contains("no such file") || lower.contains("not found") {
         return fail(format!("密钥文件不存在：{path}"));
@@ -127,11 +220,11 @@ async fn exec_command(
         let mut channel = handle
             .channel_open_session()
             .await
-            .map_err(|e| fail(format!("exec channel open failed: {e}")))?;
+            .map_err(|e| map_channel_error("exec channel open failed", &e))?;
         channel
             .exec(true, command)
             .await
-            .map_err(|e| fail(format!("exec failed: {e}")))?;
+            .map_err(|e| map_channel_error("exec failed", &e))?;
         let mut output = Vec::<u8>::new();
         while let Some(msg) = channel.wait().await {
             match msg {
@@ -149,7 +242,9 @@ async fn exec_command(
     };
     match tokio::time::timeout(Duration::from_millis(timeout_ms), operation).await {
         Ok(result) => result,
-        Err(_) => Err(fail(format!("exec timed out after {timeout_ms}ms"))),
+        Err(_) => Err(SshError::Timeout {
+            detail: format!("exec timed out after {timeout_ms}ms"),
+        }),
     }
 }
 
@@ -282,17 +377,12 @@ impl SshSession {
             Ok(Ok(handle)) => handle,
             Ok(Err(e)) => {
                 let reason = rejection.lock().unwrap().take();
-                return Err(fail(reason.unwrap_or_else(|| {
-                    let lower = e.to_string().to_lowercase();
-                    if lower.contains("refused") {
-                        "Connection refused: 电脑上没有 SSH 服务在监听（端口填对了吗？）".to_string()
-                    } else {
-                        format!("SSH connection failed: {e}")
-                    }
-                })));
+                return Err(map_connect_error(reason, &e));
             }
             Err(_) => {
-                return Err(fail(format!("SSH connection timed out for {host}:{port}")));
+                return Err(SshError::Timeout {
+                    detail: format!("SSH connection timed out for {host}:{port}"),
+                });
             }
         };
         let auth_result = runtime.block_on(async {
@@ -302,7 +392,7 @@ impl SshSession {
                         .authenticate_password(user.clone(), password.clone())
                         .await
                         .map(|r| r.success())
-                        .map_err(|e| fail(format!("Password auth failed: {e}")))
+                        .map_err(|e| map_auth_error("Password auth failed", &e))
                 }
                 SshAuth::PrivateKey { path, passphrase } => {
                     let key = match load_secret_key(path, passphrase.as_deref()) {
@@ -311,7 +401,7 @@ impl SshSession {
                     };
                     let hash = match handle.best_supported_rsa_hash().await {
                         Ok(hash) => hash.flatten(),
-                        Err(e) => return Err(fail(format!("RSA hash negotiation failed: {e}"))),
+                        Err(e) => return Err(map_auth_error("RSA hash negotiation failed", &e)),
                     };
                     match handle
                         .authenticate_publickey(
@@ -321,7 +411,7 @@ impl SshSession {
                         .await
                     {
                         Ok(result) => Ok(result.success()),
-                        Err(e) => Err(fail(format!("Public key auth failed: {e}"))),
+                        Err(e) => Err(map_auth_error("Public key auth failed", &e)),
                     }
                 }
             }
@@ -333,7 +423,9 @@ impl SshSession {
                     SshAuth::Password { .. } => "password",
                     SshAuth::PrivateKey { .. } => "publickey",
                 };
-                return Err(fail(format!("Permission denied ({method})")));
+                return Err(SshError::Auth {
+                    detail: format!("Permission denied ({method})"),
+                });
             }
             Err(e) => return Err(e),
         }
@@ -354,11 +446,11 @@ impl SshSession {
             let runtime = guard
                 .runtime
                 .clone()
-                .ok_or_else(|| fail("SSH session is closed"))?;
+                .ok_or_else(closed_session_error)?;
             let handle = guard
                 .handle
                 .clone()
-                .ok_or_else(|| fail("SSH session is closed"))?;
+                .ok_or_else(closed_session_error)?;
             (runtime, handle)
         };
         let timeout = if timeout_ms > 0 { timeout_ms as u64 } else { 8_000 };
@@ -386,11 +478,11 @@ impl SshSession {
             let runtime = guard
                 .runtime
                 .clone()
-                .ok_or_else(|| fail("SSH session is closed"))?;
+                .ok_or_else(closed_session_error)?;
             let handle = guard
                 .handle
                 .clone()
-                .ok_or_else(|| fail("SSH session is closed"))?;
+                .ok_or_else(closed_session_error)?;
             (runtime, handle)
         };
         let bound = runtime.block_on(async move {
@@ -418,7 +510,7 @@ impl SshSession {
         // concurrent shutdown either aborts the task or observes the closed state here.
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.runtime.is_none() || guard.handle.is_none() {
-            return Err(fail("SSH session is closed"));
+            return Err(closed_session_error());
         }
         let task = runtime.spawn(run_forward(handle, listener, remote_host, remote_port as u16));
         guard.forward_task = Some(task);
@@ -477,10 +569,37 @@ mod tests {
 
     #[test]
     fn invalid_remote_port_is_rejected() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _ = rt;
-        // SshError renders its message.
-        assert_eq!(fail("x").to_string(), "x");
+        // SshError renders its message and keeps the legacy Failed variant for validation.
+        let error = fail("x");
+        assert!(matches!(error, SshError::Failed { ref detail } if detail == "x"));
+        assert_eq!(error.to_string(), "x");
+
+        let session = closed_session();
+        let error = session
+            .start_forward("127.0.0.1".into(), 0, vec![0])
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            SshError::Failed { ref detail } if detail == "invalid remote port: 0"
+        ));
+        assert_eq!(error.to_string(), "invalid remote port: 0");
+
+        let error = match SshSession::connect(
+            "127.0.0.1".into(),
+            0,
+            "user".into(),
+            SshAuth::Password { password: "pw".into() },
+            "/tmp/known_hosts".into(),
+            false,
+        ) {
+            Ok(_) => panic!("invalid port must be rejected before connecting"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error,
+            SshError::Failed { ref detail } if detail == "invalid SSH port: 0"
+        ));
+        assert_eq!(error.to_string(), "invalid SSH port: 0");
     }
 
     fn closed_session() -> SshSession {
@@ -499,28 +618,170 @@ mod tests {
     fn closed_session_operations_fail_fast() {
         let session = closed_session();
         assert!(!session.is_alive());
-        assert_eq!(
-            session.exec("true".into(), 100).unwrap_err().to_string(),
-            "SSH session is closed"
-        );
-        assert_eq!(
-            session
-                .start_forward("127.0.0.1".into(), 80, vec![0])
-                .unwrap_err()
-                .to_string(),
-            "SSH session is closed"
-        );
-        assert_eq!(
-            session
-                .start_forward("127.0.0.1".into(), 0, vec![0])
-                .unwrap_err()
-                .to_string(),
-            "invalid remote port: 0"
-        );
+        let error = session.exec("true".into(), 100).unwrap_err();
+        assert!(matches!(
+            error,
+            SshError::Closed { ref detail } if detail == "SSH session is closed"
+        ));
+        assert_eq!(error.to_string(), "SSH session is closed");
+        let error = session
+            .start_forward("127.0.0.1".into(), 80, vec![0])
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            SshError::Closed { ref detail } if detail == "SSH session is closed"
+        ));
+        assert_eq!(error.to_string(), "SSH session is closed");
+        let error = session
+            .start_forward("127.0.0.1".into(), 0, vec![0])
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            SshError::Failed { ref detail } if detail == "invalid remote port: 0"
+        ));
+        assert_eq!(error.to_string(), "invalid remote port: 0");
         assert!(session.local_base_url().is_none());
         // Shutdown must be safe and idempotent even before a session existed.
         session.shutdown();
         session.shutdown();
+    }
+
+    #[test]
+    fn all_variants_render_their_detail_text() {
+        let cases = [
+            (SshError::Auth { detail: "auth".into() }, "auth"),
+            (SshError::HostKey { detail: "hostkey".into() }, "hostkey"),
+            (SshError::Timeout { detail: "timeout".into() }, "timeout"),
+            (SshError::Transport { detail: "transport".into() }, "transport"),
+            (SshError::Closed { detail: "closed".into() }, "closed"),
+            (SshError::Failed { detail: "failed".into() }, "failed"),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn key_error_mapping_classifies_passphrase_and_keeps_legacy_text() {
+        let encrypted = map_key_error(&russh::keys::Error::KeyIsEncrypted, "/tmp/id_ed25519");
+        assert!(matches!(
+            encrypted,
+            SshError::Auth { ref detail }
+                if detail == "私钥带口令或口令不正确：请在连接设置里填写正确的私钥口令"
+        ));
+        assert_eq!(
+            encrypted.to_string(),
+            "私钥带口令或口令不正确：请在连接设置里填写正确的私钥口令"
+        );
+
+        let missing = map_key_error(
+            &russh::keys::Error::IO(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no such file",
+            )),
+            "/tmp/id_ed25519",
+        );
+        assert!(matches!(
+            missing,
+            SshError::Failed { ref detail } if detail == "密钥文件不存在：/tmp/id_ed25519"
+        ));
+        assert_eq!(missing.to_string(), "密钥文件不存在：/tmp/id_ed25519");
+
+        let corrupt = map_key_error(&russh::keys::Error::KeyIsCorrupt, "/tmp/id_ed25519");
+        assert!(matches!(
+            corrupt,
+            SshError::Failed { ref detail } if detail == "不像是一把 ssh 私钥（The key is corrupt）"
+        ));
+        assert_eq!(corrupt.to_string(), "不像是一把 ssh 私钥（The key is corrupt）");
+    }
+
+    #[test]
+    fn connect_error_mapping_distinguishes_host_key_timeout_and_transport() {
+        let mismatch = map_connect_error(
+            Some("host key mismatch for example:22".into()),
+            &russh::Error::Disconnect,
+        );
+        assert!(matches!(
+            mismatch,
+            SshError::HostKey { ref detail } if detail == "host key mismatch for example:22"
+        ));
+        assert_eq!(mismatch.to_string(), "host key mismatch for example:22");
+
+        let timed_out = map_connect_error(None, &russh::Error::ConnectionTimeout);
+        assert!(matches!(
+            timed_out,
+            SshError::Timeout { ref detail } if detail == "SSH connection failed: Connection timeout"
+        ));
+        assert_eq!(timed_out.to_string(), "SSH connection failed: Connection timeout");
+
+        let refused = map_connect_error(
+            None,
+            &russh::Error::IO(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "Connection refused",
+            )),
+        );
+        assert!(matches!(
+            refused,
+            SshError::Transport { ref detail }
+                if detail == "Connection refused: 电脑上没有 SSH 服务在监听（端口填对了吗？）"
+        ));
+        assert_eq!(
+            refused.to_string(),
+            "Connection refused: 电脑上没有 SSH 服务在监听（端口填对了吗？）"
+        );
+
+        let dropped = map_connect_error(None, &russh::Error::HUP);
+        assert!(matches!(
+            dropped,
+            SshError::Transport { ref detail }
+                if detail == "SSH connection failed: Connection closed by the remote side"
+        ));
+    }
+
+    #[test]
+    fn channel_and_auth_errors_map_to_typed_variants() {
+        let closed = map_channel_error("exec channel open failed", &russh::Error::Disconnect);
+        assert!(matches!(
+            closed,
+            SshError::Closed { ref detail } if detail == "exec channel open failed: Disconnected"
+        ));
+        assert_eq!(closed.to_string(), "exec channel open failed: Disconnected");
+
+        let timeout = map_channel_error("exec failed", &russh::Error::KeepaliveTimeout);
+        assert!(matches!(
+            timeout,
+            SshError::Timeout { ref detail } if detail == "exec failed: Keepalive timeout"
+        ));
+
+        let transport = map_channel_error("exec failed", &russh::Error::SendError);
+        assert!(matches!(
+            transport,
+            SshError::Transport { ref detail } if detail == "exec failed: Channel send error"
+        ));
+
+        let auth = map_auth_error("Password auth failed", &russh::Error::NotAuthenticated);
+        assert!(matches!(
+            auth,
+            SshError::Auth { ref detail } if detail == "Password auth failed: Not yet authenticated"
+        ));
+
+        let auth_transport = map_auth_error(
+            "Public key auth failed",
+            &russh::Error::IO(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset")),
+        );
+        assert!(matches!(
+            auth_transport,
+            SshError::Transport { ref detail } if detail == "Public key auth failed: reset"
+        ));
+
+        let auth_timeout =
+            map_auth_error("RSA hash negotiation failed", &russh::Error::ConnectionTimeout);
+        assert!(matches!(
+            auth_timeout,
+            SshError::Timeout { ref detail }
+                if detail == "RSA hash negotiation failed: Connection timeout"
+        ));
     }
 
     #[test]
