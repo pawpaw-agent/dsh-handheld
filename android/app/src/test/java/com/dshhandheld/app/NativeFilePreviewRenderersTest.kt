@@ -127,6 +127,15 @@ class NativeFilePreviewRenderersTest {
     }
 
     @Test
+    fun htmlMixedParagraphKeepsTextAndImagePlaceholder() {
+        show { HtmlPreviewBody(html = "<p>Before <img src=\"img/a.png\" alt=\"Inline\"> after</p>", eof = true, loadingMore = false, moreError = null, onLoadMore = {}) }
+        composeRule.waitUntil(5_000) { hasText("Before") }
+        assertTrue(hasText("after"))
+        assertTrue(hasText("[图片: Inline]"))
+        assertFalse(hasText("a.png"))
+    }
+
+    @Test
     fun htmlPreviewStripsScriptsKeepsAltAndRendersText() {
         show { HtmlPreviewBody(html = "<h2>Title</h2><p><b>Bold</b> <a href=\"https://example.com\">link</a> body</p><img alt=\"photo\" src=\"https://example.com/a.png\"><script>alert('xss')</script>", eof = true, loadingMore = false, moreError = null, onLoadMore = {}) }
         composeRule.waitUntil(5_000) { hasText("Title") }
