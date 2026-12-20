@@ -97,12 +97,14 @@ import java.util.Locale
  * 原生「文件」全屏面板与交付物卡片（对齐手机端 dsh web，浅色为主、同时兼容深色）。
  *
  * - NativeFilesPanel：右栏文件页（顶部「文件」strip、路径头、刷新/搜索、目录进入/返回、
- *   文本/代码/Markdown/图片预览、PDF/二进制保存与分享）。全部取色走 LocalDshPalette.current，不使用旧深色 DshColors。
- * - NativeDeliverablesSection：聊天消息里的交付物卡片（2 列；窄容器单列；>4 折叠；预览/保存/分享）。
- * - NativeFilePreviewDialog：交付物卡片点开后的全屏预览（复用同一预览内容）。
+ *   文本/代码/Markdown/图片预览、PDF/二进制提示）。全部取色走 LocalDshPalette.current，不使用旧深色 DshColors。
+ * - NativeDeliverablesSection：聊天消息里的交付物卡片（2 列；窄容器单列；>4 折叠；预览/保存/分享）；
+ *   保存/分享仅在交付物卡片区提供。
+ * - NativeFilePreviewDialog / NativeFilePreviewContent：文件面板、交付物卡片与工具路径共用的全屏预览
+ *   （无标题/副标题/底栏保存/分享/打开方式/操作反馈行，仅顶部返回/重新读取图标）。
  *
  * 文件 API 走 NativeClientActivity 已有方法：listWorkspaceFiles / readWorkspaceText / downloadWorkspaceFile，
- * 搜索与 stat 走 activity.rpcRaw("workspaceFiles/search" / "workspaceFiles/stat", ...)。
+ * 搜索走 activity.rpcRaw("workspaceFiles/search", ...)。
  */
 
 private const val TEXT_PAGE_LINES = 1000
@@ -173,11 +175,7 @@ private sealed interface SearchState {
 
 private data class FileRef(val path: String, val name: String)
 
-private data class FileStatInfo(val absolutePath: String, val version: String, val bytes: Long)
-
-private data class TextPage(val text: String, val offset: Int, val lines: Int, val eof: Boolean, val bytes: Long)
-
-private data class DownloadedFile(val file: File, val bytes: Long)
+private data class TextPage(val text: String, val offset: Int, val lines: Int, val eof: Boolean)
 
 private sealed interface PreviewState {
     data object Loading : PreviewState
@@ -186,12 +184,11 @@ private sealed interface PreviewState {
         val nextOffset: Int,
         val lineCount: Int,
         val eof: Boolean,
-        val bytes: Long,
         val loadingMore: Boolean = false,
         val moreError: String? = null,
     ) : PreviewState
-    data class Image(val bitmap: Bitmap, val bytes: Long) : PreviewState
-    data class Binary(val bytes: Long, val message: String) : PreviewState
+    data class Image(val bitmap: Bitmap) : PreviewState
+    data class Binary(val message: String) : PreviewState
     data class Failed(val message: String) : PreviewState
 }
 
@@ -868,8 +865,8 @@ internal fun NativeDeliverablesSection(
         scope.launch {
             try {
                 val dest = withContext(Dispatchers.IO) {
-                    val downloaded = downloadToCache(activity, sessionId, path, context)
-                    NativeFileStore.saveToDownloads(context, downloaded.file, name)
+                    val file = downloadToCache(activity, sessionId, path, context)
+                    NativeFileStore.saveToDownloads(context, file, name)
                 }
                 feedback = ActionFeedback("已保存到 $dest")
             } catch (t: Throwable) {
@@ -888,8 +885,8 @@ internal fun NativeDeliverablesSection(
         feedback = ActionFeedback("正在准备分享 $name…")
         scope.launch {
             try {
-                val downloaded = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, path, context) }
-                val ok = NativeFileStore.share(context, downloaded.file, name)
+                val file = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, path, context) }
+                val ok = NativeFileStore.share(context, file, name)
                 feedback = if (ok) null else ActionFeedback("没有可用于分享的应用", error = true)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -1152,7 +1149,6 @@ private fun NativeFilePreviewContent(
                             nextOffset = page.offset + page.lines,
                             lineCount = latest.lineCount + page.lines,
                             eof = page.eof || page.lines == 0,
-                            bytes = if (page.bytes >= 0) page.bytes else latest.bytes,
                             loadingMore = false,
                             moreError = null,
                         )
@@ -1344,16 +1340,6 @@ private fun fileExtensionOf(name: String): String {
     return if (dot <= 0 || dot == base.length - 1) "" else base.substring(dot + 1).lowercase(Locale.ROOT)
 }
 
-private fun formatBytes(bytes: Long): String {
-    if (bytes < 0) return ""
-    if (bytes < 1024) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
-    return String.format(Locale.US, "%.1f GB", mb / 1024.0)
-}
-
 private fun searchTerms(query: String): List<String> =
     query.trim().lowercase(Locale.ROOT).split('/').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
@@ -1409,7 +1395,6 @@ private fun previewKindFor(name: String): PreviewKind {
         else -> PreviewKind.TEXT
     }
 }
-
 
 private fun binaryHint(displayName: String, rawError: String?): String {
     val ext = fileExtensionOf(displayName)
@@ -1515,21 +1500,7 @@ private fun parseTextPage(raw: String): TextPage {
         offset = root.optInt("offset", 1),
         lines = root.optInt("lines", 0),
         eof = root.optBoolean("eof", false),
-        bytes = if (root.has("bytes")) root.optLong("bytes", -1L) else -1L,
     )
-}
-
-private fun statWorkspaceFile(activity: NativeClientActivity, sessionId: String, path: String): FileStatInfo? = try {
-    val args = JSONObject().put("workspaceFileScopeId", sessionId).put("path", path).toString()
-    val root = JSONObject(activity.rpcRaw("workspaceFiles/stat", args))
-    FileStatInfo(
-        absolutePath = root.optString("absolutePath"),
-        version = root.optString("version"),
-        bytes = if (root.has("bytes")) root.optLong("bytes", -1L) else -1L,
-    )
-} catch (t: Throwable) {
-    if (t is CancellationException) throw t
-    null
 }
 
 /** 下载工作区/交付文件到 cache/shared（Rust `/api/file`，50MiB 上限；401/403 自动换票由 activity 处理）。 */
@@ -1538,7 +1509,7 @@ private fun downloadToCache(
     sessionId: String,
     path: String,
     context: Context,
-): DownloadedFile {
+): File {
     val displayName = basenameOf(path)
     val dest = NativeFileStore.cacheFile(context, displayName)
     val raw = activity.downloadWorkspaceFile(sessionId, path, dest.absolutePath)
@@ -1546,8 +1517,7 @@ private fun downloadToCache(
     val destPath = result?.optString("dest", dest.absolutePath).orEmpty()
     val file = if (destPath.isNotBlank()) File(destPath) else dest
     if (!file.exists() || !file.isFile) throw IllegalStateException("下载后文件不存在")
-    val bytes = if (result != null && result.has("bytes")) result.optLong("bytes", file.length()) else file.length()
-    return DownloadedFile(file = file, bytes = bytes)
+    return file
 }
 
 private fun decodeImageFile(file: File, maxDimension: Int = MAX_IMAGE_DIMENSION): Bitmap? {
@@ -1575,40 +1545,34 @@ private fun loadPreview(
 ): PreviewState = when (kind) {
     PreviewKind.IMAGE -> {
         try {
-            val downloaded = downloadToCache(activity, sessionId, path, context)
-            val bitmap = decodeImageFile(downloaded.file)
-            if (bitmap != null) PreviewState.Image(bitmap, downloaded.bytes)
-            else PreviewState.Binary(downloaded.bytes, "图片无法解码。")
+            val file = downloadToCache(activity, sessionId, path, context)
+            val bitmap = decodeImageFile(file)
+            if (bitmap != null) PreviewState.Image(bitmap)
+            else PreviewState.Binary("图片无法解码。")
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             PreviewState.Failed(friendlyFileError(t.message, "读取失败"))
         }
     }
-    PreviewKind.BINARY -> {
-        val stat = statWorkspaceFile(activity, sessionId, path)
-        PreviewState.Binary(stat?.bytes ?: -1L, binaryHint(displayName, null))
-    }
+    PreviewKind.BINARY -> PreviewState.Binary(binaryHint(displayName, null))
     else -> {
         try {
             val page = parseTextPage(activity.readWorkspaceText(sessionId, path, 1, TEXT_PAGE_LINES))
             if (page.text.indexOf('\u0000') >= 0) {
-                val stat = statWorkspaceFile(activity, sessionId, path)
-                PreviewState.Binary(stat?.bytes ?: page.bytes, binaryHint(displayName, null))
+                PreviewState.Binary(binaryHint(displayName, null))
             } else {
                 PreviewState.Text(
                     text = page.text,
                     nextOffset = page.offset + page.lines,
                     lineCount = page.lines,
                     eof = page.eof || page.lines == 0,
-                    bytes = page.bytes,
                 )
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             val message = t.message.orEmpty()
             if (message.contains("workspace-file/not-text") || message.contains("workspace-file/too-large")) {
-                val stat = statWorkspaceFile(activity, sessionId, path)
-                PreviewState.Binary(stat?.bytes ?: -1L, binaryHint(displayName, message))
+                PreviewState.Binary(binaryHint(displayName, message))
             } else {
                 PreviewState.Failed(friendlyFileError(message, "读取失败"))
             }

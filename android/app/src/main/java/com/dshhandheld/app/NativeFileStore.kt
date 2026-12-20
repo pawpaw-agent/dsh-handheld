@@ -16,14 +16,15 @@ import java.io.File
 import java.util.Locale
 
 /**
- * 原生文件保存 / 分享 / 外部打开工具（对齐手机端 dsh web 的下载与分享）。
+ * 原生文件保存 / 分享工具（对齐手机端 dsh web 的下载与分享）；另保留外部打开方法供未来入口使用。
  *
  *  - 缓存：`cacheDir/shared/<安全文件名>`（Rust `GET /api/file` 下载到这里；FileProvider 只暴露该目录，
  *    见 res/xml/file_paths.xml，不暴露 filesDir 里的 SSH 私钥）。
  *  - 保存到下载：API 29+ 走 MediaStore.Downloads（`Download/DSH Handheld`，无需存储权限）；
  *    API 26–28 走 `getExternalFilesDir(DIRECTORY_DOWNLOADS)/DSH Handheld`（应用专属目录，同样无需权限）。
- *  - 分享：FileProvider URI + ACTION_SEND / chooser，ClipData + FLAG_GRANT_READ_URI_PERMISSION。
- *  - 打开方式：ACTION_VIEW / chooser。
+ *  - 分享：FileProvider URI + ACTION_SEND / chooser，ClipData + FLAG_GRANT_READ_URI_PERMISSION（交付物卡片入口）。
+ *  - 打开方式：ACTION_VIEW / chooser。2026-12-20 文件预览移除底栏后已无调用入口，保留供未来入口使用，
+ *    并与 AndroidManifest/file_paths 中现有 ACTION_VIEW 声明保持一致（不改变 FileProvider 授权范围）。
  */
 internal object NativeFileStore {
     const val SHARED_DIR = "shared"
@@ -149,7 +150,7 @@ internal object NativeFileStore {
         }
     }
 
-    /** 用其它应用打开缓存文件：ACTION_VIEW / chooser。返回 false 表示没有可用应用。 */
+    /** 用其它应用打开缓存文件：ACTION_VIEW / chooser。返回 false 表示没有可用应用。当前预览页已无「打开方式」入口，保留供未来入口使用。 */
     fun openWith(
         context: Context,
         file: File,
