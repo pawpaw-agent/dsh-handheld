@@ -36,6 +36,12 @@ class NativeCardScreenshotTest {
     private val approval = JSONObject()
         .put("toolName", "bash")
         .put("reason", "escalate sandbox to danger-full-access: 验证原生审批卡片")
+        .put(
+            "displayReason",
+            JSONObject()
+                .put("en", "Run with full permissions: 验证原生审批卡片")
+                .put("zh", "以完全权限运行命令：验证原生审批卡片"),
+        )
 
     private val questions = JSONObject(
         """{"questions":[{"id":"q1","question":"原生提问卡片测试：请选择一个选项","header":"原生卡片测试","options":[{"label":"选项 A（Recommended）","description":"第一个测试选项"},{"label":"选项 B","description":"第二个测试选项"}]}]}""",
