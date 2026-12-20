@@ -107,6 +107,14 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **文件预览细节对齐 Web + 手机体验（2026-12-21，feat/preview-mobile-polish）**：承接预览渲染器 PR，清零 A 类限制中的可原生实现项，并针对手机交互优化。
+  - **Markdown frontmatter**：`NativeFilePreviewModel` 新增 `splitFrontmatter`（对齐 Web `frontmatter.ts`：首行 ---（可带 BOM）、---或...结束、未闭合不算、空块折叠）与轻量顶层 YAML 映射解析 `parseFrontmatterFields`（标量/单双引号转义/注释/`|`、`>` 块标量/块集合/flow 集合与别名；非法或非映射返回 null 回退 verbatim）；`MarkdownPreviewBody` 在正文前渲染对齐 Web 的元数据盒（layer1 背景、0.5dp 边框、键等宽 secondary、值可选中；block 值等宽；空映射不显示）。
+  - **HTML 链接与图片占位**：Safelist 允许 `a[href]`（http/https/mailto，保留协议白名单）并保留 `img[alt]`（去掉 src，不加载外部图片/CSS/JS）；`htmlInline` 用 `LinkAnnotation.Url` + `LinkInteractionListener` 经 `LocalUriHandler` 打开链接（URL 在点击命中区域生效，已加 Robolectric URI 点击测试）；图片显示 `[图片: alt]` 斜体占位，不再整段丢弃；顶层 `a`/`img`/inline 标签也走同一渲染。
+  - **CSV/TSV**：表格包 `SelectionContainer` 支持长按选择/复制单元格；点击表头按列升/降序（数值按数值、文本按小写，保留表头、稳定排序），表头显示 ↑/↓；增加手机端提示「点表头排序 · 长按选择单元格复制 · 左右滑动查看更多列」；新增纯函数 `sortCsvRows` 与测试。
+  - **代码预览**：行号改成独立 gutter 列（不参与选区），代码正文每行一个 `SelectionContainer`；去掉行号拼接，选中/复制只含代码；`LazyColumn` 逐行渲染；自动换行时行号与首行对齐，不换行时按最长行估算宽度做整体横向滚动；语言标签与加载更多保留，更多菜单仍可复制原始代码。
+  - **PDF**：双击页面在 1× / 2× 之间切换缩放（HUD 缩放按钮与页码保留）；仍不支持双指缩放/文字选择。
+  - **测试/验证**：`NativeFilePreviewModelTest` 增至 7 项（新增 frontmatter 切分/映射解析/CSV 排序）；`NativeFilePreviewRenderersTest` 增至 6 项（新增 frontmatter 渲染/回退、HTML 链接点击、HTML 图片 alt、CSV 表头排序交互）；全量 Android **173 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **仍未解决**：HTML 仅静态净化（不应用 CSS、不加载图片、不执行 JS；完整交互仍需受限 WebView，待拍板）；PDF 文字层/选择/搜索需额外库或 Host 文本层，双指缩放未做；SVG 受 AndroidSVG 能力限制；代码选区按行独立（跨行选择依赖更多菜单复制全文）；Markdown 复杂 YAML（锚点/合并/多行 plain scalar）走 verbatim 回退；OfficeKit/xls/xlsx 与 changes summary/diff 未接；预览 watcher/复制图片仍待真机逐项验证。
 - **文件预览渲染器对齐 Web（2026-12-20，feat/file-preview-renderers）**：承接文件面板 P0，补齐 Web documentpreview 的主要只读渲染器与预览菜单。
   - **模型/依赖**：新增 `NativeFilePreviewModel.kt`（`FileRenderer`：TEXT/CODE/MARKDOWN/IMAGE/PDF/CSV/HTML/SVG/BINARY；按扩展名给渲染器列表/默认项；Highlights 语言映射；RFC 4180 风格 CSV/TSV 解析）；新增依赖 `org.jsoup:jsoup:1.21.2`（MIT，HTML 净化）与 `com.caverock:androidsvg-aar:1.4`（Apache-2.0，SVG）。
   - **渲染器**（`NativeFilePreviewRenderers.kt` + `NativeFilesScreens`）：Markdown 用 MobileMarkdown 渲染，按文档目录解析相对图片并可点开 lightbox；代码用 Highlights 高亮 + 行号，支持自动换行切换/加载更多；CSV/TSV 渲染只读表格（引号/转义/多行/CRLF/不等长行）；HTML 用 Jsoup 白名单静态渲染（h1–h6/段落/列表/引用/pre/表格/行内粗斜体/代码/链接样式；移除 script/img/iframe 等外部资源）；SVG 用 AndroidSVG 渲染为位图；PDF 用 Android `PdfRenderer` 逐页懒渲染（HUD 缩放/适应宽度/页码）；图片与 SVG 支持双指缩放/平移/双击、适应宽度/100%/百分比 HUD。
