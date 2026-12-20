@@ -374,8 +374,7 @@ internal fun NativeSessionDrawer(
     fun requestArchive(sessionId: String) {
         scope.launch {
             try {
-                val args = JSONObject().put("request", JSONObject().put("sessionId", sessionId)).toString()
-                val raw = withContext(Dispatchers.IO) { activity.rpcEnvelopeRaw("workspace/archiveSession", args) }
+                val raw = withContext(Dispatchers.IO) { activity.archiveSession(sessionId) }
                 val envelope = JSONObject(raw)
                 if (envelope.optBoolean("ok", false)) {
                     val value = envelope.optJSONObject("value")
@@ -412,11 +411,7 @@ internal fun NativeSessionDrawer(
         archiveConfirmError = null
         scope.launch {
             try {
-                val args = JSONObject().put(
-                    "request",
-                    JSONObject().put("sessionId", state.sessionId).put("stopActivity", true),
-                ).toString()
-                val raw = withContext(Dispatchers.IO) { activity.rpcEnvelopeRaw("workspace/archiveSession", args) }
+                val raw = withContext(Dispatchers.IO) { activity.archiveSession(state.sessionId, stopActivity = true) }
                 val envelope = JSONObject(raw)
                 if (envelope.optBoolean("ok", false)) {
                     val value = envelope.optJSONObject("value")
@@ -443,8 +438,7 @@ internal fun NativeSessionDrawer(
     fun requestUnarchive(sessionId: String) {
         scope.launch {
             try {
-                val args = JSONObject().put("request", JSONObject().put("sessionId", sessionId)).toString()
-                val raw = withContext(Dispatchers.IO) { activity.rpcEnvelopeRaw("workspace/unarchiveSession", args) }
+                val raw = withContext(Dispatchers.IO) { activity.unarchiveSession(sessionId) }
                 val envelope = JSONObject(raw)
                 if (envelope.optBoolean("ok", false)) {
                     val value = envelope.optJSONObject("value")
@@ -466,9 +460,7 @@ internal fun NativeSessionDrawer(
     fun requestPin(sessionId: String, pin: Boolean) {
         scope.launch {
             try {
-                val method = if (pin) "workspace/pinSession" else "workspace/unpinSession"
-                val args = JSONObject().put("request", JSONObject().put("sessionId", sessionId)).toString()
-                val raw = withContext(Dispatchers.IO) { activity.rpcEnvelopeRaw(method, args) }
+                val raw = withContext(Dispatchers.IO) { activity.pinSession(sessionId, pin) }
                 val envelope = JSONObject(raw)
                 if (envelope.optBoolean("ok", false)) {
                     val value = envelope.optJSONObject("value")

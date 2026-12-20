@@ -936,7 +936,20 @@ private sealed interface AutoCall {
 
 private fun scheduleRpc(activity: NativeClientActivity, method: String, args: JSONObject): AutoCall {
     val raw = try {
-        activity.rpcEnvelopeRaw(method, args.toString())
+        when (method) {
+            // schedule 系列优先走 typed 包装；job/kill 等其余方法保留 raw 逃生舱。
+            "schedule/catalog" -> activity.scheduleCatalog()
+            "schedule/create" -> activity.scheduleCreate(args.optJSONObject("request")?.toString() ?: "{}")
+            "schedule/edit" -> activity.scheduleEdit(args.optJSONObject("request")?.toString() ?: "{}")
+            "schedule/run" -> activity.scheduleRun(args.optJSONObject("request")?.toString() ?: "{}")
+            "schedule/history" -> {
+                val request = args.optJSONObject("request")
+                val id = request?.optString("id").orEmpty()
+                val limit = request?.optInt("limit", 20) ?: 20
+                activity.scheduleHistory(id, limit)
+            }
+            else -> activity.rpcEnvelopeRaw(method, args.toString())
+        }
     } catch (ce: CancellationException) {
         throw ce
     } catch (t: Throwable) {

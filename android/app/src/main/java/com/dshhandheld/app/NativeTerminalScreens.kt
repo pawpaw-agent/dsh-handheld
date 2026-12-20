@@ -142,16 +142,14 @@ private data class TerminalPanelBootstrap(
 
 private suspend fun loadTerminalPanelBootstrap(activity: NativeClientActivity, sessionId: String): TerminalPanelBootstrap {
     val envResult = runCatching {
-        val root = JSONObject(
-            activity.rpcRaw("terminal/environment", JSONObject().put("agentId", sessionId).toString()),
-        )
+        val root = JSONObject(activity.terminalEnvironment(sessionId))
         parseTerminalEnvironment(root)
     }
     val shellsResult = runCatching {
-        parseTerminalShells(activity.rpcRaw("terminal/shells", JSONObject().put("agentId", sessionId).toString()))
+        parseTerminalShells(activity.terminalShells(sessionId))
     }
     val retainedResult = runCatching {
-        parseTerminalInfos(activity.rpcRaw("terminal/list", JSONObject().put("sessionId", sessionId).toString()))
+        parseTerminalInfos(activity.terminalList(sessionId))
     }
     return TerminalPanelBootstrap(
         loading = false,
@@ -263,7 +261,7 @@ internal fun NativeTerminalPanel(
             var stream: DshStream? = null
             try {
                 stream = withContext(Dispatchers.IO) {
-                    activity.openRawStream("terminal/watch", JSONObject().put("sessionId", sessionId).toString())
+                    activity.openTerminalWatch(sessionId)
                 }
                 while (isActive) {
                     val event = withContext(Dispatchers.IO) { stream.next(500) }
@@ -501,7 +499,7 @@ internal fun NativeTerminalPanel(
         shellMenuLoading = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { parseTerminalShells(activity.rpcRaw("terminal/shells", JSONObject().put("agentId", sessionId).toString())) }
+                runCatching { parseTerminalShells(activity.terminalShells(sessionId)) }
             }
             shellMenuLoading = false
             bootstrap = if (result.isSuccess) {
@@ -1865,10 +1863,7 @@ private fun TerminalRenameOverlay(
         scope.launch {
             val err = withContext(Dispatchers.IO) {
                 runCatching {
-                    activity.rpcRaw(
-                        "terminal/rename",
-                        JSONObject().put("agentId", sessionId).put("id", engine.terminalId).put("title", trimmed).toString(),
-                    )
+                    activity.terminalRename(sessionId, engine.terminalId, trimmed)
                 }.exceptionOrNull()
             }
             busy = false
