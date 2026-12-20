@@ -45,4 +45,27 @@ class NativeWorkspaceAddTest {
         assertEquals("添加工作区失败：Host offline", workspaceAddErrorMessage("gateway/internal", "Host offline"))
         assertEquals("添加工作区失败，请稍后重试。", workspaceAddErrorMessage(null, null))
     }
+
+    @Test
+    fun parsesWorkspaceMutationEnvelopeForRenameAndDelete() {
+        assertTrue(parseWorkspaceMutationEnvelope("""{"ok":true,"value":{"workspace":{"workspaceId":"ws-1"}}}""").ok)
+        assertTrue(parseWorkspaceMutationEnvelope("""{"ok":true,"value":{"deleted":true}}""").ok)
+        val notFound = parseWorkspaceMutationEnvelope("""{"ok":false,"error":{"code":"workspace/not-found","message":"Workspace \"x\" not found"}}""")
+        assertFalse(notFound.ok)
+        assertEquals("workspace/not-found", notFound.errorCode)
+        assertEquals("Workspace \"x\" not found", notFound.errorMessage)
+        val conflict = parseWorkspaceMutationEnvelope("""{"ok":false,"error":{"code":"workspace/name-conflict","message":"Workspace name 'x' is already in use"}}""")
+        assertEquals("workspace/name-conflict", conflict.errorCode)
+        assertFalse(parseWorkspaceMutationEnvelope("oops").ok)
+        assertFalse(parseWorkspaceMutationEnvelope(null).ok)
+    }
+
+    @Test
+    fun mapsWorkspaceMutationErrorsToChineseCopy() {
+        assertEquals("工作区不存在或已删除，请刷新后重试。", workspaceMutationErrorMessage("workspace/not-found", null))
+        assertEquals("工作区名称已存在，请换一个名称。", workspaceMutationErrorMessage("workspace/name-conflict", null))
+        assertEquals("工作区名称不能为空。", workspaceMutationErrorMessage("gateway/bad-request", null))
+        assertEquals("操作失败：Host offline", workspaceMutationErrorMessage("gateway/internal", "Host offline"))
+        assertEquals("操作失败，请稍后重试。", workspaceMutationErrorMessage(null, null))
+    }
 }
