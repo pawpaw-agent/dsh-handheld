@@ -127,6 +127,23 @@ class NativeFilePreviewRenderersTest {
     }
 
     @Test
+    fun htmlHeadingAndTableCellImagesShowPlaceholders() {
+        show {
+            HtmlPreviewBody(
+                html = "<h2>Head <img src=\"img/a.png\" alt=\"HeadPic\"></h2><table><tr><td>Cell <img src=\"img/b.png\" alt=\"CellPic\"></td></tr></table>",
+                eof = true,
+                loadingMore = false,
+                moreError = null,
+                onLoadMore = {},
+            )
+        }
+        composeRule.waitUntil(5_000) { hasText("Head") }
+        assertTrue(hasText("[图片: HeadPic]"))
+        assertTrue(hasText("Cell"))
+        assertTrue(hasText("[图片: CellPic]"))
+    }
+
+    @Test
     fun htmlListKeepsTextAndImagePlaceholders() {
         show { HtmlPreviewBody(html = "<ul><li>Item <img src=\"img/a.png\" alt=\"ListPic\"></li><li><img src=\"b.png\" alt=\"Only\"></li></ul>", eof = true, loadingMore = false, moreError = null, onLoadMore = {}) }
         composeRule.waitUntil(5_000) { hasText("Item") }

@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **xlsx 单元格边框 + HTML 标题/表格图片（2026-12-21，feat/borders-html-heading-table-images）**：继续补齐预览细节：xlsx 自定义边框上屏；HTML 标题与表格单元格内的图片不再只显示 alt。
+  - **xlsx 边框**：解析 `styles.xml` 的 `<borders>`（left/right/top/bottom 的 style 与颜色，颜色走 rgb/theme+tint/indexed 同一解析，未指定颜色默认黑色；style 为空/none 视为无边框），`cellXfs` 通过 `borderId` 绑定；`SpreadsheetCell` 增加 borderTop/Right/Bottom/Left，`styleSpreadsheetCell` 一并复制；UI 在非覆盖单元格上用 `drawWithContent` 叠加 1.5dp 彩色边线（保留原有浅网格），合并区域由左上角单元格的边框绘制；默认浅网格仍覆盖无自定义边框的单元格。
+  - **HTML 标题/表格图片**：`h1`–`h6` 提取后代 `img`，克隆移除图片后渲染标题文字，图片在标题下方走 `HtmlBlockImage`（链接优先/否则 lightbox）；`HtmlTable` 接收 `imageContext`，单元格含图片时克隆移除后显示文字 + 图片列（仍受 150dp 单元格宽度约束）。
+  - **测试/验证**：`NativeSpreadsheetModelTest` 新增 `parsesCellBorders`（四边颜色/无边框默认）；`NativeFilePreviewRenderersTest` 新增 `htmlHeadingAndTableCellImagesShowPlaceholders`；全量 Android **212 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：边框仅记录颜色并按 1.5dp 实线绘制（不区分 thin/medium/thick/虚线/双线/斜线）；HTML 表格内图片在窄单元格中可能较高；不应用 CSS/布局；未真机验证。
 - **Office 缺失字体提示 + HTML 列表图片（2026-12-21，feat/office-fonts-list-images）**：继续补齐文件预览的手机端体验：Office 转 PDF 后提示 Host 缺失字体；HTML 列表项内图片不再只显示 alt。
   - **Office 缺失字体**：`PreviewState.Pdf` 增加 `missingFonts`；OFFICE 分支捕获 `officeRenderPdf` 返回的 metadata 并 `parseOfficeMissingFonts`（去空、忽略非字符串、保持顺序）；PDF 预览顶部显示提醒条「缺少 N 个字体，版式可能与原文档不同」，点击打开 `OfficeMissingFontsDialog`：列出可选中字体名、数量、说明、复制字体列表与在 Host 安装后重读的提示；普通 PDF 无提醒；对齐 Web Office FontNotice 的告警与详情。
   - **HTML 列表图片**：`ul`/`ol` 的 `li` 提取后代 `img`，克隆移除图片后渲染条目文字，图片在条目文字下方用 `HtmlBlockImage` 展示；链接图片仍走 `onOpenUrl`，否则 lightbox。

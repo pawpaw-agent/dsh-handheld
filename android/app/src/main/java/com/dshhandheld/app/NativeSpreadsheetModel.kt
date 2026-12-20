@@ -27,6 +27,10 @@ internal data class SpreadsheetCell(
     val textColor: Int? = null,
     val fillColor: Int? = null,
     val align: SpreadsheetAlign? = null,
+    val borderTop: Int? = null,
+    val borderRight: Int? = null,
+    val borderBottom: Int? = null,
+    val borderLeft: Int? = null,
 )
 
 /** 合并单元格区域（0 起，含首尾）；仅水平合并能在网格里真正跨列，垂直合并内容保留在左上角。 */
@@ -349,7 +353,13 @@ private data class XlsxStyleCell(
     val textColor: Int?,
     val fillColor: Int?,
     val align: SpreadsheetAlign?,
+    val borderTop: Int?,
+    val borderRight: Int?,
+    val borderBottom: Int?,
+    val borderLeft: Int?,
 )
+
+private data class XlsxBorders(val top: Int?, val right: Int?, val bottom: Int?, val left: Int?)
 
 private data class XlsxStyles(val cells: List<XlsxStyleCell>) {
     fun cell(index: Int): XlsxStyleCell? = cells.getOrNull(index)
@@ -461,13 +471,27 @@ private fun parseStyles(bytes: ByteArray?, theme: XlsxTheme): XlsxStyles {
             }
         }
     }
+    val borders = ArrayList<XlsxBorders>()
+    descendantsNamed(doc, "borders").firstOrNull()?.let { bordersElement ->
+        directChildren(bordersElement, "border").forEach { border ->
+            fun side(name: String): Int? {
+                val element = directChildren(border, name).firstOrNull() ?: return null
+                val style = attr(element, "style")?.lowercase(Locale.ROOT)
+                if (style.isNullOrEmpty() || style == "none") return null
+                return parseExcelColor(directChildren(element, "color").firstOrNull(), theme) ?: 0xFF000000.toInt()
+            }
+            borders += XlsxBorders(side("top"), side("right"), side("bottom"), side("left"))
+        }
+    }
     val cells = ArrayList<XlsxStyleCell>()
     descendantsNamed(doc, "cellXfs").firstOrNull()?.let { xfs ->
         directChildren(xfs, "xf").forEach { xf ->
             val numFmtId = attr(xf, "numFmtId")?.toIntOrNull() ?: 0
             val fontId = attr(xf, "fontId")?.toIntOrNull() ?: 0
             val fillId = attr(xf, "fillId")?.toIntOrNull() ?: 0
+            val borderId = attr(xf, "borderId")?.toIntOrNull() ?: 0
             val font = fonts.getOrNull(fontId)
+            val border = borders.getOrNull(borderId)
             val alignRaw = directChildren(xf, "alignment").firstOrNull()
                 ?.let { attr(it, "horizontal") }?.lowercase(Locale.ROOT)
             val align = when (alignRaw) {
@@ -477,7 +501,10 @@ private fun parseStyles(bytes: ByteArray?, theme: XlsxTheme): XlsxStyles {
                 else -> null
             }
             val code = customFormats[numFmtId] ?: builtinExcelNumberFormat(numFmtId) ?: "General"
-            cells += XlsxStyleCell(code, font?.bold == true, font?.italic == true, font?.color, fills.getOrNull(fillId), align)
+            cells += XlsxStyleCell(
+                code, font?.bold == true, font?.italic == true, font?.color, fills.getOrNull(fillId), align,
+                border?.top, border?.right, border?.bottom, border?.left,
+            )
         }
     }
     return XlsxStyles(cells)
@@ -566,6 +593,10 @@ private fun styleSpreadsheetCell(
     textColor = style?.textColor,
     fillColor = style?.fillColor,
     align = style?.align,
+    borderTop = style?.borderTop,
+    borderRight = style?.borderRight,
+    borderBottom = style?.borderBottom,
+    borderLeft = style?.borderLeft,
 )
 
 /**
