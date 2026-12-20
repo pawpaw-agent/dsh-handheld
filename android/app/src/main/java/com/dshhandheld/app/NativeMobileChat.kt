@@ -53,6 +53,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,6 +79,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import com.dshhandheld.diag.DiagLog
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -896,6 +899,7 @@ internal fun NativeMobileChatScreen(
     }
 
     val rows = chatState.rows
+    val mentionPathsByTurn = remember(rows) { fileMentionPathsByTurn(rows) }
     val streamRows = remember(chatState.streaming) { streamingChatRows(chatState.streaming) }
     val listEntries = remember(rows, turnTails) {
         buildList {
@@ -979,7 +983,14 @@ internal fun NativeMobileChatScreen(
                                                 .onFailure { onToast("无法打开链接") }
                                         },
                                     )
-                                    ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row, markdownImageContext)
+                                    ChatRowKind.Assistant -> ChatAssistantRow(
+                                        activity = activity,
+                                        sessionId = session.sessionId,
+                                        row = row,
+                                        imageContext = markdownImageContext,
+                                        mentionPaths = mentionPathsByTurn[row.turn].orEmpty(),
+                                        onOpenMention = { path -> toolPreviewPath = resolveToolPath(path, sessionCwd, hostHome) },
+                                    )
                                     ChatRowKind.Deliverables -> NativeDeliverablesSection(
                                         activity = activity,
                                         sessionId = session.sessionId,
@@ -2130,9 +2141,39 @@ private fun toolMutationInput(argsJson: String): String {
 }
 
 @Composable
-private fun ChatAssistantRow(activity: NativeClientActivity, sessionId: String, row: ChatRow, imageContext: MarkdownImageContext?, streaming: Boolean = false) {
+private fun ChatAssistantRow(
+    activity: NativeClientActivity,
+    sessionId: String,
+    row: ChatRow,
+    imageContext: MarkdownImageContext?,
+    streaming: Boolean = false,
+    mentionPaths: List<String> = emptyList(),
+    onOpenMention: ((String) -> Unit)? = null,
+) {
+    val defaultUriHandler = LocalUriHandler.current
+    val mentionHandler = remember(defaultUriHandler, mentionPaths, onOpenMention) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                val path = decodeDshFileUri(uri)
+                if (path != null && onOpenMention != null) {
+                    onOpenMention(path)
+                } else {
+                    runCatching { defaultUriHandler.openUri(uri) }
+                }
+            }
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
-        if (row.text.isNotBlank()) MobileMarkdown(row.text, imageContext = imageContext, streaming = streaming)
+        if (row.text.isNotBlank()) {
+            val displayText = remember(row.text, mentionPaths) { rewriteMarkdownFileMentions(row.text, mentionPaths) }
+            if (mentionPaths.isNotEmpty() && onOpenMention != null) {
+                CompositionLocalProvider(LocalUriHandler provides mentionHandler) {
+                    MobileMarkdown(displayText, imageContext = imageContext, streaming = streaming)
+                }
+            } else {
+                MobileMarkdown(row.text, imageContext = imageContext, streaming = streaming)
+            }
+        }
         if (row.images.isNotEmpty()) {
             ChatImageGallery(
                 activity = activity,
