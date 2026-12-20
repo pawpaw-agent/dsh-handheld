@@ -999,7 +999,7 @@ internal fun NativeMobileChatScreen(
                                         .onFailure { onToast("无法打开链接") }
                                 },
                             )
-                            ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row, markdownImageContext)
+                            ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row, markdownImageContext, streaming = true)
                             else -> {}
                         }
                     }
@@ -1495,6 +1495,7 @@ private fun ChatReasoningRow(
                     text = if (running || original || failed) row.text else translatedText,
                     compact = true,
                     imageContext = imageContext,
+                    streaming = running,
                 )
             }
         }
@@ -2105,9 +2106,9 @@ private fun toolMutationInput(argsJson: String): String {
 }
 
 @Composable
-private fun ChatAssistantRow(activity: NativeClientActivity, sessionId: String, row: ChatRow, imageContext: MarkdownImageContext?) {
+private fun ChatAssistantRow(activity: NativeClientActivity, sessionId: String, row: ChatRow, imageContext: MarkdownImageContext?, streaming: Boolean = false) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
-        if (row.text.isNotBlank()) MobileMarkdown(row.text, imageContext = imageContext)
+        if (row.text.isNotBlank()) MobileMarkdown(row.text, imageContext = imageContext, streaming = streaming)
         if (row.images.isNotEmpty()) {
             ChatImageGallery(
                 activity = activity,

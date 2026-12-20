@@ -1436,11 +1436,11 @@ private fun MobilePickerDialog(
 }
 
 @Composable
-internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact: Boolean = false, imageContext: MarkdownImageContext? = null) {
+internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact: Boolean = false, imageContext: MarkdownImageContext? = null, streaming: Boolean = false) {
     val imageTransformer = remember(imageContext) { DshMarkdownImageTransformer(imageContext) }
     val segments = remember(text) { splitMarkdownImageGroups(text) }
     if (segments.none { it is MarkdownSegment.Images }) {
-        MobileMarkdownBlock(text = text, modifier = modifier, compact = compact, imageTransformer = imageTransformer)
+        MobileMarkdownBlock(text = text, modifier = modifier, compact = compact, imageTransformer = imageTransformer, streaming = streaming)
         return
     }
     // 有独立图片组时按段落/图片组顺序拆分渲染：图片组走 web imageButton 的 FlowRow 换行布局。
@@ -1462,7 +1462,7 @@ internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact
 }
 
 @Composable
-private fun MobileMarkdownBlock(text: String, modifier: Modifier, compact: Boolean, imageTransformer: DshMarkdownImageTransformer) {
+private fun MobileMarkdownBlock(text: String, modifier: Modifier, compact: Boolean, imageTransformer: DshMarkdownImageTransformer, streaming: Boolean = false) {
     val p = LocalDshPalette.current
     val colors = com.mikepenz.markdown.m3.markdownColor(
         text = if (compact) p.textTertiary else p.textPrimary,
@@ -1567,38 +1567,89 @@ private fun MobileMarkdownBlock(text: String, modifier: Modifier, compact: Boole
             tableCornerSize = 12.dp,
         )
     }
-    // 对齐 mikepenz 上游推荐：显式挂钩 rememberMarkdownState 并 retainState=true；
-    // 异步重解析期间保留上一版 Markdown（不回到 Loading 空 Box），避免流式 chunk 更新时整段内容消失/闪烁。
-    val markdownState = com.mikepenz.markdown.model.rememberMarkdownState(
-        content = text,
-        retainState = true,
-    )
-    com.mikepenz.markdown.m3.Markdown(
-        markdownState = markdownState,
-        modifier = modifier.fillMaxWidth(),
-        colors = colors,
-        typography = typography,
-        padding = padding,
-        dimens = dimens,
-        imageTransformer = imageTransformer,
-        components = if (compact) {
-            com.mikepenz.markdown.compose.components.markdownComponents(
-                codeFence = { model -> ChatCodeFenceBlock(model, indented = false) },
-                codeBlock = { model -> ChatCodeFenceBlock(model, indented = true) },
-            )
-        } else {
-            com.mikepenz.markdown.compose.components.markdownComponents(
-                codeFence = { model -> ChatCodeFenceBlock(model, indented = false) },
-                codeBlock = { model -> ChatCodeFenceBlock(model, indented = true) },
-                heading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
-                heading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
-                heading3 = { model -> ChatMarkdownHeading(model, model.typography.h3) },
-                setextHeading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
-                setextHeading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
-                horizontalRule = { ChatMarkdownRule() },
-            )
-        },
-    )
+    val components = if (compact) {
+        com.mikepenz.markdown.compose.components.markdownComponents(
+            codeFence = { model -> ChatCodeFenceBlock(model, indented = false) },
+            codeBlock = { model -> ChatCodeFenceBlock(model, indented = true) },
+        )
+    } else {
+        com.mikepenz.markdown.compose.components.markdownComponents(
+            codeFence = { model -> ChatCodeFenceBlock(model, indented = false) },
+            codeBlock = { model -> ChatCodeFenceBlock(model, indented = true) },
+            heading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
+            heading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
+            heading3 = { model -> ChatMarkdownHeading(model, model.typography.h3) },
+            setextHeading1 = { model -> ChatMarkdownHeading(model, model.typography.h1) },
+            setextHeading2 = { model -> ChatMarkdownHeading(model, model.typography.h2) },
+            horizontalRule = { model -> ChatMarkdownRule() },
+        )
+    }
+    if (streaming) {
+        // 对齐 mikepenz 0.46 StreamingMarkdownState：append-only 流式内容只重解析不稳定尾部，
+        // 不再每个 chunk 全量重解析；不稳定表格/代码块等由上游解析器保留。
+        MobileMarkdownStreamingBlock(
+            text = text,
+            modifier = modifier,
+            imageTransformer = imageTransformer,
+            colors = colors,
+            typography = typography,
+            padding = padding,
+            dimens = dimens,
+            components = components,
+        )
+    } else {
+        // 静态/最终内容保留上一版 Markdown：rememberMarkdownState + retainState=true，重解析期间不回到 Loading 空 Box。
+        val markdownState = com.mikepenz.markdown.model.rememberMarkdownState(
+            content = text,
+            retainState = true,
+        )
+        com.mikepenz.markdown.m3.Markdown(
+            markdownState = markdownState,
+            modifier = modifier.fillMaxWidth(),
+            colors = colors,
+            typography = typography,
+            padding = padding,
+            dimens = dimens,
+            imageTransformer = imageTransformer,
+            components = components,
+        )
+    }
+}
+
+/** 流式 Markdown：文本 append-only 时只把新增后缀交给 StreamingMarkdownState；重连/回退导致文本重置时重建状态。 */
+@Composable
+private fun MobileMarkdownStreamingBlock(
+    text: String,
+    modifier: Modifier,
+    imageTransformer: DshMarkdownImageTransformer,
+    colors: com.mikepenz.markdown.model.MarkdownColors,
+    typography: com.mikepenz.markdown.model.MarkdownTypography,
+    padding: com.mikepenz.markdown.model.MarkdownPadding,
+    dimens: com.mikepenz.markdown.model.MarkdownDimens,
+    components: com.mikepenz.markdown.compose.components.MarkdownComponents,
+) {
+    var generation by remember { mutableStateOf(0) }
+    key(generation) {
+        val state = com.mikepenz.markdown.model.rememberStreamingMarkdownState()
+        LaunchedEffect(text) {
+            val current = state.content.toString()
+            when {
+                text == current -> Unit
+                text.startsWith(current) -> state.append(text.substring(current.length))
+                else -> generation += 1
+            }
+        }
+        com.mikepenz.markdown.m3.Markdown(
+            streamingMarkdownState = state,
+            modifier = modifier.fillMaxWidth(),
+            colors = colors,
+            typography = typography,
+            padding = padding,
+            dimens = dimens,
+            imageTransformer = imageTransformer,
+            components = components,
+        )
+    }
 }
 
 @Composable

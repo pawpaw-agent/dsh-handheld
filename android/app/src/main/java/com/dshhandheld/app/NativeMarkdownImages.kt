@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.model.ImageData
 import com.mikepenz.markdown.model.ImageTransformer
+import com.mikepenz.markdown.model.ImageWidth
 import com.mikepenz.markdown.model.PlaceholderConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -280,23 +281,38 @@ internal class DshMarkdownImageTransformer(private val context: MarkdownImageCon
         )
     }
 
-    /** 对齐 web 图片按钮的 max-height:360px（宽度不超过内容列）。 */
-    override fun placeholderConfig(density: Density, containerSize: Size, intrinsicImageSize: Size): PlaceholderConfig {
-        val maxHeightPx = with(density) { 360.dp.toPx() }
-        val hasIntrinsic = !intrinsicImageSize.isUnspecified && intrinsicImageSize.width > 0f && intrinsicImageSize.height > 0f
-        if (!hasIntrinsic) return super.placeholderConfig(density, containerSize, intrinsicImageSize)
-        var width = intrinsicImageSize.width
-        var height = intrinsicImageSize.height
-        if (height > maxHeightPx) {
-            val scale = maxHeightPx / height
-            width *= scale
-            height = maxHeightPx
+    /**
+     * 对齐 web 图片按钮的 max-height:360px（宽度不超过内容列）。
+     * 0.46 起 ImageTransformer.placeholderConfig 以 dp 为单位返回尺寸，并新增 link/imageWidth/imageSizeChanged 参数；
+     * 未知尺寸时回退库默认逻辑。
+     */
+    override fun placeholderConfig(
+        link: String,
+        density: Density,
+        containerSize: Size,
+        imageWidth: ImageWidth,
+        imageSize: Size,
+        imageSizeChanged: ((link: String, Size) -> Unit)?,
+    ): PlaceholderConfig {
+        if (imageSize.isUnspecified || imageSize.width <= 0f || imageSize.height <= 0f) {
+            return super.placeholderConfig(link, density, containerSize, imageWidth, imageSize, imageSizeChanged)
         }
-        if (!containerSize.isUnspecified && containerSize.width > 0f && width > containerSize.width) {
-            val scale = containerSize.width / width
-            width = containerSize.width
-            height *= scale
+        val maxHeightDp = 360f
+        var widthDp = with(density) { imageSize.width.toDp().value }
+        var heightDp = with(density) { imageSize.height.toDp().value }
+        if (heightDp > maxHeightDp) {
+            val scale = maxHeightDp / heightDp
+            widthDp *= scale
+            heightDp = maxHeightDp
         }
-        return with(density) { PlaceholderConfig(Size(width.toSp().value, height.toSp().value)) }
+        if (!containerSize.isUnspecified && containerSize.width > 0f) {
+            val containerWidthDp = with(density) { containerSize.width.toDp().value }
+            if (widthDp > containerWidthDp) {
+                val scale = containerWidthDp / widthDp
+                widthDp = containerWidthDp
+                heightDp *= scale
+            }
+        }
+        return PlaceholderConfig(Size(widthDp, heightDp))
     }
 }

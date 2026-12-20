@@ -80,11 +80,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -94,7 +94,7 @@ jobs:
       - name: Install SDK platform + build-tools required by AGP 9
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            "platforms;android-36" "build-tools;36.0.0"
+            "platforms;android-37.0" "build-tools;37.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -137,11 +137,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -150,13 +150,13 @@ jobs:
           # 让它去装只会得到 Failed to find package 'tools' 然后失败。
           packages: platform-tools
 
-      # AGP 9.4 要求 SDK Build Tools ≥ 36.0.0（36.0.0 也是它的默认值），compileSdk 36
-      # 需要 `platforms;android-36`。两者都不保证已预装在 runner 镜像里。AGP 虽能按需
-      # 自动下载，但显式装上能让「缺组件」这类失败在一步之内看清，而不是混在 Gradle 日志中。
+      # 2026-12-20 升级：markdown-renderer 0.46 要求 compileSdk 37（platforms;android-37.0），
+      # 显式安装 build-tools;37.0.0 与之配套；Kotlin 2.4.21 / 库的 Java 21 字节码要求 JDK 21。
+      # 两者都不保证已预装在 runner 镜像里，显式装上能避免缺组件被混在 Gradle 日志中。
       - name: Install SDK platform + build-tools required by AGP 9
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            "platforms;android-36" "build-tools;36.0.0"
+            "platforms;android-37.0" "build-tools;37.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6

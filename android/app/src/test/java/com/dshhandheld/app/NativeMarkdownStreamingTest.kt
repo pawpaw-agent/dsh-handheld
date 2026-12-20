@@ -49,4 +49,23 @@ class NativeMarkdownStreamingTest {
         // retainState=false: updateInput() flips StateFlow to Loading (empty Box), so neither marker exists.
         assertTrue("Markdown blanked while re-parsing", hasText("old-stream-marker") || hasText("new-stream-marker"))
     }
+
+    @Test
+    fun streamingMarkdownAppendsIncrementallyAndResetsOnNonPrefixUpdate() {
+        var content by mutableStateOf("stream-first")
+        composeRule.setContent {
+            DshMobileTheme { MobileMarkdown(content, streaming = true) }
+        }
+        composeRule.waitUntil(5_000) { hasText("stream-first") }
+
+        // append-only 更新走 StreamingMarkdownState.append，只解析不稳定尾部。
+        composeRule.runOnUiThread { content = "stream-first stream-second" }
+        composeRule.waitUntil(5_000) { hasText("stream-second") }
+
+        // 重连/回退导致内容不是前缀时，重建 streaming 状态而不是把旧文本残留拼到新文本前。
+        composeRule.runOnUiThread { content = "reset-marker" }
+        composeRule.waitUntil(5_000) { hasText("reset-marker") }
+        composeRule.waitForIdle()
+        assertTrue("stale stream text survived reset", !hasText("stream-first") && !hasText("stream-second"))
+    }
 }
