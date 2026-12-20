@@ -1567,8 +1567,14 @@ private fun MobileMarkdownBlock(text: String, modifier: Modifier, compact: Boole
             tableCornerSize = 12.dp,
         )
     }
-    com.mikepenz.markdown.m3.Markdown(
+    // 对齐 mikepenz 上游推荐：显式挂钩 rememberMarkdownState 并 retainState=true；
+    // 异步重解析期间保留上一版 Markdown（不回到 Loading 空 Box），避免流式 chunk 更新时整段内容消失/闪烁。
+    val markdownState = com.mikepenz.markdown.model.rememberMarkdownState(
         content = text,
+        retainState = true,
+    )
+    com.mikepenz.markdown.m3.Markdown(
+        markdownState = markdownState,
         modifier = modifier.fillMaxWidth(),
         colors = colors,
         typography = typography,
