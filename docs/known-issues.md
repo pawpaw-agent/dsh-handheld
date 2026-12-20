@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **xlsx 条件格式（cellIs/文本规则）（2026-12-21，feat/xlsx-conditional-formatting）**：xlsx 预览开始应用工作表条件格式的差异样式（dxf），常见的高亮/阈值规则可上屏。
+  - **解析/匹配**：`styles.xml` 解析 `<dxfs>`（font color/bold、solid fill 颜色，复用 rgb/theme/indexed 解析）；工作表解析 `<conditionalFormatting sqref>` 范围与 `<cfRule>`：支持 `cellIs`（greaterThan/lessThan/>=/<=/equal/notEqual/between/notBetween）与 `containsText`/`notContainsText`/`beginsWith`/`endsWith`/`containsBlanks`/`notContainsBlanks`；数值规则使用单独保留的原始数值（`t` 为空/n 的 `<v>`），因此格式化后的日期/百分比/千分位仍按原始数比较；文本规则大小写不敏感；规则按 priority 从低到高应用（数字越小优先级越高，后应用覆盖低优先级已写入的颜色，dxf 未指定的属性保留原样式）。
+  - **应用**：仅对已存在的单元格生效；范围按 maxRows/maxCols 钳制；公式引用/函数等无法解析为常量时跳过该规则（不支持动态公式求值）；支持 `dxfs` 中颜色/粗体覆盖 `fillColor`/`textColor`/`bold`，UI 无需改动（既有样式渲染复用）。
+  - **测试/验证**：`NativeSpreadsheetModelTest` 新增 `conditionalFixture`/`appliesConditionalFormattingRulesWithPriorityAndText`：A1/A3=150 同时命中 priority 2（黄底红字）与 priority 1（绿底）→ 最终绿底红字；A2=50 不变；B 列 <10 粗体蓝字；C1「Hello World」containsText 大小写不敏感命中绿底、C2 不变；全量 Android **225 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改（67 passed / 5 ignored）。
+  - **限制/后续**：不支持 colorScale/dataBar/iconSet/duplicateValues/top10/expression/timePeriod 等规则与动态公式引用；`stopIfTrue` 未处理；空白单元格不渲染条件样式；范围受加载行列上限钳制；未真机验证。
 - **分支后自动进入子会话 + 反馈列表重连重载（2026-12-21，feat/fork-nav-feedback-resync）**：补上按 Turn 分支与消息反馈的两个手机端收尾体验。
   - **分支自动进入**：`NativeMobileChatScreen` 增加 `onSessionForked(childId)` 回调；`forkSession(atSeq)` 捕获 `session/fork` 返回的子会话 id，提示「已创建分支会话」后交给父页面（不再只 `onSessionsRefresh`）。`MobileDshApp` 在 IO 线程重新 `loadSessions()`，用 `findForkedSession(sessions, childId)` 找到子会话后设置 `sessions`/`selectedSession` 并关闭抽屉/右栏/Jobs；若列表尚未包含子会话则 `refresh()` 退回清单选择。
   - **反馈列表重连重载**：聊天页新增 `feedbackReloadKey`，`messageFeedback/list` 的 `LaunchedEffect` 以 `session.sessionId/activity/feedbackReloadKey` 为 key；App 级事件流收到 `events/ready` 时递增 key 重新读取反馈索引（失败保留旧索引），对齐 Web `connection/reset` 时对非 cold 反馈做 resync。

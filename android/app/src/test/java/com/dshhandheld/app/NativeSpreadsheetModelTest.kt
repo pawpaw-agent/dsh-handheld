@@ -204,6 +204,56 @@ class NativeSpreadsheetModelTest {
         assertTrue(row[1].borderTop == null && row[1].borderLeft == null)
     }
 
+    private fun conditionalFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Rules" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/styles.xml", """<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dxfs count="3"><dxf><font><color rgb="FFFF0000"/></font><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></dxf><dxf><font><b/><color rgb="FF0000FF"/></font></dxf><dxf><fill><patternFill patternType="solid"><fgColor rgb="FF00FF00"/></patternFill></fill></dxf></dxfs></styleSheet>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+                <row r="1"><c r="A1"><v>150</v></c><c r="B1"><v>5</v></c><c r="C1" t="inlineStr"><is><t>Hello World</t></is></c></row>
+                <row r="2"><c r="A2"><v>50</v></c><c r="B2"><v>5</v></c><c r="C2" t="inlineStr"><is><t>bye</t></is></c></row>
+                <row r="3"><c r="A3"><v>150</v></c><c r="B3"><v>5</v></c></row>
+            </sheetData>
+            <conditionalFormatting sqref="A1:A3">
+                <cfRule type="cellIs" dxfId="0" priority="2" operator="greaterThan"><formula>100</formula></cfRule>
+                <cfRule type="cellIs" dxfId="2" priority="1" operator="greaterThan"><formula>100</formula></cfRule>
+            </conditionalFormatting>
+            <conditionalFormatting sqref="B1:B3"><cfRule type="cellIs" dxfId="1" priority="1" operator="lessThan"><formula>10</formula></cfRule></conditionalFormatting>
+            <conditionalFormatting sqref="C1:C2"><cfRule type="containsText" dxfId="2" priority="1" operator="containsText" text="hello"><formula>NOT(ISERROR(SEARCH("hello",C1)))</formula></cfRule></conditionalFormatting>
+            </worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun appliesConditionalFormattingRulesWithPriorityAndText() {
+        val result = parseXlsx(conditionalFixture()) as XlsxParseResult.Ok
+        val sheet = result.workbook.sheets[0]
+        val a1 = sheet.rows[0][0]
+        assertEquals("150", a1.text)
+        assertTrue(a1.numeric)
+        // 两条 >100 规则：priority 2（黄底红字）先应用，priority 1（绿底）后应用覆盖填充，文字色保留。
+        assertEquals(0xFF00FF00.toInt(), a1.fillColor)
+        assertEquals(0xFFFF0000.toInt(), a1.textColor)
+        assertEquals(0xFF00FF00.toInt(), sheet.rows[2][0].fillColor)
+
+        // A2=50 不满足 >100，保持原样。
+        assertNull(sheet.rows[1][0].fillColor)
+        assertNull(sheet.rows[1][0].textColor)
+
+        // B 列 <10：粗体蓝字。
+        val b1 = sheet.rows[0][1]
+        assertTrue(b1.bold)
+        assertEquals(0xFF0000FF.toInt(), b1.textColor)
+        assertTrue(sheet.rows[1][1].bold)
+        assertTrue(sheet.rows[2][1].bold)
+
+        // containsText 大小写不敏感；不匹配的单元格不变。
+        assertEquals(0xFF00FF00.toInt(), sheet.rows[0][2].fillColor)
+        assertNull(sheet.rows[1][2].fillColor)
+    }
+
     @Test
     fun rejectsBrokenZipAndMissingWorkbook() {
         assertTrue(parseXlsx(byteArrayOf(1, 2, 3, 4)) is XlsxParseResult.Error)
