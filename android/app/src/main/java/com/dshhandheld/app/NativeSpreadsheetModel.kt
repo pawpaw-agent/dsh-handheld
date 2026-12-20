@@ -15,17 +15,40 @@ import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
 /** 一个表格单元格；numeric 仅用于右对齐，error 用于错误值着色。 */
+internal enum class SpreadsheetAlign { Left, Center, Right }
+
 internal data class SpreadsheetCell(
     val text: String,
     val numeric: Boolean = false,
     val error: Boolean = false,
     val bold: Boolean = false,
+    val italic: Boolean = false,
+    val textColor: Int? = null,
+    val fillColor: Int? = null,
+    val align: SpreadsheetAlign? = null,
+)
+
+/** 合并单元格区域（0 起，含首尾）；仅水平合并能在网格里真正跨列，垂直合并内容保留在左上角。 */
+internal data class SpreadsheetMerge(
+    val rowStart: Int,
+    val rowEnd: Int,
+    val colStart: Int,
+    val colEnd: Int,
 )
 
 /** 一个工作表（行/列从 0 起；行内短数组按空单元格处理）。 */
-internal data class SpreadsheetSheet(val name: String, val rows: List<List<SpreadsheetCell>>) {
-    val rowCount: Int get() = rows.size
-    val columnCount: Int get() = rows.maxOfOrNull { it.size } ?: 0
+internal data class SpreadsheetSheet(
+    val name: String,
+    val rows: List<List<SpreadsheetCell>>,
+    val columnWidths: List<Float> = emptyList(),
+    val merges: List<SpreadsheetMerge> = emptyList(),
+) {
+    val rowCount: Int get() = maxOf(rows.size, merges.maxOfOrNull { it.rowEnd + 1 } ?: 0)
+    val columnCount: Int get() = maxOf(
+        rows.maxOfOrNull { it.size } ?: 0,
+        merges.maxOfOrNull { it.colEnd + 1 } ?: 0,
+        columnWidths.size,
+    )
 }
 
 internal data class SpreadsheetWorkbook(
@@ -87,7 +110,7 @@ internal fun parseXlsx(
         } else {
             cellBudget -= parsed.cellCount
         }
-        sheets += SpreadsheetSheet(name, parsed.rows)
+        sheets += SpreadsheetSheet(name, parsed.rows, parsed.columnWidths, parsed.merges)
     }
     return XlsxParseResult.Ok(SpreadsheetWorkbook(sheets, truncated))
 }
@@ -201,7 +224,13 @@ private fun richTextOf(element: Element): String {
     return textNodes.joinToString("") { it.textContent.orEmpty() }
 }
 
-private data class ParsedSheet(val rows: List<List<SpreadsheetCell>>, val cellCount: Int, val truncated: Boolean)
+private data class ParsedSheet(
+    val rows: List<List<SpreadsheetCell>>,
+    val cellCount: Int,
+    val truncated: Boolean,
+    val columnWidths: List<Float> = emptyList(),
+    val merges: List<SpreadsheetMerge> = emptyList(),
+)
 
 private fun parseSheet(
     bytes: ByteArray,
@@ -213,6 +242,15 @@ private fun parseSheet(
 ): ParsedSheet? {
     val doc = parseXmlDocument(bytes) ?: return null
     val sheetData = descendantsNamed(doc, "sheetData").firstOrNull() ?: return ParsedSheet(emptyList(), 0, false)
+    val widthMap = HashMap<Int, Float>()
+    descendantsNamed(doc, "cols").firstOrNull()?.let { cols ->
+        directChildren(cols, "col").forEach { col ->
+            val min = attr(col, "min")?.toIntOrNull() ?: return@forEach
+            val max = attr(col, "max")?.toIntOrNull() ?: min
+            val width = attr(col, "width")?.toFloatOrNull() ?: return@forEach
+            for (index in min..minOf(max, maxCols)) widthMap[index] = width
+        }
+    }
     val rows = TreeMap<Int, TreeMap<Int, SpreadsheetCell>>()
     var truncated = false
     var cellCount = 0
@@ -267,13 +305,55 @@ private fun parseSheet(
         for (colNo in 1..width) row += cols[colNo] ?: SpreadsheetCell("")
         result.add(row)
     }
-    return ParsedSheet(result, cellCount, truncated)
+    val usedColumns = result.maxOfOrNull { it.size } ?: 0
+    val columnWidths = (1..usedColumns).map { widthMap[it] ?: 0f }
+    val merges = parseMerges(doc, maxRows, maxCols)
+    return ParsedSheet(result, cellCount, truncated, columnWidths, merges)
 }
 
-private data class XlsxStyleCell(val numFmt: String, val bold: Boolean)
+private fun parseMerges(doc: Document, maxRows: Int, maxCols: Int): List<SpreadsheetMerge> {
+    val merges = ArrayList<SpreadsheetMerge>()
+    val pattern = Regex("^([A-Za-z]+)([0-9]+):([A-Za-z]+)([0-9]+)$")
+    descendantsNamed(doc, "mergeCell").forEach { cell ->
+        val ref = attr(cell, "ref").orEmpty().trim()
+        val match = pattern.matchEntire(ref) ?: return@forEach
+        val c1 = columnIndexOf(match.groupValues[1]) ?: return@forEach
+        val r1 = match.groupValues[2].toIntOrNull() ?: return@forEach
+        val c2 = columnIndexOf(match.groupValues[3]) ?: return@forEach
+        val r2 = match.groupValues[4].toIntOrNull() ?: return@forEach
+        if (r1 <= 0 || r2 < r1 || c1 <= 0 || c2 < c1) return@forEach
+        val rs = (r1 - 1).coerceAtMost(maxRows - 1)
+        val re = (r2 - 1).coerceAtMost(maxRows - 1)
+        val cs = (c1 - 1).coerceAtMost(maxCols - 1)
+        val ce = (c2 - 1).coerceAtMost(maxCols - 1)
+        if (rs >= 0 && re >= rs && cs >= 0 && ce >= cs) merges += SpreadsheetMerge(rs, re, cs, ce)
+    }
+    return merges.distinct()
+}
+
+private data class XlsxFontStyle(val bold: Boolean, val italic: Boolean, val color: Int?)
+
+private data class XlsxStyleCell(
+    val numFmt: String,
+    val bold: Boolean,
+    val italic: Boolean,
+    val textColor: Int?,
+    val fillColor: Int?,
+    val align: SpreadsheetAlign?,
+)
 
 private data class XlsxStyles(val cells: List<XlsxStyleCell>) {
     fun cell(index: Int): XlsxStyleCell? = cells.getOrNull(index)
+}
+
+private fun parseExcelColor(element: Element?): Int? {
+    if (element == null) return null
+    val rgb = attr(element, "rgb")?.trim().orEmpty().removePrefix("#")
+    return when (rgb.length) {
+        6 -> runCatching { 0xFF000000.toInt() or rgb.toInt(16) }.getOrNull()
+        8 -> runCatching { rgb.toLong(16).toInt() }.getOrNull()
+        else -> null
+    }
 }
 
 private fun parseStyles(bytes: ByteArray?): XlsxStyles {
@@ -284,12 +364,30 @@ private fun parseStyles(bytes: ByteArray?): XlsxStyles {
         val code = attr(fmt, "formatCode")
         if (id != null && code != null) customFormats[id] = code
     }
-    val fontsBold = ArrayList<Boolean>()
-    descendantsNamed(doc, "fonts").firstOrNull()?.let { fonts ->
-        directChildren(fonts, "font").forEach { font ->
-            val b = directChildren(font, "b").firstOrNull()
-            val valAttr = b?.let { attr(it, "val") }?.lowercase(Locale.ROOT)
-            fontsBold += b != null && valAttr != "0" && valAttr != "false"
+    val fonts = ArrayList<XlsxFontStyle>()
+    descendantsNamed(doc, "fonts").firstOrNull()?.let { fontsElement ->
+        directChildren(fontsElement, "font").forEach { font ->
+            val boldElement = directChildren(font, "b").firstOrNull()
+            val italicElement = directChildren(font, "i").firstOrNull()
+            val boldVal = boldElement?.let { attr(it, "val") }?.lowercase(Locale.ROOT)
+            val italicVal = italicElement?.let { attr(it, "val") }?.lowercase(Locale.ROOT)
+            fonts += XlsxFontStyle(
+                bold = boldElement != null && boldVal != "0" && boldVal != "false",
+                italic = italicElement != null && italicVal != "0" && italicVal != "false",
+                color = parseExcelColor(directChildren(font, "color").firstOrNull()),
+            )
+        }
+    }
+    val fills = ArrayList<Int?>()
+    descendantsNamed(doc, "fills").firstOrNull()?.let { fillsElement ->
+        directChildren(fillsElement, "fill").forEach { fill ->
+            val pattern = directChildren(fill, "patternFill").firstOrNull()
+            val type = pattern?.let { attr(it, "patternType") }?.lowercase(Locale.ROOT)
+            fills += if (type == "solid") {
+                parseExcelColor(pattern?.let { directChildren(it, "fgColor").firstOrNull() })
+            } else {
+                null
+            }
         }
     }
     val cells = ArrayList<XlsxStyleCell>()
@@ -297,8 +395,18 @@ private fun parseStyles(bytes: ByteArray?): XlsxStyles {
         directChildren(xfs, "xf").forEach { xf ->
             val numFmtId = attr(xf, "numFmtId")?.toIntOrNull() ?: 0
             val fontId = attr(xf, "fontId")?.toIntOrNull() ?: 0
+            val fillId = attr(xf, "fillId")?.toIntOrNull() ?: 0
+            val font = fonts.getOrNull(fontId)
+            val alignRaw = directChildren(xf, "alignment").firstOrNull()
+                ?.let { attr(it, "horizontal") }?.lowercase(Locale.ROOT)
+            val align = when (alignRaw) {
+                "left", "start" -> SpreadsheetAlign.Left
+                "center" -> SpreadsheetAlign.Center
+                "right", "end" -> SpreadsheetAlign.Right
+                else -> null
+            }
             val code = customFormats[numFmtId] ?: builtinExcelNumberFormat(numFmtId) ?: "General"
-            cells += XlsxStyleCell(code, fontsBold.getOrElse(fontId) { false })
+            cells += XlsxStyleCell(code, font?.bold == true, font?.italic == true, font?.color, fills.getOrNull(fillId), align)
         }
     }
     return XlsxStyles(cells)
@@ -334,45 +442,60 @@ private fun parseCell(cell: Element, sharedStrings: List<String>, styles: XlsxSt
     val value = directChild(cell, "v")?.textContent.orEmpty()
     val formula = directChild(cell, "f")?.textContent.orEmpty().trim()
     val style = styles.cell(attr(cell, "s")?.toIntOrNull() ?: 0)
-    val bold = style?.bold == true
     val formatCode = style?.numFmt ?: "General"
     return when (type) {
         "s" -> {
             val index = value.trim().toIntOrNull()
-            SpreadsheetCell(if (index != null) sharedStrings.getOrElse(index) { "" } else "", bold = bold)
+            styleSpreadsheetCell(if (index != null) sharedStrings.getOrElse(index) { "" } else "", style = style)
         }
         "inlineStr" -> {
             val inline = directChild(cell, "is")
-            SpreadsheetCell(if (inline != null) richTextOf(inline) else value, bold = bold)
+            styleSpreadsheetCell(if (inline != null) richTextOf(inline) else value, style = style)
         }
-        "str" -> SpreadsheetCell(value, bold = bold)
-        "b" -> SpreadsheetCell(
+        "str" -> styleSpreadsheetCell(value, style = style)
+        "b" -> styleSpreadsheetCell(
             when (value.trim()) {
                 "1" -> "TRUE"
                 "0" -> "FALSE"
                 else -> value
             },
-            bold = bold,
+            style = style,
         )
-        "e" -> SpreadsheetCell(value, error = true, bold = bold)
+        "e" -> styleSpreadsheetCell(value, error = true, style = style)
         else -> {
             val trimmed = value.trim()
             if (trimmed.isNotEmpty()) {
                 val numericValue = trimmed.toDoubleOrNull()
                 if (numericValue != null) {
                     val formatted = formatExcelNumber(numericValue, formatCode) ?: trimmed
-                    SpreadsheetCell(formatted, numeric = true, bold = bold)
+                    styleSpreadsheetCell(formatted, numeric = true, style = style)
                 } else {
-                    SpreadsheetCell(trimmed, bold = bold)
+                    styleSpreadsheetCell(trimmed, style = style)
                 }
             } else if (formula.isNotEmpty()) {
-                SpreadsheetCell("=" + formula, numeric = false, bold = bold)
+                styleSpreadsheetCell("=" + formula, numeric = false, style = style)
             } else {
                 SpreadsheetCell("")
             }
         }
     }
 }
+
+private fun styleSpreadsheetCell(
+    text: String,
+    numeric: Boolean = false,
+    error: Boolean = false,
+    style: XlsxStyleCell?,
+): SpreadsheetCell = SpreadsheetCell(
+    text = text,
+    numeric = numeric,
+    error = error,
+    bold = style?.bold == true,
+    italic = style?.italic == true,
+    textColor = style?.textColor,
+    fillColor = style?.fillColor,
+    align = style?.align,
+)
 
 /**
  * 应用 xlsx 数字/日期格式码（Web 预览用 FortuneSheet format 对齐）：支持常用内建格式、

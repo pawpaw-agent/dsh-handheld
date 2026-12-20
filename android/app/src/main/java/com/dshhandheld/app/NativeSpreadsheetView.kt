@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -36,11 +36,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -114,15 +117,29 @@ internal fun SpreadsheetPreviewBody(
 @Composable
 private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modifier) {
     val p = LocalDshPalette.current
+    val rows = sheet.rowCount
     val cols = sheet.columnCount
     val rowHeaderWidth = 42.dp
-    val cellWidth = 112.dp
+    val defaultWidthChars = 14f
+    val colWidths = (0 until cols).map { col ->
+        val chars = sheet.columnWidths.getOrNull(col)?.takeIf { it > 0f } ?: defaultWidthChars
+        (chars * 7.5f + 10f).coerceIn(56f, 320f).dp
+    }
     val headerHeight = 30.dp
     val rowHeight = 42.dp
-    val totalWidth = rowHeaderWidth + cellWidth * cols
+    val totalWidth = rowHeaderWidth + colWidths.fold(0.dp) { acc, width -> acc + width }
     val horizontal = rememberScrollState()
     var selectedCell by remember(sheet) { mutableStateOf<Pair<Int, Int>?>(null) }
     val context = LocalContext.current
+    val mergeByCell = remember(sheet) {
+        val map = HashMap<Pair<Int, Int>, SpreadsheetMerge>()
+        sheet.merges.forEach { merge ->
+            for (row in merge.rowStart..merge.rowEnd) {
+                for (col in merge.colStart..merge.colEnd) map[row to col] = merge
+            }
+        }
+        map
+    }
 
     Box(modifier.fillMaxSize().horizontalScroll(horizontal)) {
         Column(Modifier.width(totalWidth).fillMaxHeight()) {
@@ -133,7 +150,7 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                 ) {}
                 for (col in 0 until cols) {
                     Box(
-                        modifier = Modifier.width(cellWidth).fillMaxHeight().border(0.5.dp, p.borderL1)
+                        modifier = Modifier.width(colWidths[col]).fillMaxHeight().border(0.5.dp, p.borderL1)
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
@@ -151,7 +168,8 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                 modifier = Modifier.fillMaxWidth().weight(1f).testTag("native-spreadsheet-grid"),
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
-                itemsIndexed(sheet.rows) { rowIndex, row ->
+                items(rows) { rowIndex ->
+                    val row = sheet.rows.getOrNull(rowIndex).orEmpty()
                     Row(Modifier.fillMaxWidth().height(rowHeight)) {
                         Box(
                             modifier = Modifier.width(rowHeaderWidth).fillMaxHeight().background(p.bgSidebar)
@@ -165,32 +183,58 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                                 maxLines = 1,
                             )
                         }
-                        for (col in 0 until cols) {
-                            val cell = row.getOrNull(col)
+                        var col = 0
+                        while (col < cols) {
+                            val merge = mergeByCell[rowIndex to col]
+                            val spanCols = if (merge != null) (merge.colEnd - merge.colStart + 1).coerceAtMost(cols - col) else 1
+                            val spanWidth = spanColsWidth(col, spanCols, colWidths)
+                            val covered = merge != null && (rowIndex > merge.rowStart || col > merge.colStart)
+                            val cell = if (covered) null else row.getOrNull(col)
+                            val cellCol = col
                             val text = cell?.text.orEmpty()
                             val numeric = cell?.numeric == true
                             val error = cell?.error == true
+                            val defaultBg = if ((if (merge != null) merge.rowStart else rowIndex) % 2 == 1) p.bgBase else p.bgBase.copy(alpha = 0.6f)
+                            val fill = if (covered) null else cell?.fillColor?.let { Color(it) }
+                            val alignment = when (cell?.align) {
+                                SpreadsheetAlign.Left -> Alignment.CenterStart
+                                SpreadsheetAlign.Center -> Alignment.Center
+                                SpreadsheetAlign.Right -> Alignment.CenterEnd
+                                null -> if (numeric) Alignment.CenterEnd else Alignment.CenterStart
+                            }
+                            val textAlign = when (cell?.align) {
+                                SpreadsheetAlign.Left -> TextAlign.Start
+                                SpreadsheetAlign.Center -> TextAlign.Center
+                                SpreadsheetAlign.Right -> TextAlign.End
+                                null -> if (numeric) TextAlign.End else TextAlign.Start
+                            }
                             Box(
-                                modifier = Modifier.width(cellWidth).fillMaxHeight()
-                                    .background(if (rowIndex % 2 == 1) p.bgBase else p.bgBase.copy(alpha = 0.6f))
+                                modifier = Modifier.width(spanWidth).fillMaxHeight()
+                                    .background(fill ?: defaultBg)
                                     .border(0.5.dp, p.borderL1)
-                                    .clickable(enabled = text.isNotEmpty()) { selectedCell = rowIndex to col }
+                                    .clickable(enabled = !covered && text.isNotEmpty()) { selectedCell = rowIndex to cellCol }
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
-                                contentAlignment = if (numeric) Alignment.CenterEnd else Alignment.CenterStart,
+                                contentAlignment = alignment,
                             ) {
-                                if (text.isNotEmpty()) {
+                                if (!covered && text.isNotEmpty()) {
                                     Text(
                                         text = text,
-                                        color = if (error) p.error else p.textPrimary,
+                                        color = when {
+                                            error -> p.error
+                                            cell?.textColor != null -> Color(cell.textColor)
+                                            else -> p.textPrimary
+                                        },
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp,
                                         fontWeight = if (cell?.bold == true) FontWeight.SemiBold else FontWeight.Normal,
-                                        textAlign = if (numeric) TextAlign.End else TextAlign.Start,
+                                        fontStyle = if (cell?.italic == true) FontStyle.Italic else FontStyle.Normal,
+                                        textAlign = textAlign,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
+                            col += spanCols
                         }
                     }
                 }
@@ -198,14 +242,22 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
         }
     }
     selectedCell?.let { (rowIndex, colIndex) ->
+        val merge = mergeByCell[rowIndex to colIndex]
+        val reference = if (merge != null) {
+            val start = spreadsheetColumnLabel(merge.colStart) + (merge.rowStart + 1)
+            val end = spreadsheetColumnLabel(merge.colEnd) + (merge.rowEnd + 1)
+            if (merge.colStart == merge.colEnd && merge.rowStart == merge.rowEnd) start else start + ":" + end
+        } else {
+            spreadsheetColumnLabel(colIndex) + (rowIndex + 1)
+        }
         val cell = sheet.rows.getOrNull(rowIndex)?.getOrNull(colIndex)
         SpreadsheetCellDialog(
-            reference = spreadsheetColumnLabel(colIndex) + (rowIndex + 1),
+            reference = reference,
             cell = cell ?: SpreadsheetCell(""),
             onCopy = { value ->
                 runCatching {
                     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    manager?.setPrimaryClip(ClipData.newPlainText("单元格 " + spreadsheetColumnLabel(colIndex) + (rowIndex + 1), value))
+                    manager?.setPrimaryClip(ClipData.newPlainText("单元格 " + reference, value))
                 }
                 selectedCell = null
             },
@@ -213,6 +265,13 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
         )
     }
 }
+
+private fun spanColsWidth(startCol: Int, span: Int, widths: List<Dp>): Dp {
+    var total = 0.dp
+    for (index in startCol until (startCol + span).coerceAtMost(widths.size)) total += widths[index]
+    return total
+}
+
 
 @Composable
 private fun SpreadsheetCellDialog(

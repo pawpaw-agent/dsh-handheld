@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -74,6 +75,36 @@ class NativeSpreadsheetViewTest {
         composeRule.waitUntil(5_000) { hasText("复制内容") }
         assertTrue(hasText("A1"))
         assertTrue(hasText("关闭"))
+    }
+
+    @Test
+    fun mergedCellShowsOnceAndDialogUsesRangeReference() {
+        val merged = SpreadsheetWorkbook(
+            sheets = listOf(
+                SpreadsheetSheet(
+                    name = "Merged",
+                    rows = listOf(
+                        listOf(
+                            SpreadsheetCell("Header", align = SpreadsheetAlign.Center, fillColor = 0xFFFFFF00.toInt()),
+                            SpreadsheetCell("x"),
+                            SpreadsheetCell("y"),
+                        ),
+                        listOf(SpreadsheetCell("A"), SpreadsheetCell("B"), SpreadsheetCell("C"), SpreadsheetCell("Tall")),
+                        listOf(SpreadsheetCell(""), SpreadsheetCell(""), SpreadsheetCell(""), SpreadsheetCell("")),
+                    ),
+                    columnWidths = listOf(20f, 10f, 10f, 10f),
+                    merges = listOf(SpreadsheetMerge(0, 0, 0, 2), SpreadsheetMerge(1, 2, 3, 3)),
+                ),
+            ),
+        )
+        show { SpreadsheetPreviewBody(merged) }
+        composeRule.waitUntil(5_000) { hasText("Header") }
+        assertEquals(1, composeRule.onAllNodesWithText("Header").fetchSemanticsNodes().size)
+        assertFalse(hasText("x"))
+        assertTrue(hasText("Tall"))
+        composeRule.onNodeWithText("Header").performClick()
+        composeRule.waitUntil(5_000) { hasText("A1:C1") }
+        assertTrue(hasText("复制内容"))
     }
 
     @Test

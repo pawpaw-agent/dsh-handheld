@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **xlsx 合并单元格/列宽/颜色/斜体/对齐（2026-12-21，feat/xlsx-layout-styles）**：延续 xlsx 预览对齐 Web FortuneSheet 的布局与视觉信息，手机端表格更接近原表。
+  - **解析模型**：`NativeSpreadsheetModel` 解析字体斜体/颜色、纯色填充 `fills`、`cellXfs` 的对齐方式（left/start、center、right/end），`SpreadsheetCell` 增加 italic/textColor/fillColor/align；解析工作表 `<cols>` 列宽与 `<mergeCells>`（`SpreadsheetMerge`，0 起含首尾），`SpreadsheetSheet` 增加 `columnWidths`/`merges`，`rowCount`/`columnCount` 计入合并范围；保留既有数字/日期格式与加粗。
+  - **UI**：`NativeSpreadsheetView` 按 `<cols>` 字符宽度换算列宽（56–320dp，默认 14 字符），列头/单元格按列宽布局；水平合并单元格跨列渲染、被覆盖格跳过；垂直合并保留左上角内容并在后续行留空占位（无 rowspan/行高调整）；应用 Excel 填充色/文字色/斜体/加粗/对齐（无显式对齐时数值右对齐/文本左对齐），斑马纹取合并起始行；点按单元格弹窗标题显示合并范围（如 A1:C1）。修复 while 循环内 `col` 被点击 lambda 捕获导致点到最后一列的真实 bug（改为不可变 `cellCol`）。
+  - **测试/验证**：`NativeSpreadsheetModelTest` 新增 `parsesMergesColumnWidthsColorsItalicAndAlignment`（列宽、多项合并、行/列计数、斜体/颜色/填充/对齐/加粗）；`NativeSpreadsheetViewTest` 新增 `mergedCellShowsOnceAndDialogUsesRangeReference`（合并内容只显示一次、被覆盖格不显示、合并范围弹窗），既有 `cellDialogShowsFullContent` 同时捕捉到列捕获 bug；全量 Android **204 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：垂直合并无 rowspan/行高合并；行高、边框、条件格式、主题色（theme 索引）与文本换行未解析；合并范围只按现有列宽近似；`xls` 仍不支持；未真机验证。
 - **xlsx 数字/日期/加粗格式（2026-12-21，feat/xlsx-formats）**：xlsx 预览不再把日期显示为序列号、把百分比/千分位显示为原始数字，并按字体信息显示加粗。
   - **样式解析**：`NativeSpreadsheetModel` 纳入 `xl/styles.xml`（ZIP 过滤/上限不变）；解析自定义 `numFmts`、`fonts`（`<b>`/`val`）、`cellXfs`（numFmtId/fontId）；单元格 `s` 索引取样式，`SpreadsheetCell` 新增 `bold`；`formatExcelNumber` 在数值单元格中应用格式，日期/数字/百分比结果仍右对齐；字体加粗在表格单元格 `FontWeight.SemiBold` 显示。
   - **格式化**：内建格式 0–4/9–11/14–22/45–47/49；自定义格式分段（正/负/零）、千分位、小数位、百分比、科学计数、货币前缀（`[$$-409]` 等）、括号负数段；日期时间按 Excel 1900 序列转换（含 1900 闰年偏移处理），支持 y/m/d/h/s、月份/星期英文名、12/24 小时、AM/PM、`[h]/[m]/[s]` 累计与 m 月/分上下文消歧；General/未知回退原始值。
