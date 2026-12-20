@@ -230,7 +230,8 @@ class NativeClientActivity : ComponentActivity() {
         try {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline) {
-                val event = stream.next(500) ?: continue
+                val event = stream.next(500)
+                if (event is DshStreamEvent.Timeout) continue
                 when (event) {
                     is DshStreamEvent.Item -> {
                         val frame = runCatching { JSONObject(event.valueJson) }.getOrNull() ?: continue
@@ -239,7 +240,8 @@ class NativeClientActivity : ComponentActivity() {
                         if (type == "replace") return frame.optJSONObject("value") ?: JSONObject()
                     }
                     is DshStreamEvent.Error -> throw IllegalStateException("workspace/follow 错误：${event.code}: ${event.message}")
-                    DshStreamEvent.End -> throw IllegalStateException("workspace/follow 提前结束")
+                    DshStreamEvent.End, DshStreamEvent.Closed -> throw IllegalStateException("workspace/follow 提前结束")
+                    DshStreamEvent.Timeout -> Unit
                 }
             }
             throw IllegalStateException("workspace/follow 等待 baseline 超时")
@@ -468,7 +470,7 @@ class NativeClientActivity : ComponentActivity() {
             var waited = 0
             while (waited < 20) {
                 val event = stream.next(500)
-                if (event == null) {
+                if (event is DshStreamEvent.Timeout) {
                     waited++
                     continue
                 }
@@ -492,8 +494,9 @@ class NativeClientActivity : ComponentActivity() {
                             return@authed result
                         }
                     }
-                    DshStreamEvent.End -> throw IllegalStateException("workspace/follow ended before baseline")
+                    DshStreamEvent.End, DshStreamEvent.Closed -> throw IllegalStateException("workspace/follow ended before baseline")
                     is DshStreamEvent.Error -> throw IllegalStateException("${event.code}: ${event.message}")
+                    DshStreamEvent.Timeout -> Unit
                 }
             }
             throw IllegalStateException("workspace/follow baseline timed out")

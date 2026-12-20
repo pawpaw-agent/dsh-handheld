@@ -266,7 +266,8 @@ internal fun NativeTerminalPanel(
                     activity.openRawStream("terminal/watch", JSONObject().put("sessionId", sessionId).toString())
                 }
                 while (isActive) {
-                    val event = withContext(Dispatchers.IO) { stream.next(500) } ?: continue
+                    val event = withContext(Dispatchers.IO) { stream.next(500) }
+                    if (event is DshStreamEvent.Timeout) continue
                     when (event) {
                         is DshStreamEvent.Item -> {
                             val infos = parseWatchFrame(event.valueJson) ?: continue
@@ -286,7 +287,8 @@ internal fun NativeTerminalPanel(
                             attempt = 0
                         }
                         is DshStreamEvent.Error -> break
-                        DshStreamEvent.End -> break
+                        DshStreamEvent.End, DshStreamEvent.Closed -> break
+                        DshStreamEvent.Timeout -> Unit
                     }
                 }
             } catch (ce: CancellationException) {

@@ -1127,7 +1127,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_shutdown() and 0xFFFF) != 50177) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_dsh_core_checksum_method_dshstream_next() and 0xFFFF) != 61748) {
+    if ((lib.uniffi_dsh_core_checksum_method_dshstream_next() and 0xFFFF) != 28476) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshstream_send_item() and 0xFFFF) != 52653) {
@@ -2345,9 +2345,9 @@ public object FfiConverterTypeDshClient: FfiConverter<DshClient, Long> {
 public interface DshStreamInterface {
 
     /**
-     * Block until the next stream frame or the timeout; returns null on timeout/end.
+     * Block until the next stream frame or timeout. Timeout (still open) and Closed (terminal/closed) are distinct results.
      */
-    fun `next`(`timeoutMs`: kotlin.Int): DshStreamEvent?
+    fun `next`(`timeoutMs`: kotlin.Int): DshStreamEvent
 
     /**
      * Send one client->Host item on this duplex stream (e.g. terminal write/resize/ack).
@@ -2467,9 +2467,9 @@ open class DshStream: Disposable, AutoCloseable, DshStreamInterface
 
 
     /**
-     * Block until the next stream frame or the timeout; returns null on timeout/end.
-     */override fun `next`(`timeoutMs`: kotlin.Int): DshStreamEvent? {
-            return FfiConverterOptionalTypeDshStreamEvent.lift(
+     * Block until the next stream frame or timeout. Timeout (still open) and Closed (terminal/closed) are distinct results.
+     */override fun `next`(`timeoutMs`: kotlin.Int): DshStreamEvent {
+            return FfiConverterTypeDshStreamEvent.lift(
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_dsh_core_fn_method_dshstream_next(
@@ -3641,6 +3641,18 @@ sealed class DshStreamEvent {
         companion object
     }
 
+    /**
+     * No frame arrived within the requested timeout; the stream is still open.
+     */
+    object Timeout : DshStreamEvent()
+
+
+    /**
+     * The stream is closed (terminal frame already delivered, client shut down, or transport closed).
+     */
+    object Closed : DshStreamEvent()
+
+
 
 
 
@@ -3665,6 +3677,8 @@ public object FfiConverterTypeDshStreamEvent : FfiConverterRustBuffer<DshStreamE
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
+            4 -> DshStreamEvent.Timeout
+            5 -> DshStreamEvent.Closed
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -3691,6 +3705,18 @@ public object FfiConverterTypeDshStreamEvent : FfiConverterRustBuffer<DshStreamE
                 + FfiConverterString.allocationSize(value.`message`)
             )
         }
+        is DshStreamEvent.Timeout -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is DshStreamEvent.Closed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
     }
 
     override fun write(value: DshStreamEvent, buf: ByteBuffer) {
@@ -3708,6 +3734,14 @@ public object FfiConverterTypeDshStreamEvent : FfiConverterRustBuffer<DshStreamE
                 buf.putInt(3)
                 FfiConverterString.write(value.`code`, buf)
                 FfiConverterString.write(value.`message`, buf)
+                Unit
+            }
+            is DshStreamEvent.Timeout -> {
+                buf.putInt(4)
+                Unit
+            }
+            is DshStreamEvent.Closed -> {
+                buf.putInt(5)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -3807,14 +3841,83 @@ public object FfiConverterTypeSshAuth : FfiConverterRustBuffer<SshAuth>{
 
 
 
-sealed class SshException(message: String): kotlin.Exception(message) {
+sealed class SshException: kotlin.Exception() {
 
-        class Failed(message: String) : SshException(message)
+    /**
+     * Password/private-key authentication was rejected or the key passphrase was wrong.
+     */
+    class Auth(
+
+        val `detail`: kotlin.String
+        ) : SshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * Known-hosts verification failed (mismatch, unknown in strict mode, or learn failure).
+     */
+    class HostKey(
+
+        val `detail`: kotlin.String
+        ) : SshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * Connect, auth or exec exceeded its deadline.
+     */
+    class Timeout(
+
+        val `detail`: kotlin.String
+        ) : SshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * SSH channel or network transport failure.
+     */
+    class Transport(
+
+        val `detail`: kotlin.String
+        ) : SshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * The session was already closed or shut down.
+     */
+    class Closed(
+
+        val `detail`: kotlin.String
+        ) : SshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+    /**
+     * Local validation or generic failure; `detail` keeps the historical text.
+     */
+    class Failed(
+
+        val `detail`: kotlin.String
+        ) : SshException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+
+
+
 
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<SshException> {
         override fun lift(error_buf: RustBuffer.ByValue): SshException = FfiConverterTypeSshError.lift(error_buf)
     }
+
+
 }
 
 /**
@@ -3823,21 +3926,95 @@ sealed class SshException(message: String): kotlin.Exception(message) {
 public object FfiConverterTypeSshError : FfiConverterRustBuffer<SshException> {
     override fun read(buf: ByteBuffer): SshException {
 
-            return when(buf.getInt()) {
-            1 -> SshException.Failed(FfiConverterString.read(buf))
+
+        return when(buf.getInt()) {
+            1 -> SshException.Auth(
+                FfiConverterString.read(buf),
+                )
+            2 -> SshException.HostKey(
+                FfiConverterString.read(buf),
+                )
+            3 -> SshException.Timeout(
+                FfiConverterString.read(buf),
+                )
+            4 -> SshException.Transport(
+                FfiConverterString.read(buf),
+                )
+            5 -> SshException.Closed(
+                FfiConverterString.read(buf),
+                )
+            6 -> SshException.Failed(
+                FfiConverterString.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
-
     }
 
     override fun allocationSize(value: SshException): ULong {
-        return 4UL
+        return when(value) {
+            is SshException.Auth -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is SshException.HostKey -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is SshException.Timeout -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is SshException.Transport -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is SshException.Closed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is SshException.Failed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+        }
     }
 
     override fun write(value: SshException, buf: ByteBuffer) {
         when(value) {
-            is SshException.Failed -> {
+            is SshException.Auth -> {
                 buf.putInt(1)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is SshException.HostKey -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is SshException.Timeout -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is SshException.Transport -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is SshException.Closed -> {
+                buf.putInt(5)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is SshException.Failed -> {
+                buf.putInt(6)
+                FfiConverterString.write(value.`detail`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -4076,38 +4253,6 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterOptionalTypeDshStreamEvent: FfiConverterRustBuffer<DshStreamEvent?> {
-    override fun read(buf: ByteBuffer): DshStreamEvent? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeDshStreamEvent.read(buf)
-    }
-
-    override fun allocationSize(value: DshStreamEvent?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeDshStreamEvent.allocationSize(value)
-        }
-    }
-
-    override fun write(value: DshStreamEvent?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeDshStreamEvent.write(value, buf)
         }
     }
 }

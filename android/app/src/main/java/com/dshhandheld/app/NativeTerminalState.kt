@@ -864,7 +864,8 @@ internal class TerminalEngine(
                 )
                 retainStreamRef = stream
                 while (isActive && !detached && !closing) {
-                    val event = stream.next(500) ?: continue
+                    val event = stream.next(500)
+                    if (event is DshStreamEvent.Timeout) continue
                     when (event) {
                         is DshStreamEvent.Item -> Unit
                         is DshStreamEvent.Error -> {
@@ -872,7 +873,8 @@ internal class TerminalEngine(
                             unavailable = message.contains("terminal/unavailable") || message.contains("session/not-found")
                             break
                         }
-                        DshStreamEvent.End -> break
+                        DshStreamEvent.End, DshStreamEvent.Closed -> break
+                        DshStreamEvent.Timeout -> Unit
                     }
                 }
             } catch (ce: CancellationException) {
@@ -1285,7 +1287,8 @@ internal class TerminalEngine(
             while (current(token)) {
                 val issue = fatalIssue
                 if (issue != null) return AttachOutcome.Fatal(issue, fatalMessage.orEmpty())
-                val event = opened.next(200) ?: continue
+                val event = opened.next(200)
+                if (event is DshStreamEvent.Timeout) continue
                 if (!current(token)) return AttachOutcome.Ended
                 when (event) {
                     is DshStreamEvent.Item -> {
@@ -1390,11 +1393,12 @@ internal class TerminalEngine(
                         if (info != null && info.state != "running") return AttachOutcome.Exited
                         return AttachOutcome.Transport(if (event.message.isNotBlank()) event.message else event.code)
                     }
-                    DshStreamEvent.End -> {
+                    DshStreamEvent.End, DshStreamEvent.Closed -> {
                         val info = _ui.value.info
                         if (info == null || info.state != "running") return AttachOutcome.Exited
                         return AttachOutcome.Ended
                     }
+                    DshStreamEvent.Timeout -> Unit
                 }
             }
             return AttachOutcome.Ended

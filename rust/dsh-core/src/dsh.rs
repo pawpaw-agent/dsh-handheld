@@ -127,6 +127,10 @@ pub enum DshStreamEvent {
     Item { value_json: String },
     End,
     Error { code: String, message: String },
+    /// No frame arrived within the requested timeout; the stream is still open.
+    Timeout,
+    /// The stream is closed (terminal frame already delivered, client shut down, or transport closed).
+    Closed,
 }
 
 fn parse_stream_frame(raw: &str, stream_id: &str) -> Option<DshStreamEvent> {
@@ -546,10 +550,10 @@ impl Drop for DshStream {
 
 #[uniffi::export]
 impl DshStream {
-    /// Block until the next stream frame or the timeout; returns null on timeout/end.
-    pub fn next(&self, timeout_ms: i32) -> Option<DshStreamEvent> {
+    /// Block until the next stream frame or timeout. Timeout (still open) and Closed (terminal/closed) are distinct results.
+    pub fn next(&self, timeout_ms: i32) -> DshStreamEvent {
         if self.closed.load(Ordering::SeqCst) {
-            return None;
+            return DshStreamEvent::Closed;
         }
         let timeout = if timeout_ms > 0 { timeout_ms as u64 } else { 1_000 };
         let receiver = self.receiver.lock().unwrap_or_else(|e| e.into_inner());
@@ -558,12 +562,12 @@ impl DshStream {
                 if matches!(&event, DshStreamEvent::End | DshStreamEvent::Error { .. }) {
                     self.closed.store(true, Ordering::SeqCst);
                 }
-                Some(event)
+                event
             }
-            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Timeout) => DshStreamEvent::Timeout,
             Err(RecvTimeoutError::Disconnected) => {
                 self.closed.store(true, Ordering::SeqCst);
-                None
+                DshStreamEvent::Closed
             }
         }
     }
@@ -1271,12 +1275,12 @@ mod tests {
             )
             .unwrap();
         match stream.next(5_000) {
-            Some(DshStreamEvent::Item { value_json }) => {
+            DshStreamEvent::Item { value_json } => {
                 assert_eq!(serde_json::from_str::<Value>(&value_json).unwrap()["kind"], "hello");
             }
             other => panic!("expected item, got {other:?}"),
         }
-        assert!(matches!(stream.next(5_000), Some(DshStreamEvent::End)));
+        assert!(matches!(stream.next(5_000), DshStreamEvent::End));
         server.join().unwrap();
         stream.shutdown();
     }
@@ -1330,19 +1334,19 @@ mod tests {
         let events = dsh.events_stream().unwrap();
         let follow = dsh.session_follow("s1".into(), false).unwrap();
         match follow.next(5_000) {
-            Some(DshStreamEvent::Item { value_json }) => {
+            DshStreamEvent::Item { value_json } => {
                 assert_eq!(serde_json::from_str::<Value>(&value_json).unwrap()["n"], 2);
             }
             other => panic!("expected follow item, got {other:?}"),
         }
         match events.next(5_000) {
-            Some(DshStreamEvent::Item { value_json }) => {
+            DshStreamEvent::Item { value_json } => {
                 assert_eq!(serde_json::from_str::<Value>(&value_json).unwrap()["n"], 1);
             }
             other => panic!("expected events item, got {other:?}"),
         }
         events.shutdown();
-        assert!(matches!(follow.next(5_000), Some(DshStreamEvent::End)));
+        assert!(matches!(follow.next(5_000), DshStreamEvent::End));
         server.join().unwrap();
         follow.shutdown();
     }
@@ -1409,14 +1413,14 @@ mod tests {
             let live_events = client.events_stream().expect("$events open failed");
             let ready = loop {
                 match live_events.next(5_000) {
-                    Some(DshStreamEvent::Item { value_json }) => {
+                    DshStreamEvent::Item { value_json } => {
                         let frame: Value = serde_json::from_str(&value_json).expect("invalid events frame");
                         if frame["type"] == "ready" {
                             break true;
                         }
                     }
-                    Some(DshStreamEvent::End) | None => break false,
-                    Some(DshStreamEvent::Error { code, message }) => {
+                    DshStreamEvent::End | DshStreamEvent::Closed | DshStreamEvent::Timeout => break false,
+                    DshStreamEvent::Error { code, message } => {
                         panic!("$events error: {code}: {message}");
                     }
                 }
@@ -1428,17 +1432,17 @@ mod tests {
             let mut items_seen = 0;
             loop {
                 match stream.next(5_000) {
-                    Some(DshStreamEvent::Item { .. }) => {
+                    DshStreamEvent::Item { .. } => {
                         items_seen += 1;
                         if items_seen >= 1 {
                             break;
                         }
                     }
-                    Some(DshStreamEvent::End) => break,
-                    Some(DshStreamEvent::Error { code, message }) => {
+                    DshStreamEvent::End | DshStreamEvent::Closed => break,
+                    DshStreamEvent::Error { code, message } => {
                         panic!("session/follow error: {code}: {message}");
                     }
-                    None => {
+                    DshStreamEvent::Timeout => {
                         eprintln!("live session/follow: no frame within timeout");
                         break;
                     }
@@ -1658,8 +1662,8 @@ mod tests {
         });
         let client = raw_client(format!("http://{addr}"));
         let first = client.open_stream("$events".into(), "{}".into()).unwrap();
-        assert!(matches!(first.next(5_000), Some(DshStreamEvent::End)));
-        assert!(first.next(10).is_none());
+        assert!(matches!(first.next(5_000), DshStreamEvent::End));
+        assert!(matches!(first.next(10), DshStreamEvent::Closed));
         assert!(first.send_item("{}".into()).is_err());
 
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -1670,14 +1674,43 @@ mod tests {
 
         let second = client.open_stream("$events".into(), "{}".into()).unwrap();
         match second.next(5_000) {
-            Some(DshStreamEvent::Item { value_json }) => {
+            DshStreamEvent::Item { value_json } => {
                 assert_eq!(serde_json::from_str::<Value>(&value_json).unwrap()["revived"], true);
             }
             other => panic!("expected item from reconnected mux, got {other:?}"),
         }
-        assert!(matches!(second.next(5_000), Some(DshStreamEvent::End)));
+        assert!(matches!(second.next(5_000), DshStreamEvent::End));
         first.shutdown();
         second.shutdown();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stream_next_distinguishes_timeout_and_closed() {
+        use tokio::net::TcpListener as AsyncListener;
+        use tokio_tungstenite::accept_async;
+
+        let server_runtime = Runtime::new().unwrap();
+        let listener = server_runtime.block_on(async { AsyncListener::bind("127.0.0.1:0").await.unwrap() });
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            server_runtime.block_on(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(tcp).await.unwrap();
+                let msg = ws.next().await.unwrap().unwrap();
+                let open: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+                assert_eq!(open["type"], "open");
+                let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+                let _ = ws.close(None).await;
+            });
+        });
+        let client = raw_client(format!("http://{addr}"));
+        let stream = client.open_stream("$events".into(), "{}".into()).unwrap();
+        assert!(matches!(stream.next(20), DshStreamEvent::Timeout));
+        stream.shutdown();
+        assert!(matches!(stream.next(10), DshStreamEvent::Closed));
+        assert!(matches!(stream.next(10), DshStreamEvent::Closed));
+        client.shutdown();
         server.join().unwrap();
     }
 
@@ -1820,13 +1853,13 @@ mod tests {
         let stream = client.open_stream("$events".into(), "{}".into()).unwrap();
         client.shutdown();
         match stream.next(2_000) {
-            Some(DshStreamEvent::Error { code, message }) => {
+            DshStreamEvent::Error { code, message } => {
                 assert_eq!(code, "gateway/transport");
                 assert_eq!(message, "client shut down");
             }
             other => panic!("expected shutdown error, got {other:?}"),
         }
-        assert!(stream.next(10).is_none());
+        assert!(matches!(stream.next(10), DshStreamEvent::Closed));
         let rpc_error = client.rpc("session/list".into(), "{}".into()).unwrap_err();
         assert!(rpc_error.to_string().contains("shut down"), "{rpc_error}");
         assert!(client.open_stream("$events".into(), "{}".into()).is_err());

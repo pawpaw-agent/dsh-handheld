@@ -171,7 +171,9 @@ impl TunnelInner {
                 )?;
                 candidate = Some(session.clone());
                 if !self.running.load(Ordering::SeqCst) {
-                    return Err(SshError::Failed("tunnel closed".into()));
+                    return Err(SshError::Failed {
+                        detail: "tunnel closed".into(),
+                    });
                 }
                 let port = session.start_forward(
                     self.config.remote_host.clone(),
@@ -179,9 +181,10 @@ impl TunnelInner {
                     self.config.preferred_ports.clone(),
                 )?;
                 if !probe_data_plane(port, PROBE_TIMEOUT_MS) {
-                    return Err(SshError::Failed(
-                        "本地端口已就绪，但对 dsh 的请求无响应（隧道可能已断，或电脑上的 dsh 没在运行）".into(),
-                    ));
+                    return Err(SshError::Failed {
+                        detail: "本地端口已就绪，但对 dsh 的请求无响应（隧道可能已断，或电脑上的 dsh 没在运行）"
+                            .into(),
+                    });
                 }
                 Ok((session, port))
             })();
@@ -442,7 +445,9 @@ impl TunnelManager {
             let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             state.session.clone()
         }
-        .ok_or_else(|| SshError::Failed("SSH session is not connected".into()))?;
+        .ok_or_else(|| SshError::Failed {
+            detail: "SSH session is not connected".into(),
+        })?;
         fetch_launch_token(session, remote_port)
     }
 
@@ -568,6 +573,29 @@ mod tests {
         assert_eq!(backoff_ms(2), 15_000);
         assert_eq!(backoff_ms(3), 45_000);
         assert_eq!(backoff_ms(99), 45_000);
+    }
+
+    #[test]
+    fn fetch_launch_token_without_session_reports_not_connected() {
+        let manager = TunnelManager::new(
+            "127.0.0.1".into(),
+            22,
+            "user".into(),
+            SshAuth::Password {
+                password: "pw".into(),
+            },
+            "/tmp/known_hosts".into(),
+            false,
+            "127.0.0.1".into(),
+            3080,
+            vec![13091],
+        );
+        let error = manager.fetch_launch_token(3080).unwrap_err();
+        assert!(matches!(
+            error,
+            SshError::Failed { ref detail } if detail == "SSH session is not connected"
+        ));
+        assert_eq!(error.to_string(), "SSH session is not connected");
     }
 
     #[test]
