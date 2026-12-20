@@ -184,6 +184,7 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                                         color = if (error) p.error else p.textPrimary,
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp,
+                                        fontWeight = if (cell?.bold == true) FontWeight.SemiBold else FontWeight.Normal,
                                         textAlign = if (numeric) TextAlign.End else TextAlign.Start,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,

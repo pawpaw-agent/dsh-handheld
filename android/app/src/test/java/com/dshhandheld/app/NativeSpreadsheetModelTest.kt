@@ -2,6 +2,7 @@ package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -74,6 +75,44 @@ class NativeSpreadsheetModelTest {
         assertEquals("AB", spreadsheetColumnLabel(27))
         assertEquals("ZZ", spreadsheetColumnLabel(701))
         assertEquals("AAA", spreadsheetColumnLabel(702))
+    }
+
+    private fun styledFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Formatted" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/styles.xml", """<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="yyyy-mm-dd"/></numFmts><fonts count="2"><font/><font><b/></font></fonts><cellXfs count="6"><xf numFmtId="0" fontId="0"/><xf numFmtId="14" fontId="0"/><xf numFmtId="164" fontId="1"/><xf numFmtId="10" fontId="0"/><xf numFmtId="165" fontId="0"/><xf numFmtId="18" fontId="0"/></cellXfs></styleSheet>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">
+                <c r="A1" s="1"><v>45292</v></c><c r="B1" s="2"><v>1234.5</v></c><c r="C1" s="3"><v>0.25</v></c><c r="D1" s="4"><v>45292</v></c><c r="E1" s="5"><v>0.5</v></c><c r="F1"><v>42</v></c>
+            </row></sheetData></worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun formatsBuiltinAndCustomNumberAndDateFormats() {
+        assertEquals("1,234.50", formatExcelNumber(1234.5, "#,##0.00"))
+        assertEquals("25.00%", formatExcelNumber(0.25, "0.00%"))
+        assertEquals("1/1/24", formatExcelNumber(45292.0, "m/d/yy"))
+        assertEquals("2026-12-21", formatExcelNumber(46377.0, "yyyy-mm-dd"))
+        assertEquals("12:00 PM", formatExcelNumber(0.5, "h:mm AM/PM"))
+        assertEquals("1:30:05 PM", formatExcelNumber(0.5 + 1.5 / 24.0 + 5.0 / 86400.0, "h:mm:ss AM/PM"))
+        assertEquals("$1,234.50", formatExcelNumber(1234.5, "[$$-409]#,##0.00"))
+        assertEquals("(1,234.50)", formatExcelNumber(-1234.5, "#,##0.00;(#,##0.00)"))
+        assertNull(formatExcelNumber(1.5, "General"))
+    }
+
+    @Test
+    fun appliesStylesBoldAndFormattingToCells() {
+        val result = parseXlsx(styledFixture()) as XlsxParseResult.Ok
+        val row = result.workbook.sheets[0].rows[0]
+        assertEquals(SpreadsheetCell("1/1/24", numeric = true), row[0])
+        assertEquals(SpreadsheetCell("1,234.50", numeric = true, bold = true), row[1])
+        assertEquals(SpreadsheetCell("25.00%", numeric = true), row[2])
+        assertEquals(SpreadsheetCell("2024-01-01", numeric = true), row[3])
+        assertEquals(SpreadsheetCell("12:00 PM", numeric = true), row[4])
+        assertEquals(SpreadsheetCell("42", numeric = true), row[5])
     }
 
     @Test

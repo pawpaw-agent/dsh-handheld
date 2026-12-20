@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **xlsx 数字/日期/加粗格式（2026-12-21，feat/xlsx-formats）**：xlsx 预览不再把日期显示为序列号、把百分比/千分位显示为原始数字，并按字体信息显示加粗。
+  - **样式解析**：`NativeSpreadsheetModel` 纳入 `xl/styles.xml`（ZIP 过滤/上限不变）；解析自定义 `numFmts`、`fonts`（`<b>`/`val`）、`cellXfs`（numFmtId/fontId）；单元格 `s` 索引取样式，`SpreadsheetCell` 新增 `bold`；`formatExcelNumber` 在数值单元格中应用格式，日期/数字/百分比结果仍右对齐；字体加粗在表格单元格 `FontWeight.SemiBold` 显示。
+  - **格式化**：内建格式 0–4/9–11/14–22/45–47/49；自定义格式分段（正/负/零）、千分位、小数位、百分比、科学计数、货币前缀（`[$$-409]` 等）、括号负数段；日期时间按 Excel 1900 序列转换（含 1900 闰年偏移处理），支持 y/m/d/h/s、月份/星期英文名、12/24 小时、AM/PM、`[h]/[m]/[s]` 累计与 m 月/分上下文消歧；General/未知回退原始值。
+  - **测试/验证**：`NativeSpreadsheetModelTest` 新增内建/自定义数字与日期格式断言（千分位、百分比、1/1/24、2026-12-21、12:00 PM、1:30:05 PM、货币、括号负数、General）与带 styles 的工作簿解析（日期/自定义格式/百分比/时间/加粗/General）；全量 Android **202 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：1904 日期系统未处理；本地化/Asian 内建日期格式与复杂条件格式/文本段/`#` 尾零省略/分数格式为子集；合并单元格、列宽、颜色/对齐/边框/条件格式未解析；`xls` 旧格式仍不支持；未真机验证。
 - **HTML 预览块级图片加载（2026-12-21，feat/html-block-images）**：HTML 预览不再一律把图片降级为 alt 占位，块级图片按文档目录加载并可点开 lightbox；仍为静态安全渲染（无 CSS/JS/iframe）。
   - **白名单/安全**：Jsoup Safelist 保留 `img[src,alt]`，协议仅 http/https，并 `preserveRelativeLinks(true)` 保留工作区相对路径；`javascript:`/`data:` 等仍被剥离，`script`/`iframe`/事件属性仍移除；抽取 `sanitizeHtmlPreview` 供测试。
   - **图片渲染**：`HtmlPreviewBody` 新增 `imageContext`（预览页按文档目录构造，复用 Markdown 图片上下文/lightbox）；直接位于 body/div 的 `img` 和仅含空白+图片的 `<p>`（含被净化展开的 figure 内容）走 `HtmlBlockImage`：经 `markdownImageSource` + `loadMarkdownImage` 异步加载，最大宽度铺满、高度上限 360dp、圆角，点击打开 lightbox；加载中显示进度，失败显示「[图片无法预览 · alt]」；无上下文回退「[图片: alt]」。修正仅含图片的 HTML 被误判为「空页面」的问题。
