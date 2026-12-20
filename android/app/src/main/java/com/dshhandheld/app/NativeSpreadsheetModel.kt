@@ -7,6 +7,9 @@ import org.xml.sax.InputSource
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.StringReader
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.util.Locale
 import java.util.TreeMap
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
@@ -16,6 +19,7 @@ internal data class SpreadsheetCell(
     val text: String,
     val numeric: Boolean = false,
     val error: Boolean = false,
+    val bold: Boolean = false,
 )
 
 /** 一个工作表（行/列从 0 起；行内短数组按空单元格处理）。 */
@@ -61,6 +65,7 @@ internal fun parseXlsx(
         ?: return XlsxParseResult.Error("不是有效的 xlsx（workbook.xml 无法解析）")
 
     val relationships = parseRelationships(zip.entries["xl/_rels/workbook.xml.rels"])
+    val styles = parseStyles(zip.entries["xl/styles.xml"])
     val sharedStrings = parseSharedStrings(zip.entries["xl/sharedStrings.xml"])
     val sheetElements = descendantsNamed(workbookDoc, "sheet")
     if (sheetElements.isEmpty()) return XlsxParseResult.Error("工作簿没有工作表")
@@ -74,7 +79,7 @@ internal fun parseXlsx(
         val target = relationships[relId] ?: ("xl/worksheets/sheet" + (index + 1) + ".xml")
         val sheetBytes = zip.entries[target]
             ?: return XlsxParseResult.Error("缺少工作表 " + name)
-        val parsed = parseSheet(sheetBytes, sharedStrings, maxRows, maxCols, cellBudget)
+        val parsed = parseSheet(sheetBytes, sharedStrings, styles, maxRows, maxCols, cellBudget)
             ?: return XlsxParseResult.Error("工作表 " + name + " 无法解析")
         if (parsed.truncated || parsed.cellCount > cellBudget) {
             truncated = true
@@ -143,6 +148,7 @@ private fun isRelevantXlsxEntry(name: String): Boolean =
     name == "xl/workbook.xml" ||
         name == "xl/_rels/workbook.xml.rels" ||
         name == "xl/sharedStrings.xml" ||
+        name == "xl/styles.xml" ||
         XLSX_SHEET_PATH.matches(name)
 
 private fun parseXmlDocument(bytes: ByteArray): Document? = runCatching {
@@ -200,6 +206,7 @@ private data class ParsedSheet(val rows: List<List<SpreadsheetCell>>, val cellCo
 private fun parseSheet(
     bytes: ByteArray,
     sharedStrings: List<String>,
+    styles: XlsxStyles,
     maxRows: Int,
     maxCols: Int,
     maxCells: Int,
@@ -239,7 +246,7 @@ private fun parseSheet(
                 exhausted = true
                 break
             }
-            val cell = parseCell(cellElement, sharedStrings)
+            val cell = parseCell(cellElement, sharedStrings, styles)
             if (cell != null) {
                 cells[colNo] = cell
                 cellCount += 1
@@ -263,40 +270,465 @@ private fun parseSheet(
     return ParsedSheet(result, cellCount, truncated)
 }
 
-private fun parseCell(cell: Element, sharedStrings: List<String>): SpreadsheetCell? {
+private data class XlsxStyleCell(val numFmt: String, val bold: Boolean)
+
+private data class XlsxStyles(val cells: List<XlsxStyleCell>) {
+    fun cell(index: Int): XlsxStyleCell? = cells.getOrNull(index)
+}
+
+private fun parseStyles(bytes: ByteArray?): XlsxStyles {
+    val doc = bytes?.let(::parseXmlDocument) ?: return XlsxStyles(emptyList())
+    val customFormats = HashMap<Int, String>()
+    descendantsNamed(doc, "numFmt").forEach { fmt ->
+        val id = attr(fmt, "numFmtId")?.toIntOrNull()
+        val code = attr(fmt, "formatCode")
+        if (id != null && code != null) customFormats[id] = code
+    }
+    val fontsBold = ArrayList<Boolean>()
+    descendantsNamed(doc, "fonts").firstOrNull()?.let { fonts ->
+        directChildren(fonts, "font").forEach { font ->
+            val b = directChildren(font, "b").firstOrNull()
+            val valAttr = b?.let { attr(it, "val") }?.lowercase(Locale.ROOT)
+            fontsBold += b != null && valAttr != "0" && valAttr != "false"
+        }
+    }
+    val cells = ArrayList<XlsxStyleCell>()
+    descendantsNamed(doc, "cellXfs").firstOrNull()?.let { xfs ->
+        directChildren(xfs, "xf").forEach { xf ->
+            val numFmtId = attr(xf, "numFmtId")?.toIntOrNull() ?: 0
+            val fontId = attr(xf, "fontId")?.toIntOrNull() ?: 0
+            val code = customFormats[numFmtId] ?: builtinExcelNumberFormat(numFmtId) ?: "General"
+            cells += XlsxStyleCell(code, fontsBold.getOrElse(fontId) { false })
+        }
+    }
+    return XlsxStyles(cells)
+}
+
+private fun builtinExcelNumberFormat(id: Int): String? = when (id) {
+    0 -> "General"
+    1 -> "0"
+    2 -> "0.00"
+    3 -> "#,##0"
+    4 -> "#,##0.00"
+    9 -> "0%"
+    10 -> "0.00%"
+    11 -> "0.00E+00"
+    14 -> "m/d/yy"
+    15 -> "d-mmm-yy"
+    16 -> "d-mmm"
+    17 -> "mmm-yy"
+    18 -> "h:mm AM/PM"
+    19 -> "h:mm:ss AM/PM"
+    20 -> "h:mm"
+    21 -> "h:mm:ss"
+    22 -> "m/d/yy h:mm"
+    45 -> "mm:ss"
+    46 -> "[h]:mm:ss"
+    47 -> "mmss.0"
+    49 -> "@"
+    else -> null
+}
+
+private fun parseCell(cell: Element, sharedStrings: List<String>, styles: XlsxStyles): SpreadsheetCell? {
     val type = attr(cell, "t").orEmpty()
     val value = directChild(cell, "v")?.textContent.orEmpty()
     val formula = directChild(cell, "f")?.textContent.orEmpty().trim()
+    val style = styles.cell(attr(cell, "s")?.toIntOrNull() ?: 0)
+    val bold = style?.bold == true
+    val formatCode = style?.numFmt ?: "General"
     return when (type) {
         "s" -> {
             val index = value.trim().toIntOrNull()
-            SpreadsheetCell(if (index != null) sharedStrings.getOrElse(index) { "" } else "")
+            SpreadsheetCell(if (index != null) sharedStrings.getOrElse(index) { "" } else "", bold = bold)
         }
         "inlineStr" -> {
             val inline = directChild(cell, "is")
-            SpreadsheetCell(if (inline != null) richTextOf(inline) else value)
+            SpreadsheetCell(if (inline != null) richTextOf(inline) else value, bold = bold)
         }
-        "str" -> SpreadsheetCell(value)
+        "str" -> SpreadsheetCell(value, bold = bold)
         "b" -> SpreadsheetCell(
             when (value.trim()) {
                 "1" -> "TRUE"
                 "0" -> "FALSE"
                 else -> value
             },
+            bold = bold,
         )
-        "e" -> SpreadsheetCell(value, error = true)
+        "e" -> SpreadsheetCell(value, error = true, bold = bold)
         else -> {
             val trimmed = value.trim()
             if (trimmed.isNotEmpty()) {
-                val numeric = trimmed.toDoubleOrNull() != null
-                SpreadsheetCell(if (numeric) trimmed else value, numeric = numeric)
+                val numericValue = trimmed.toDoubleOrNull()
+                if (numericValue != null) {
+                    val formatted = formatExcelNumber(numericValue, formatCode) ?: trimmed
+                    SpreadsheetCell(formatted, numeric = true, bold = bold)
+                } else {
+                    SpreadsheetCell(trimmed, bold = bold)
+                }
             } else if (formula.isNotEmpty()) {
-                SpreadsheetCell("=" + formula, numeric = false)
+                SpreadsheetCell("=" + formula, numeric = false, bold = bold)
             } else {
                 SpreadsheetCell("")
             }
         }
     }
+}
+
+/**
+ * 应用 xlsx 数字/日期格式码（Web 预览用 FortuneSheet format 对齐）：支持常用内建格式、
+ * 正/负/零分段、千分位、小数位、百分比、科学计数、货币前缀与常见 y/m/d/h/s/AM-PM 日期时间。
+ * 返回 null 表示 General 或无法识别（调用方保留原始数值文本）。
+ */
+internal fun formatExcelNumber(value: Double, formatCode: String): String? {
+    if (!value.isFinite()) return null
+    val code = formatCode.trim()
+    if (code.isEmpty() || code.equals("General", ignoreCase = true) || code == "@") return null
+    val sections = splitExcelFormatSections(code)
+    if (sections.isEmpty()) return null
+    val negative = value < 0.0
+    val section = when {
+        negative && sections.size >= 2 -> sections[1]
+        value == 0.0 && sections.size >= 3 -> sections[2]
+        else -> sections[0]
+    }
+    if (section.isBlank()) return null
+    val numericValue = if (negative && sections.size >= 2) -value else value
+    val tokens = tokenizeExcelDate(section)
+    if (tokens.any { it is ExcelDateFormatToken.Field }) {
+        return if (numericValue < 0.0) null else formatExcelDate(numericValue, tokens)
+    }
+    return formatExcelNumeric(numericValue, section)
+}
+
+private fun splitExcelFormatSections(format: String): List<String> {
+    val sections = ArrayList<String>()
+    val current = StringBuilder()
+    var i = 0
+    while (i < format.length) {
+        val ch = format[i]
+        when (ch) {
+            '"' -> {
+                current.append(ch)
+                i++
+                while (i < format.length && format[i] != '"') {
+                    current.append(format[i])
+                    i++
+                }
+                if (i < format.length) {
+                    current.append(format[i])
+                    i++
+                }
+            }
+            '\\' -> {
+                current.append(ch)
+                if (i + 1 < format.length) {
+                    current.append(format[i + 1])
+                    i += 2
+                } else {
+                    i++
+                }
+            }
+            ';' -> {
+                sections += current.toString()
+                current.clear()
+                i++
+            }
+            else -> {
+                current.append(ch)
+                i++
+            }
+        }
+    }
+    sections += current.toString()
+    return sections
+}
+
+private sealed interface ExcelDateFormatToken {
+    data class Literal(val text: String) : ExcelDateFormatToken
+    data class Field(val field: ExcelDateField, val length: Int) : ExcelDateFormatToken
+}
+
+private enum class ExcelDateField {
+    Year, Month, Day, Hour, Minute, Second, Weekday, AmPm, ElapsedHours, ElapsedMinutes, ElapsedSeconds,
+}
+
+private fun tokenizeExcelDate(format: String): List<ExcelDateFormatToken> {
+    val tokens = ArrayList<ExcelDateFormatToken>()
+    val literal = StringBuilder()
+    fun flushLiteral() {
+        if (literal.isNotEmpty()) {
+            tokens += ExcelDateFormatToken.Literal(literal.toString())
+            literal.clear()
+        }
+    }
+    var i = 0
+    while (i < format.length) {
+        val ch = format[i]
+        when {
+            ch == '"' -> {
+                i++
+                while (i < format.length && format[i] != '"') {
+                    literal.append(format[i])
+                    i++
+                }
+                if (i < format.length) i++
+            }
+            ch == '\\' -> {
+                if (i + 1 < format.length) {
+                    literal.append(format[i + 1])
+                    i += 2
+                } else {
+                    i++
+                }
+            }
+            ch == '_' || ch == '*' -> i += 2
+            ch == '[' -> {
+                val end = format.indexOf(']', i + 1)
+                if (end < 0) {
+                    i++
+                } else {
+                    val content = format.substring(i + 1, end).trim().lowercase(Locale.ROOT)
+                    if (content.isNotEmpty() && content.all { it == 'h' }) {
+                        flushLiteral()
+                        tokens += ExcelDateFormatToken.Field(ExcelDateField.ElapsedHours, content.length)
+                    } else if (content.isNotEmpty() && content.all { it == 'm' }) {
+                        flushLiteral()
+                        tokens += ExcelDateFormatToken.Field(ExcelDateField.ElapsedMinutes, content.length)
+                    } else if (content.isNotEmpty() && content.all { it == 's' }) {
+                        flushLiteral()
+                        tokens += ExcelDateFormatToken.Field(ExcelDateField.ElapsedSeconds, content.length)
+                    }
+                    i = end + 1
+                }
+            }
+            format.regionMatches(i, "am/pm", 0, 5, ignoreCase = true) -> {
+                flushLiteral()
+                tokens += ExcelDateFormatToken.Field(ExcelDateField.AmPm, 5)
+                i += 5
+            }
+            format.regionMatches(i, "a/p", 0, 3, ignoreCase = true) -> {
+                flushLiteral()
+                tokens += ExcelDateFormatToken.Field(ExcelDateField.AmPm, 3)
+                i += 3
+            }
+            ch.lowercaseChar() in "ymdhs" -> {
+                flushLiteral()
+                val lower = ch.lowercaseChar()
+                var run = 1
+                while (i + run < format.length && format[i + run].lowercaseChar() == lower) run++
+                val field = when (lower) {
+                    'y' -> ExcelDateField.Year
+                    'm' -> ExcelDateField.Month
+                    'd' -> ExcelDateField.Day
+                    'h' -> ExcelDateField.Hour
+                    's' -> ExcelDateField.Second
+                    else -> null
+                }
+                if (field != null) tokens += ExcelDateFormatToken.Field(field, run)
+                i += run
+            }
+            else -> {
+                literal.append(ch)
+                i++
+            }
+        }
+    }
+    flushLiteral()
+    return tokens
+}
+
+private fun excelSerialDateTime(serial: Double): LocalDateTime? {
+    if (!serial.isFinite() || serial < 0.0) return null
+    val wholeDays = kotlin.math.floor(serial).toLong()
+    val fraction = serial - wholeDays.toDouble()
+    // Excel 1900 date system: serial 1=1900-01-01; the fictitious 1900-02-29 shifts later serials.
+    val base = if (wholeDays < 60L) LocalDate.of(1899, 12, 31) else LocalDate.of(1899, 12, 30)
+    var date = base.plusDays(wholeDays)
+    val seconds = Math.round(fraction * 86_400.0)
+    val extraDays = seconds / 86_400
+    date = date.plusDays(extraDays)
+    val daySeconds = seconds - extraDays * 86_400
+    return date.atStartOfDay().plusSeconds(daySeconds)
+}
+
+private val EXCEL_MONTHS_SHORT = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+private val EXCEL_MONTHS_FULL = arrayOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+private val EXCEL_WEEKDAYS_SHORT = arrayOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+private val EXCEL_WEEKDAYS_FULL = arrayOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+private fun formatExcelDate(serial: Double, tokens: List<ExcelDateFormatToken>): String? {
+    val dateTime = excelSerialDateTime(serial) ?: return null
+    val fields = tokens.map { (it as? ExcelDateFormatToken.Field)?.field }
+    val adjusted = tokens.mapIndexed { index, token ->
+        if (token is ExcelDateFormatToken.Field && token.field == ExcelDateField.Month && token.length <= 2) {
+            val previous = fields.subList(0, index).lastOrNull { it != null }
+            val next = fields.drop(index + 1).firstOrNull { it != null }
+            val minute = previous == ExcelDateField.Hour || previous == ExcelDateField.ElapsedHours ||
+                next == ExcelDateField.Second || next == ExcelDateField.ElapsedSeconds
+            if (minute) ExcelDateFormatToken.Field(ExcelDateField.Minute, token.length) else token
+        } else {
+            token
+        }
+    }
+    val hasAmPm = adjusted.any { it is ExcelDateFormatToken.Field && it.field == ExcelDateField.AmPm }
+    val out = StringBuilder()
+    val totalSeconds = Math.round(serial * 86_400.0)
+    adjusted.forEach { token ->
+        when (token) {
+            is ExcelDateFormatToken.Literal -> out.append(token.text)
+            is ExcelDateFormatToken.Field -> when (token.field) {
+                ExcelDateField.Year -> {
+                    if (token.length <= 2) out.append(String.format(Locale.US, "%02d", dateTime.year % 100))
+                    else out.append(String.format(Locale.US, "%04d", dateTime.year))
+                }
+                ExcelDateField.Month -> {
+                    val month = dateTime.monthValue
+                    when (token.length) {
+                        1 -> out.append(month)
+                        2 -> out.append(String.format(Locale.US, "%02d", month))
+                        3 -> out.append(EXCEL_MONTHS_SHORT[(month - 1).coerceIn(0, 11)])
+                        4 -> out.append(EXCEL_MONTHS_FULL[(month - 1).coerceIn(0, 11)])
+                        else -> out.append(EXCEL_MONTHS_FULL[(month - 1).coerceIn(0, 11)].take(1))
+                    }
+                }
+                ExcelDateField.Day -> {
+                    val day = dateTime.dayOfMonth
+                    when (token.length) {
+                        1 -> out.append(day)
+                        2 -> out.append(String.format(Locale.US, "%02d", day))
+                        3 -> out.append(EXCEL_WEEKDAYS_SHORT[(dateTime.dayOfWeek.value - 1).coerceIn(0, 6)])
+                        else -> out.append(EXCEL_WEEKDAYS_FULL[(dateTime.dayOfWeek.value - 1).coerceIn(0, 6)])
+                    }
+                }
+                ExcelDateField.Hour -> {
+                    val hour = if (hasAmPm) ((dateTime.hour + 11) % 12) + 1 else dateTime.hour
+                    if (token.length >= 2) out.append(String.format(Locale.US, "%02d", hour)) else out.append(hour)
+                }
+                ExcelDateField.Minute -> {
+                    if (token.length >= 2) out.append(String.format(Locale.US, "%02d", dateTime.minute)) else out.append(dateTime.minute)
+                }
+                ExcelDateField.Second -> {
+                    if (token.length >= 2) out.append(String.format(Locale.US, "%02d", dateTime.second)) else out.append(dateTime.second)
+                }
+                ExcelDateField.Weekday -> out.append(EXCEL_WEEKDAYS_SHORT[(dateTime.dayOfWeek.value - 1).coerceIn(0, 6)])
+                ExcelDateField.AmPm -> {
+                    val pm = dateTime.hour >= 12
+                    if (token.length == 3) out.append(if (pm) "P" else "A") else out.append(if (pm) "PM" else "AM")
+                }
+                ExcelDateField.ElapsedHours -> out.append((totalSeconds / 3600).toString().padStart(token.length, '0'))
+                ExcelDateField.ElapsedMinutes -> out.append((totalSeconds / 60).toString().padStart(token.length, '0'))
+                ExcelDateField.ElapsedSeconds -> out.append(totalSeconds.toString().padStart(token.length, '0'))
+            }
+        }
+    }
+    return out.toString()
+}
+
+/** 定位数字格式占位符范围，跳过引号字符串、方括号（颜色/条件/货币/区域码）与转义字符。 */
+private fun excelNumericRange(section: String): Pair<Int, Int>? {
+    var first = -1
+    var last = -1
+    var i = 0
+    while (i < section.length) {
+        val ch = section[i]
+        when {
+            ch == '"' -> {
+                i++
+                while (i < section.length && section[i] != '"') i++
+                if (i < section.length) i++
+            }
+            ch == '[' -> {
+                val end = section.indexOf(']', i + 1)
+                i = if (end < 0) i + 1 else end + 1
+            }
+            ch == '_' || ch == '*' || ch == '\\' -> i += 2
+            ch == '0' || ch == '#' || ch == '?' -> {
+                if (first < 0) first = i
+                last = i
+                i++
+            }
+            else -> i++
+        }
+    }
+    return if (first >= 0 && last >= first) first to last else null
+}
+
+private fun formatExcelNumeric(value: Double, section: String): String? {
+    var percent = false
+    var inQuote = false
+    var i = 0
+    while (i < section.length) {
+        val ch = section[i]
+        if (ch == '"') inQuote = !inQuote
+        else if (ch == '%' && !inQuote) percent = true
+        else if (ch == '\\') i++
+        i++
+    }
+    val range = excelNumericRange(section) ?: return null
+    val numericStart = range.first
+    val numericEnd = range.second
+    val pattern = section.substring(numericStart, numericEnd + 1)
+    val dotAt = pattern.indexOf('.')
+    var decimals = 0
+    if (dotAt >= 0) {
+        for (index in dotAt + 1 until pattern.length) {
+            if (pattern[index] == '0' || pattern[index] == '#' || pattern[index] == '?') decimals++ else break
+        }
+    }
+    decimals = decimals.coerceIn(0, 10)
+    val thousands = pattern.contains(',')
+    val scientific = pattern.contains("E+") || pattern.contains("e+") || pattern.contains("E-") || pattern.contains("e-")
+    val core = if (percent) value * 100.0 else value
+    val formatted = when {
+        scientific -> String.format(Locale.US, "%." + decimals + "E", core)
+        thousands -> String.format(Locale.US, "%,." + decimals + "f", core)
+        else -> String.format(Locale.US, "%." + decimals + "f", core)
+    }
+    val prefix = excelLiteralText(section.substring(0, numericStart))
+    val suffix = excelLiteralText(section.substring(numericEnd + 1))
+    return prefix + formatted + suffix
+}
+
+private fun excelLiteralText(raw: String): String {
+    val out = StringBuilder()
+    var i = 0
+    while (i < raw.length) {
+        val ch = raw[i]
+        when (ch) {
+            '"' -> {
+                i++
+                while (i < raw.length && raw[i] != '"') {
+                    out.append(raw[i])
+                    i++
+                }
+                if (i < raw.length) i++
+            }
+            '\\' -> {
+                if (i + 1 < raw.length) out.append(raw[i + 1])
+                i += 2
+            }
+            '_', '*' -> i += 2
+            '[' -> {
+                val end = raw.indexOf(']', i + 1)
+                if (end < 0) {
+                    i++
+                } else {
+                    val content = raw.substring(i + 1, end)
+                    when {
+                        content.contains('$') -> out.append('$')
+                        content.startsWith("¥") -> out.append('¥')
+                        content.startsWith("€") -> out.append('€')
+                    }
+                    i = end + 1
+                }
+            }
+            else -> {
+                out.append(ch)
+                i++
+            }
+        }
+    }
+    return out.toString()
 }
 
 private fun descendantsNamed(root: Node, localName: String): List<Element> {
