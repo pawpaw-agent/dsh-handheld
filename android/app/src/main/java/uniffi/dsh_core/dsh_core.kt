@@ -737,11 +737,19 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_func_fetch_launch_token(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_agent_presets_list(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_agent_presets_select(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_answer_event(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_commands_execute(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_commands_list(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_cot_translation_limits(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_cot_translation_translate(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_download_file(
     ): Int
@@ -749,7 +757,19 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_file_upload(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_job_follow(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_job_kill(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_job_list(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_models_catalog(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_open_stream(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_permission_presets_catalog(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_permission_presets_set(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_rpc(
     ): Int
@@ -791,7 +811,17 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_search(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_session_select_model(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_session_state(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_settings_describe(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_settings_mutate(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_settings_open_document(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_settings_update(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_shutdown(
     ): Int
@@ -904,11 +934,19 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_dsh_core_fn_constructor_dshclient_connect(`baseUrl`: RustBuffer.ByValue,`launchToken`: RustBuffer.ByValue,`interactions`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_agent_presets_list(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_agent_presets_select(`ptr`: Long,`agentId`: RustBuffer.ByValue,`agentPreset`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_answer_event(`ptr`: Long,`clientId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`outcome`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_commands_execute(`ptr`: Long,`agentId`: RustBuffer.ByValue,`line`: RustBuffer.ByValue,`submittedAttachmentsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_commands_list(`ptr`: Long,`agentId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_cot_translation_limits(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_cot_translation_translate(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`targetLanguage`: RustBuffer.ByValue,`provider`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_download_file(`ptr`: Long,`absolutePath`: RustBuffer.ByValue,`version`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,`maxBytes`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -916,8 +954,20 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_dsh_core_fn_method_dshclient_file_upload(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`dataBase64`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_job_follow(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`jobId`: RustBuffer.ByValue,`from`: Int,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_job_kill(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`jobId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_job_list(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_models_catalog(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_open_stream(`ptr`: Long,`endpoint`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_permission_presets_catalog(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_permission_presets_set(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`preset`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_rpc(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_rpc_envelope(`ptr`: Long,`method`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer,
@@ -958,7 +1008,17 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_search(`ptr`: Long,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_session_select_model(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`provider`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`reasoningEffort`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_session_state(`ptr`: Long,`sessionId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_settings_describe(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_settings_mutate(`ptr`: Long,`namespace`: RustBuffer.ByValue,`opsJson`: RustBuffer.ByValue,`expectedRevision`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_settings_open_document(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_settings_update(`ptr`: Long,`namespace`: RustBuffer.ByValue,`patchJson`: RustBuffer.ByValue,`expectedRevision`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_shutdown(`ptr`: Long,uniffi_out_err: Pointer,
     ): Unit
@@ -1183,6 +1243,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_func_fetch_launch_token() and 0xFFFF) != 36649) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_agent_presets_list() and 0xFFFF) != 35662) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_agent_presets_select() and 0xFFFF) != 60962) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_answer_event() and 0xFFFF) != 15868) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1190,6 +1256,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_commands_list() and 0xFFFF) != 42673) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_cot_translation_limits() and 0xFFFF) != 21323) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_cot_translation_translate() and 0xFFFF) != 51198) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_download_file() and 0xFFFF) != 53029) {
@@ -1201,7 +1273,25 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_file_upload() and 0xFFFF) != 655) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_job_follow() and 0xFFFF) != 57792) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_job_kill() and 0xFFFF) != 37440) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_job_list() and 0xFFFF) != 12133) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_models_catalog() and 0xFFFF) != 31132) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_open_stream() and 0xFFFF) != 21200) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_permission_presets_catalog() and 0xFFFF) != 53562) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_permission_presets_set() and 0xFFFF) != 22450) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_rpc() and 0xFFFF) != 55899) {
@@ -1264,7 +1354,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_search() and 0xFFFF) != 35936) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_select_model() and 0xFFFF) != 41081) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_session_state() and 0xFFFF) != 29324) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_settings_describe() and 0xFFFF) != 9552) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_settings_mutate() and 0xFFFF) != 65036) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_settings_open_document() and 0xFFFF) != 19989) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_settings_update() and 0xFFFF) != 7553) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_shutdown() and 0xFFFF) != 50177) {
@@ -1798,6 +1903,16 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 public interface DshClientInterface {
 
     /**
+     * List agent presets (agentPresets/list).
+     */
+    fun `agentPresetsList`(): kotlin.String
+
+    /**
+     * Select an agent preset for a session (agentPresets/select).
+     */
+    fun `agentPresetsSelect`(`agentId`: kotlin.String, `agentPreset`: kotlin.String): kotlin.String
+
+    /**
      * Answer one forwarded waterfall event via `$events/result`.
      */
     fun `answerEvent`(`clientId`: kotlin.String, `eventId`: kotlin.String, `outcome`: kotlin.String, `valueJson`: kotlin.String?): kotlin.String
@@ -1811,6 +1926,16 @@ public interface DshClientInterface {
      * List slash commands available to an agent (commands/list).
      */
     fun `commandsList`(`agentId`: kotlin.String): kotlin.String
+
+    /**
+     * Read cot-translation limits/availability (cotTranslation/limits).
+     */
+    fun `cotTranslationLimits`(): kotlin.String
+
+    /**
+     * Translate one reasoning fragment (cotTranslation/translate).
+     */
+    fun `cotTranslationTranslate`(`sessionId`: kotlin.String, `text`: kotlin.String, `targetLanguage`: kotlin.String, `provider`: kotlin.String): kotlin.String
 
     /**
      * Download an absolute workspace/media file through `GET /api/file?path=...&v=...`
@@ -1830,9 +1955,39 @@ public interface DshClientInterface {
     fun `fileUpload`(`sessionId`: kotlin.String, `dataBase64`: kotlin.String, `name`: kotlin.String?): kotlin.String
 
     /**
+     * Open the job output follow stream (job/follow).
+     */
+    fun `jobFollow`(`sessionId`: kotlin.String, `jobId`: kotlin.String, `from`: kotlin.Int): DshStream
+
+    /**
+     * Kill a background job (job/kill); returns the full result envelope.
+     */
+    fun `jobKill`(`sessionId`: kotlin.String, `jobId`: kotlin.String): kotlin.String
+
+    /**
+     * Open the session job-list stream (job/list).
+     */
+    fun `jobList`(`sessionId`: kotlin.String): DshStream
+
+    /**
+     * Read available model providers/groups (models/catalog).
+     */
+    fun `modelsCatalog`(): kotlin.String
+
+    /**
      * Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
      */
     fun `openStream`(`endpoint`: kotlin.String, `argsJson`: kotlin.String): DshStream
+
+    /**
+     * Read permission presets (permissionPresets/catalog).
+     */
+    fun `permissionPresetsCatalog`(): kotlin.String
+
+    /**
+     * Set a session's permission preset (permissionPresets/set).
+     */
+    fun `permissionPresetsSet`(`sessionId`: kotlin.String, `preset`: kotlin.String): kotlin.String
 
     /**
      * Call a unary Remote method; argsJson must be a JSON object; returns the value JSON.
@@ -1936,9 +2091,34 @@ public interface DshClientInterface {
     fun `sessionSearch`(`query`: kotlin.String): kotlin.String
 
     /**
+     * Select a session model (session/selectModel); reasoningEffort is sent only when non-blank.
+     */
+    fun `sessionSelectModel`(`sessionId`: kotlin.String, `provider`: kotlin.String, `model`: kotlin.String, `reasoningEffort`: kotlin.String?): kotlin.String
+
+    /**
      * Passive Session state read (`cursor`, `active`, `running`, `queue`, `pendingInput`).
      */
     fun `sessionState`(`sessionId`: kotlin.String): kotlin.String
+
+    /**
+     * Read the settings document metadata/namespaces (settings/describe).
+     */
+    fun `settingsDescribe`(): kotlin.String
+
+    /**
+     * Apply mutation ops to a settings namespace (settings/mutate); opsJson must be an array.
+     */
+    fun `settingsMutate`(`namespace`: kotlin.String, `opsJson`: kotlin.String, `expectedRevision`: kotlin.Long?): kotlin.String
+
+    /**
+     * Ask the Host to open its settings document (settings/openSettingsDocument).
+     */
+    fun `settingsOpenDocument`(): kotlin.String
+
+    /**
+     * Patch a settings namespace (settings/update); patchJson must be an object.
+     */
+    fun `settingsUpdate`(`namespace`: kotlin.String, `patchJson`: kotlin.String, `expectedRevision`: kotlin.Long?): kotlin.String
 
     /**
      * Close the shared stream mux, fail active streams, and reject all future calls.
@@ -2147,6 +2327,42 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
 
     /**
+     * List agent presets (agentPresets/list).
+     */
+    @Throws(DshException::class)override fun `agentPresetsList`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_agent_presets_list(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Select an agent preset for a session (agentPresets/select).
+     */
+    @Throws(DshException::class)override fun `agentPresetsSelect`(`agentId`: kotlin.String, `agentPreset`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_agent_presets_select(
+        it,
+
+        FfiConverterString.lower(`agentId`),
+        FfiConverterString.lower(`agentPreset`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Answer one forwarded waterfall event via `$events/result`.
      */
     @Throws(DshException::class)override fun `answerEvent`(`clientId`: kotlin.String, `eventId`: kotlin.String, `outcome`: kotlin.String, `valueJson`: kotlin.String?): kotlin.String {
@@ -2198,6 +2414,44 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
         it,
 
         FfiConverterString.lower(`agentId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read cot-translation limits/availability (cotTranslation/limits).
+     */
+    @Throws(DshException::class)override fun `cotTranslationLimits`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_cot_translation_limits(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Translate one reasoning fragment (cotTranslation/translate).
+     */
+    @Throws(DshException::class)override fun `cotTranslationTranslate`(`sessionId`: kotlin.String, `text`: kotlin.String, `targetLanguage`: kotlin.String, `provider`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_cot_translation_translate(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`text`),
+        FfiConverterString.lower(`targetLanguage`),
+        FfiConverterString.lower(`provider`),_status)
 }
     }
     )
@@ -2266,6 +2520,80 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
 
     /**
+     * Open the job output follow stream (job/follow).
+     */
+    @Throws(DshException::class)override fun `jobFollow`(`sessionId`: kotlin.String, `jobId`: kotlin.String, `from`: kotlin.Int): DshStream {
+            return FfiConverterTypeDshStream.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_job_follow(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`jobId`),
+        FfiConverterInt.lower(`from`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Kill a background job (job/kill); returns the full result envelope.
+     */
+    @Throws(DshException::class)override fun `jobKill`(`sessionId`: kotlin.String, `jobId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_job_kill(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`jobId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Open the session job-list stream (job/list).
+     */
+    @Throws(DshException::class)override fun `jobList`(`sessionId`: kotlin.String): DshStream {
+            return FfiConverterTypeDshStream.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_job_list(
+        it,
+
+        FfiConverterString.lower(`sessionId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read available model providers/groups (models/catalog).
+     */
+    @Throws(DshException::class)override fun `modelsCatalog`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_models_catalog(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Open a Remote stream multiplexed over the client's shared /api/remote.mux carrier.
      */
     @Throws(DshException::class)override fun `openStream`(`endpoint`: kotlin.String, `argsJson`: kotlin.String): DshStream {
@@ -2277,6 +2605,42 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
         FfiConverterString.lower(`endpoint`),
         FfiConverterString.lower(`argsJson`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read permission presets (permissionPresets/catalog).
+     */
+    @Throws(DshException::class)override fun `permissionPresetsCatalog`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_permission_presets_catalog(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Set a session's permission preset (permissionPresets/set).
+     */
+    @Throws(DshException::class)override fun `permissionPresetsSet`(`sessionId`: kotlin.String, `preset`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_permission_presets_set(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`preset`),_status)
 }
     }
     )
@@ -2662,6 +3026,27 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
 
     /**
+     * Select a session model (session/selectModel); reasoningEffort is sent only when non-blank.
+     */
+    @Throws(DshException::class)override fun `sessionSelectModel`(`sessionId`: kotlin.String, `provider`: kotlin.String, `model`: kotlin.String, `reasoningEffort`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_session_select_model(
+        it,
+
+        FfiConverterString.lower(`sessionId`),
+        FfiConverterString.lower(`provider`),
+        FfiConverterString.lower(`model`),
+        FfiConverterOptionalString.lower(`reasoningEffort`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Passive Session state read (`cursor`, `active`, `running`, `queue`, `pendingInput`).
      */
     @Throws(DshException::class)override fun `sessionState`(`sessionId`: kotlin.String): kotlin.String {
@@ -2672,6 +3057,80 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
         it,
 
         FfiConverterString.lower(`sessionId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Read the settings document metadata/namespaces (settings/describe).
+     */
+    @Throws(DshException::class)override fun `settingsDescribe`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_settings_describe(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Apply mutation ops to a settings namespace (settings/mutate); opsJson must be an array.
+     */
+    @Throws(DshException::class)override fun `settingsMutate`(`namespace`: kotlin.String, `opsJson`: kotlin.String, `expectedRevision`: kotlin.Long?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_settings_mutate(
+        it,
+
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`opsJson`),
+        FfiConverterOptionalLong.lower(`expectedRevision`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Ask the Host to open its settings document (settings/openSettingsDocument).
+     */
+    @Throws(DshException::class)override fun `settingsOpenDocument`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_settings_open_document(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Patch a settings namespace (settings/update); patchJson must be an object.
+     */
+    @Throws(DshException::class)override fun `settingsUpdate`(`namespace`: kotlin.String, `patchJson`: kotlin.String, `expectedRevision`: kotlin.Long?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_settings_update(
+        it,
+
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`patchJson`),
+        FfiConverterOptionalLong.lower(`expectedRevision`),_status)
 }
     }
     )

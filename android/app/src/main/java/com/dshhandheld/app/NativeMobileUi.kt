@@ -163,7 +163,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
     var defaultPreset = "ptc"
     var busyEnter = "queue"
     runCatching {
-        val root = JSONObject(activity.rpcRaw("settings/describe", "{}"))
+        val root = JSONObject(activity.settingsDescribe())
         val namespaces = root.optJSONArray("namespaces") ?: JSONArray()
         for (i in 0 until namespaces.length()) {
             val ns = namespaces.optJSONObject(i) ?: continue
@@ -184,7 +184,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
     var groups: List<MobileModelGroup> = emptyList()
     var defaultModel: MobileModelChoice? = null
     runCatching {
-        val catalog = JSONObject(activity.rpcRaw("models/catalog", "{}"))
+        val catalog = JSONObject(activity.modelsCatalog())
         val arr = catalog.optJSONArray("groups") ?: JSONArray()
         val parsed = ArrayList<MobileModelGroup>()
         for (i in 0 until arr.length()) {
@@ -247,7 +247,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
     }
     var permissions: List<MobilePermissionOption> = emptyList()
     runCatching {
-        val cat = JSONObject(activity.rpcRaw("permissionPresets/catalog", "{}"))
+        val cat = JSONObject(activity.permissionPresetsCatalog())
         val options = cat.optJSONArray("options") ?: JSONArray()
         val parsed = ArrayList<MobilePermissionOption>()
         for (i in 0 until options.length()) {
@@ -260,7 +260,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
     }
     var presets: List<MobilePresetOption> = emptyList()
     runCatching {
-        val list = JSONObject(activity.rpcRaw("agentPresets/list", "{}")).optJSONArray("presets") ?: JSONArray()
+        val list = JSONObject(activity.agentPresetsList()).optJSONArray("presets") ?: JSONArray()
         val parsed = ArrayList<MobilePresetOption>()
         for (i in 0 until list.length()) {
             val p = list.optJSONObject(i) ?: continue
@@ -403,12 +403,9 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         val sid = selectedSession?.sessionId ?: return
         scope.launch {
             try {
-                val req = JSONObject()
-                    .put("sessionId", sid)
-                    .put("provider", choice.provider)
-                    .put("model", choice.model)
-                if (choice.effort.isNotBlank()) req.put("reasoningEffort", choice.effort)
-                withContext(Dispatchers.IO) { activity.rpcRaw("session/selectModel", JSONObject().put("request", req).toString()) }
+                withContext(Dispatchers.IO) {
+                    activity.sessionSelectModel(sid, choice.provider, choice.model, choice.effort.takeIf { it.isNotBlank() })
+                }
                 showToast("已切换模型：${choice.name}${if (choice.effortLabel.isNotBlank() || choice.effort.isNotBlank()) " · ${choice.effortLabel.ifBlank { choice.effort }}" else ""}")
                 refresh()
             } catch (t: Throwable) {
@@ -422,7 +419,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    activity.rpcRaw("permissionPresets/set", JSONObject().put("request", JSONObject().put("sessionId", sid).put("preset", value)).toString())
+                    activity.permissionPresetsSet(sid, value)
                 }
                 showToast("权限已切换：${mobilePermissionLabel(value, bootstrap.permissionOptions)}")
                 refresh()
@@ -890,12 +887,17 @@ private fun MobileHeroScreen(
                 val sessionId = withContext(Dispatchers.IO) { activity.createSession(workspaceChoice?.workspaceId) }
                 withContext(Dispatchers.IO) {
                     // 新会话：应用已选 preset/模型（失败不阻断发送）
-                    runCatching { activity.rpcRaw("agentPresets/select", JSONObject().put("agentId", sessionId).put("agentPreset", presetChoice).toString()) }
+                    runCatching { activity.agentPresetsSelect(sessionId, presetChoice) }
                     val selection = modelChoice
                     if (selection != null) {
-                        val req = JSONObject().put("sessionId", sessionId).put("provider", selection.provider).put("model", selection.model)
-                        if (selection.effort.isNotBlank()) req.put("reasoningEffort", selection.effort)
-                        runCatching { activity.rpcRaw("session/selectModel", JSONObject().put("request", req).toString()) }
+                        runCatching {
+                            activity.sessionSelectModel(
+                                sessionId,
+                                selection.provider,
+                                selection.model,
+                                selection.effort.takeIf { it.isNotBlank() },
+                            )
+                        }
                     }
                 }
                 var receipt: String? = null

@@ -1205,6 +1205,168 @@ impl DshClient {
         }
         Ok(json!({ "dest": dest_path, "bytes": total, "contentType": content_type }).to_string())
     }
+    // ── settings / models / presets / cotTranslation ──────────────
+
+    /// Read the settings document metadata/namespaces (settings/describe).
+    pub fn settings_describe(&self) -> Result<String, DshError> {
+        self.rpc("settings/describe".into(), "{}".into())
+    }
+
+    /// Apply mutation ops to a settings namespace (settings/mutate); opsJson must be an array.
+    pub fn settings_mutate(
+        &self,
+        namespace: String,
+        ops_json: String,
+        expected_revision: Option<i64>,
+    ) -> Result<String, DshError> {
+        let namespace = Self::require_non_empty(&namespace, "ns")?;
+        let ops = Self::parse_json_array(&ops_json, "settings ops")?;
+        let mut args = json!({ "ns": namespace, "ops": ops });
+        if let Some(revision) = expected_revision {
+            args["expectedRevision"] = json!(revision);
+        }
+        self.rpc("settings/mutate".into(), args.to_string())
+    }
+
+    /// Patch a settings namespace (settings/update); patchJson must be an object.
+    pub fn settings_update(
+        &self,
+        namespace: String,
+        patch_json: String,
+        expected_revision: Option<i64>,
+    ) -> Result<String, DshError> {
+        let namespace = Self::require_non_empty(&namespace, "ns")?;
+        let patch = Self::parse_json_object(&patch_json, "settings patch")?;
+        let mut args = json!({ "ns": namespace, "patch": patch });
+        if let Some(revision) = expected_revision {
+            args["expectedRevision"] = json!(revision);
+        }
+        self.rpc("settings/update".into(), args.to_string())
+    }
+
+    /// Ask the Host to open its settings document (settings/openSettingsDocument).
+    pub fn settings_open_document(&self) -> Result<String, DshError> {
+        self.rpc("settings/openSettingsDocument".into(), "{}".into())
+    }
+
+    /// Read available model providers/groups (models/catalog).
+    pub fn models_catalog(&self) -> Result<String, DshError> {
+        self.rpc("models/catalog".into(), "{}".into())
+    }
+
+    /// Read permission presets (permissionPresets/catalog).
+    pub fn permission_presets_catalog(&self) -> Result<String, DshError> {
+        self.rpc("permissionPresets/catalog".into(), "{}".into())
+    }
+
+    /// Set a session's permission preset (permissionPresets/set).
+    pub fn permission_presets_set(&self, session_id: String, preset: String) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let preset = Self::require_non_empty(&preset, "preset")?;
+        let args = json!({ "request": { "sessionId": session_id, "preset": preset } });
+        self.rpc("permissionPresets/set".into(), args.to_string())
+    }
+
+    /// List agent presets (agentPresets/list).
+    pub fn agent_presets_list(&self) -> Result<String, DshError> {
+        self.rpc("agentPresets/list".into(), "{}".into())
+    }
+
+    /// Select an agent preset for a session (agentPresets/select).
+    pub fn agent_presets_select(&self, agent_id: String, agent_preset: String) -> Result<String, DshError> {
+        let agent_id = Self::require_non_empty(&agent_id, "agentId")?;
+        let agent_preset = Self::require_non_empty(&agent_preset, "agentPreset")?;
+        let args = json!({ "agentId": agent_id, "agentPreset": agent_preset });
+        self.rpc("agentPresets/select".into(), args.to_string())
+    }
+
+    /// Select a session model (session/selectModel); reasoningEffort is sent only when non-blank.
+    pub fn session_select_model(
+        &self,
+        session_id: String,
+        provider: String,
+        model: String,
+        reasoning_effort: Option<String>,
+    ) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let provider = Self::require_non_empty(&provider, "provider")?;
+        let model = Self::require_non_empty(&model, "model")?;
+        let mut request = json!({
+            "sessionId": session_id,
+            "provider": provider,
+            "model": model,
+        });
+        if let Some(effort) = reasoning_effort.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            request["reasoningEffort"] = json!(effort);
+        }
+        let args = json!({ "request": request });
+        self.rpc("session/selectModel".into(), args.to_string())
+    }
+
+    /// Read cot-translation limits/availability (cotTranslation/limits).
+    pub fn cot_translation_limits(&self) -> Result<String, DshError> {
+        self.rpc("cotTranslation/limits".into(), "{}".into())
+    }
+
+    /// Translate one reasoning fragment (cotTranslation/translate).
+    pub fn cot_translation_translate(
+        &self,
+        session_id: String,
+        text: String,
+        target_language: String,
+        provider: String,
+    ) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let args = json!({
+            "request": {
+                "text": text,
+                "targetLanguage": target_language,
+                "provider": provider,
+                "sessionId": session_id,
+            }
+        });
+        self.rpc("cotTranslation/translate".into(), args.to_string())
+    }
+
+    // ── jobs ──────────────────────────────────────────────────────
+
+    /// Open the session job-list stream (job/list).
+    pub fn job_list(&self, session_id: String) -> Result<Arc<DshStream>, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        self.open_stream(
+            "job/list".into(),
+            json!({ "request": { "sessionId": session_id } }).to_string(),
+        )
+    }
+
+    /// Open the job output follow stream (job/follow).
+    pub fn job_follow(
+        &self,
+        session_id: String,
+        job_id: String,
+        from: i32,
+    ) -> Result<Arc<DshStream>, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let job_id = Self::require_non_empty(&job_id, "jobId")?;
+        if from < 0 {
+            return Err(fail("job/follow from must be >= 0"));
+        }
+        self.open_stream(
+            "job/follow".into(),
+            json!({ "request": { "jobId": job_id, "sessionId": session_id, "from": from } }).to_string(),
+        )
+    }
+
+    /// Kill a background job (job/kill); returns the full result envelope.
+    pub fn job_kill(&self, session_id: String, job_id: String) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let job_id = Self::require_non_empty(&job_id, "jobId")?;
+        self.rpc_envelope(
+            "job/kill".into(),
+            json!({ "request": { "sessionId": session_id, "jobId": job_id } }).to_string(),
+        )
+    }
+
     // ── Queue / inbox ─────────────────────────────────────────────
 
     /// Edit/remove/steer a queued message via session/updateQueue (actionJson must be a JSON object).
@@ -2467,6 +2629,17 @@ mod tests {
         assert!(client.workspace_archive_session(" ".into(), false).is_err());
         assert!(client.workspace_unarchive_session("".into()).is_err());
         assert!(client.workspace_pin_session("".into(), true).is_err());
+        assert!(client.settings_mutate("".into(), "[]".into(), None).is_err());
+        assert!(client.settings_mutate("ns".into(), "{}".into(), None).is_err());
+        assert!(client.settings_update("ns".into(), "[]".into(), None).is_err());
+        assert!(client.permission_presets_set("".into(), "p".into()).is_err());
+        assert!(client.agent_presets_select("".into(), "p".into()).is_err());
+        assert!(client.session_select_model("s".into(), "".into(), "m".into(), None).is_err());
+        assert!(client.cot_translation_translate("" .into(), "t".into(), "zh".into(), "p".into()).is_err());
+        assert!(client.job_list("".into()).is_err());
+        assert!(client.job_follow("s".into(), "".into(), 0).is_err());
+        assert!(client.job_follow("s".into(), "j".into(), -1).is_err());
+        assert!(client.job_kill("".into(), "j".into()).is_err());
     }
 
     #[test]
@@ -2522,6 +2695,145 @@ mod tests {
         assert_eq!(pinned["value"]["pinnedSessionIds"], json!(["s1"]));
         let unpinned: Value = serde_json::from_str(&client.workspace_pin_session("s1".into(), false).unwrap()).unwrap();
         assert_eq!(unpinned["value"]["pinnedSessionIds"], json!([]));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn typed_settings_models_presets_cot_jobs_wire_round_trip() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            const CALLS: usize = 13;
+            for _ in 0..CALLS {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (_, body) = read_request(&mut stream);
+                let request: Value = serde_json::from_str(&body).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let rpc_id = request["rpcId"].as_str().unwrap();
+                let args = &request["payload"]["args"];
+                let result = match method {
+                    "settings/describe" => {
+                        assert!(args.is_object());
+                        json!({"ok":true,"value":{"writable":true,"namespaces":[]}})
+                    }
+                    "settings/mutate" => {
+                        assert_eq!(args["ns"], "ui-theme");
+                        assert_eq!(args["ops"], json!([{"op":"set"}]));
+                        assert_eq!(args["expectedRevision"], 7);
+                        json!({"ok":true,"value":{"ns":"ui-theme","revision":8}})
+                    }
+                    "settings/update" => {
+                        assert_eq!(args["ns"], "ui-theme");
+                        assert_eq!(args["patch"]["preference"], "dark");
+                        assert!(args.get("expectedRevision").is_none());
+                        json!({"ok":true,"value":{"ns":"ui-theme","revision":9}})
+                    }
+                    "settings/openSettingsDocument" => json!({"ok":true,"value":true}),
+                    "models/catalog" => json!({"ok":true,"value":{"groups":[]}}),
+                    "permissionPresets/catalog" => json!({"ok":true,"value":{"options":[]}}),
+                    "permissionPresets/set" => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        assert_eq!(args["request"]["preset"], "workspace-write");
+                        json!({"ok":true,"value":{}})
+                    }
+                    "agentPresets/list" => json!({"ok":true,"value":{"presets":[]}}),
+                    "agentPresets/select" => {
+                        assert_eq!(args["agentId"], "s1");
+                        assert_eq!(args["agentPreset"], "ptc");
+                        json!({"ok":true,"value":{}})
+                    }
+                    "session/selectModel" => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        assert_eq!(args["request"]["provider"], "openai");
+                        assert_eq!(args["request"]["model"], "gpt");
+                        assert_eq!(args["request"]["reasoningEffort"], "high");
+                        json!({"ok":true,"value":{}})
+                    }
+                    "cotTranslation/limits" => json!({"ok":true,"value":{"enabled":true}}),
+                    "cotTranslation/translate" => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        assert_eq!(args["request"]["text"], "text");
+                        assert_eq!(args["request"]["targetLanguage"], "zh");
+                        assert_eq!(args["request"]["provider"], "prov");
+                        json!({"ok":true,"value":{"translated":"译文"}})
+                    }
+                    "job/kill" => {
+                        assert_eq!(args["request"]["sessionId"], "s1");
+                        assert_eq!(args["request"]["jobId"], "j1");
+                        json!({"ok":false,"error":{"code":"job/not-found","message":"gone","details":{}}})
+                    }
+                    other => panic!("unexpected typed method {other}"),
+                };
+                let reply = json!({"type":"server-response","rpcId":rpc_id,"result":result});
+                respond(&mut stream, 200, "Content-Type: application/json\r\n", &reply.to_string());
+            }
+        });
+        let client = raw_client(format!("http://127.0.0.1:{port}"));
+        let describe: Value = serde_json::from_str(&client.settings_describe().unwrap()).unwrap();
+        assert_eq!(describe["writable"], true);
+        let mutated: Value = serde_json::from_str(&client.settings_mutate("ui-theme".into(), "[{\"op\":\"set\"}]".into(), Some(7)).unwrap()).unwrap();
+        assert_eq!(mutated["revision"], 8);
+        let updated: Value = serde_json::from_str(&client.settings_update("ui-theme".into(), "{\"preference\":\"dark\"}".into(), None).unwrap()).unwrap();
+        assert_eq!(updated["revision"], 9);
+        assert_eq!(client.settings_open_document().unwrap(), "true");
+        let models: Value = serde_json::from_str(&client.models_catalog().unwrap()).unwrap();
+        assert_eq!(models["groups"], json!([]));
+        let permissions: Value = serde_json::from_str(&client.permission_presets_catalog().unwrap()).unwrap();
+        assert_eq!(permissions["options"], json!([]));
+        let _ = client.permission_presets_set("s1".into(), "workspace-write".into()).unwrap();
+        let presets: Value = serde_json::from_str(&client.agent_presets_list().unwrap()).unwrap();
+        assert_eq!(presets["presets"], json!([]));
+        let _ = client.agent_presets_select("s1".into(), "ptc".into()).unwrap();
+        let _ = client.session_select_model("s1".into(), "openai".into(), "gpt".into(), Some("high".into())).unwrap();
+        let limits: Value = serde_json::from_str(&client.cot_translation_limits().unwrap()).unwrap();
+        assert_eq!(limits["enabled"], true);
+        let translated: Value = serde_json::from_str(&client.cot_translation_translate("s1".into(), "text".into(), "zh".into(), "prov".into()).unwrap()).unwrap();
+        assert_eq!(translated["translated"], "译文");
+        let killed: Value = serde_json::from_str(&client.job_kill("s1".into(), "j1".into()).unwrap()).unwrap();
+        assert_eq!(killed["ok"], false);
+        assert_eq!(killed["error"]["code"], "job/not-found");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn typed_job_streams_open_expected_endpoints_and_args() {
+        use tokio::net::TcpListener as AsyncListener;
+        use tokio_tungstenite::accept_async;
+
+        let server_runtime = Runtime::new().unwrap();
+        let listener = server_runtime.block_on(async { AsyncListener::bind("127.0.0.1:0").await.unwrap() });
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            server_runtime.block_on(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(tcp).await.unwrap();
+                for round in 0..2 {
+                    let msg = ws.next().await.unwrap().unwrap();
+                    let open: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+                    let sid = open["streamId"].as_str().unwrap().to_string();
+                    if round == 0 {
+                        assert_eq!(open["endpoint"], "job/list");
+                        assert_eq!(open["payload"]["args"]["request"]["sessionId"], "s1");
+                    } else {
+                        assert_eq!(open["endpoint"], "job/follow");
+                        assert_eq!(open["payload"]["args"]["request"]["sessionId"], "s1");
+                        assert_eq!(open["payload"]["args"]["request"]["jobId"], "j1");
+                        assert_eq!(open["payload"]["args"]["request"]["from"], 5);
+                    }
+                    let end = json!({"type":"end","streamId":sid});
+                    ws.send(Message::Text(end.to_string().into())).await.unwrap();
+                }
+                let _ = ws.close(None).await;
+            });
+        });
+        let client = raw_client(format!("http://{addr}"));
+        let list = client.job_list("s1".into()).unwrap();
+        let follow = client.job_follow("s1".into(), "j1".into(), 5).unwrap();
+        assert!(matches!(list.next(2_000), DshStreamEvent::End));
+        assert!(matches!(follow.next(2_000), DshStreamEvent::End));
+        list.shutdown();
+        follow.shutdown();
+        client.shutdown();
         server.join().unwrap();
     }
 
