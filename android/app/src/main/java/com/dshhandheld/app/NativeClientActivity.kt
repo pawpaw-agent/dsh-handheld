@@ -283,6 +283,17 @@ class NativeClientActivity : ComponentActivity() {
         c.rpcEnvelope("workspace/delete", JSONObject().put("request", request).toString())
     }
 
+    fun directoryPickerList(path: String? = null): String = authed { c ->
+        val args = JSONObject()
+        if (path != null) args.put("path", path)
+        c.rpcEnvelope("directoryPicker/list", args.toString())
+    }
+
+    fun directoryPickerCreateDirectory(path: String, name: String): String = authed { c ->
+        val args = JSONObject().put("path", path).put("name", name)
+        c.rpcEnvelope("directoryPicker/createDirectory", args.toString())
+    }
+
     fun workspaceInsertBefore(workspaceId: String, beforeWorkspaceId: String?): String = authed { c ->
         val request = JSONObject().put("workspaceId", workspaceId)
         if (beforeWorkspaceId != null) request.put("beforeWorkspaceId", beforeWorkspaceId)

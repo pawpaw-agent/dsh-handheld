@@ -286,6 +286,18 @@ internal fun NativeSessionDrawer(
     var addWorkspaceBusy by remember { mutableStateOf(false) }
     var addWorkspaceError by remember { mutableStateOf<String?>(null) }
     val addWorkspaceFocus = remember { FocusRequester() }
+    var addWorkspaceBrowse by remember { mutableStateOf(false) }
+    var addWorkspaceBrowsePath by remember { mutableStateOf<String?>(null) }
+    var addWorkspaceBrowseListing by remember { mutableStateOf<HostDirectoryListing?>(null) }
+    var addWorkspaceBrowseLoading by remember { mutableStateOf(false) }
+    var addWorkspaceBrowseError by remember { mutableStateOf<String?>(null) }
+    var addWorkspaceBrowseReload by remember { mutableIntStateOf(0) }
+    var addWorkspaceShowHidden by remember { mutableStateOf(false) }
+    var addWorkspaceNewFolderOpen by remember { mutableStateOf(false) }
+    var addWorkspaceNewFolderName by remember { mutableStateOf("") }
+    var addWorkspaceNewFolderBusy by remember { mutableStateOf(false) }
+    var addWorkspaceNewFolderError by remember { mutableStateOf<String?>(null) }
+    val addWorkspaceNewFolderFocus = remember { FocusRequester() }
     var workspaceMenuId by remember { mutableStateOf<String?>(null) }
     var workspaceRenameTarget by remember { mutableStateOf<DrawerWorkspaceTarget?>(null) }
     var workspaceRenameDraft by remember { mutableStateOf("") }
@@ -574,8 +586,8 @@ internal fun NativeSessionDrawer(
         }
     }
 
-    fun submitAddWorkspace() {
-        val path = addWorkspacePath.trim()
+    fun submitAddWorkspace(pathOverride: String? = null) {
+        val path = (pathOverride ?: addWorkspacePath).trim()
         if (path.isEmpty() || addWorkspaceBusy) return
         addWorkspaceBusy = true
         addWorkspaceError = null
@@ -588,6 +600,14 @@ internal fun NativeSessionDrawer(
                     addWorkspaceBusy = false
                     addWorkspacePath = ""
                     addWorkspaceError = null
+                    addWorkspaceBrowse = false
+                    addWorkspaceBrowsePath = null
+                    addWorkspaceBrowseListing = null
+                    addWorkspaceBrowseError = null
+                    addWorkspaceShowHidden = false
+                    addWorkspaceNewFolderOpen = false
+                    addWorkspaceNewFolderName = ""
+                    addWorkspaceNewFolderError = null
                     onSessionsChanged()
                     showMessage(if (outcome.created) "已添加工作区" else "已找到现有工作区")
                 } else {
@@ -600,6 +620,56 @@ internal fun NativeSessionDrawer(
             } catch (t: Throwable) {
                 addWorkspaceBusy = false
                 addWorkspaceError = workspaceAddErrorMessage(null, t.message)
+            }
+        }
+    }
+
+    fun openDirectory(path: String) {
+        addWorkspaceBrowsePath = path
+        addWorkspaceBrowseError = null
+        addWorkspaceNewFolderOpen = false
+        addWorkspaceNewFolderName = ""
+        addWorkspaceNewFolderError = null
+    }
+
+    fun reloadDirectory() {
+        addWorkspaceBrowseReload++
+    }
+
+    fun startNewFolder() {
+        addWorkspaceNewFolderOpen = true
+        addWorkspaceNewFolderName = ""
+        addWorkspaceNewFolderError = null
+        addWorkspaceNewFolderBusy = false
+    }
+
+    fun submitNewFolder() {
+        val base = addWorkspaceBrowseListing?.path ?: return
+        val name = addWorkspaceNewFolderName.trim()
+        if (name.isEmpty() || addWorkspaceNewFolderBusy) return
+        addWorkspaceNewFolderBusy = true
+        addWorkspaceNewFolderError = null
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) { activity.directoryPickerCreateDirectory(base, name) }
+                val outcome = parseDirectoryCreateEnvelope(raw)
+                if (outcome.ok && !outcome.path.isNullOrBlank()) {
+                    addWorkspaceNewFolderBusy = false
+                    addWorkspaceNewFolderOpen = false
+                    addWorkspaceNewFolderName = ""
+                    addWorkspaceNewFolderError = null
+                    addWorkspaceBrowsePath = outcome.path
+                    addWorkspaceBrowseReload++
+                } else {
+                    addWorkspaceNewFolderBusy = false
+                    addWorkspaceNewFolderError = directoryPickerErrorMessage(outcome.errorCode, outcome.errorMessage)
+                }
+            } catch (e: CancellationException) {
+                addWorkspaceNewFolderBusy = false
+                throw e
+            } catch (t: Throwable) {
+                addWorkspaceNewFolderBusy = false
+                addWorkspaceNewFolderError = directoryPickerErrorMessage(null, t.message)
             }
         }
     }
@@ -1008,6 +1078,12 @@ internal fun NativeSessionDrawer(
 
     BackHandler(enabled = open) {
         when {
+            addWorkspaceBrowse -> if (addWorkspaceNewFolderOpen && !addWorkspaceNewFolderBusy) {
+                addWorkspaceNewFolderOpen = false
+                addWorkspaceNewFolderError = null
+            } else if (!addWorkspaceBrowseLoading && !addWorkspaceNewFolderBusy) {
+                addWorkspaceBrowse = false
+            }
             workspaceArchiveTarget != null -> if (!workspaceArchiveBusy) { workspaceArchiveTarget = null; workspaceArchiveError = null }
             workspaceDeleteTarget != null -> if (!workspaceDeleteBusy) { workspaceDeleteTarget = null; workspaceDeleteError = null }
             workspaceRenameTarget != null -> if (!workspaceRenameBusy) { workspaceRenameTarget = null; workspaceRenameError = null }
@@ -1285,6 +1361,14 @@ internal fun NativeSessionDrawer(
                                     addWorkspaceError = null
                                     addWorkspaceBusy = false
                                     addWorkspaceOpen = true
+                                    addWorkspaceBrowse = false
+                                    addWorkspaceBrowsePath = null
+                                    addWorkspaceBrowseListing = null
+                                    addWorkspaceBrowseError = null
+                                    addWorkspaceShowHidden = false
+                                    addWorkspaceNewFolderOpen = false
+                                    addWorkspaceNewFolderName = ""
+                                    addWorkspaceNewFolderError = null
                                 },
                                 tint = palette.textSecondary,
                             )
@@ -1436,6 +1520,33 @@ internal fun NativeSessionDrawer(
                 }
             }
         }
+
+    LaunchedEffect(addWorkspaceBrowse, addWorkspaceBrowsePath, addWorkspaceBrowseReload) {
+        if (!addWorkspaceBrowse) return@LaunchedEffect
+        addWorkspaceBrowseLoading = true
+        addWorkspaceBrowseError = null
+        val raw = withContext(Dispatchers.IO) {
+            runCatching { activity.directoryPickerList(addWorkspaceBrowsePath) }.getOrNull()
+        }
+        val outcome = parseDirectoryListingEnvelope(raw)
+        addWorkspaceBrowseLoading = false
+        if (outcome.ok && outcome.listing != null) {
+            addWorkspaceBrowseListing = outcome.listing
+        } else {
+            addWorkspaceBrowseError = if (raw == null) {
+                "无法读取 Host 目录，请检查连接后重试。"
+            } else {
+                directoryPickerErrorMessage(outcome.errorCode, outcome.errorMessage)
+            }
+        }
+    }
+
+    LaunchedEffect(addWorkspaceNewFolderOpen) {
+        if (addWorkspaceNewFolderOpen) {
+            delay(120)
+            runCatching { addWorkspaceNewFolderFocus.requestFocus() }
+        }
+    }
 
     LaunchedEffect(addWorkspaceOpen) {
         if (addWorkspaceOpen) {
@@ -1596,73 +1707,305 @@ internal fun NativeSessionDrawer(
             }
         }
 
-        // 添加工作区模态（Host workspace/create；仅注册已有目录，不创建目录）
+        // 添加工作区模态（Host workspace/create + directoryPicker 浏览）
         if (addWorkspaceOpen) {
             DrawerModalCard(
-                onDismiss = { if (!addWorkspaceBusy) { addWorkspaceOpen = false; addWorkspaceError = null } },
-                dismissible = !addWorkspaceBusy,
+                onDismiss = {
+                    if (!addWorkspaceBusy && !addWorkspaceNewFolderBusy) {
+                        addWorkspaceOpen = false
+                        addWorkspaceError = null
+                        addWorkspaceBrowse = false
+                        addWorkspaceBrowseError = null
+                        addWorkspaceNewFolderOpen = false
+                        addWorkspaceNewFolderError = null
+                    }
+                },
+                dismissible = !addWorkspaceBusy && !addWorkspaceNewFolderBusy && !addWorkspaceBrowseLoading,
             ) {
-                Text("添加工作区", color = palette.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "输入 Host 上已存在的目录绝对路径；工作区会显示在侧栏，并可在其中新建会话。",
-                    color = palette.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                )
-                Spacer(Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.inputMajor)
-                        .border(1.dp, palette.borderL4, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    BasicTextField(
-                        value = addWorkspacePath,
-                        onValueChange = { addWorkspacePath = it; addWorkspaceError = null },
-                        modifier = Modifier.fillMaxWidth().focusRequester(addWorkspaceFocus),
-                        singleLine = true,
-                        enabled = !addWorkspaceBusy,
-                        textStyle = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, color = palette.textPrimary),
-                        cursorBrush = SolidColor(palette.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submitAddWorkspace() }),
-                        decorationBox = { inner ->
-                            Box(contentAlignment = Alignment.CenterStart) {
-                                if (addWorkspacePath.isEmpty()) {
-                                    Text("Host 目录绝对路径，例如 /home/user/project", color = palette.textTertiary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (addWorkspaceBrowse) {
+                    val listing = addWorkspaceBrowseListing
+                    Text("选择 Host 目录", color = palette.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (listing != null && listing.crumbs.size > 1) {
+                            Text(
+                                "上一级",
+                                color = palette.accent,
+                                fontSize = 13.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !addWorkspaceBrowseLoading) { openDirectory(listing.crumbs[listing.crumbs.size - 2].path) }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(
+                            listing?.path ?: addWorkspaceBrowsePath ?: "Home",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (listing != null) {
+                            Text(
+                                "刷新",
+                                color = palette.accent,
+                                fontSize = 12.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !addWorkspaceBrowseLoading) { reloadDirectory() }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    addWorkspaceBrowseError?.takeIf { it.isNotBlank() }?.let { message ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(message, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    if (addWorkspaceBrowseLoading) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OngoingSpinner(color = palette.accent, size = 14.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在读取目录…", color = palette.textTertiary, fontSize = 12.sp)
+                        }
+                    }
+                    if (listing != null) {
+                        val visibleEntries = listing.entries.filter { addWorkspaceShowHidden || !it.hidden }
+                        Spacer(Modifier.height(6.dp))
+                        if (visibleEntries.isEmpty()) {
+                            Text("此目录没有子文件夹", color = palette.textTertiary, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(vertical = 6.dp))
+                        } else {
+                            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 210.dp)) {
+                                items(visibleEntries, key = { it.path }) { entry ->
+                                    Row(
+                                        Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(10.dp))
+                                            .clickable(enabled = !addWorkspaceBrowseLoading) { openDirectory(entry.path) }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            painterResource(R.drawable.lucide_ic_folder),
+                                            contentDescription = null,
+                                            tint = palette.textSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            entry.name,
+                                            color = palette.textPrimary,
+                                            fontSize = 14.sp,
+                                            lineHeight = 20.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
                                 }
-                                inner()
                             }
-                        },
-                    )
-                }
-                if (addWorkspaceBusy) {
+                        }
+                        if (listing.entries.any { it.hidden }) {
+                            Text(
+                                if (addWorkspaceShowHidden) "隐藏隐藏文件夹" else "显示隐藏文件夹",
+                                color = palette.accent,
+                                fontSize = 12.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable { addWorkspaceShowHidden = !addWorkspaceShowHidden }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                            )
+                        }
+                        if (listing.truncated) {
+                            Text("目录内容较多，仅显示前部分。", color = palette.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        if (addWorkspaceNewFolderOpen) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(12.dp))
+                                        .background(palette.inputMajor)
+                                        .border(1.dp, palette.borderL4, RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    BasicTextField(
+                                        value = addWorkspaceNewFolderName,
+                                        onValueChange = { addWorkspaceNewFolderName = it; addWorkspaceNewFolderError = null },
+                                        modifier = Modifier.fillMaxWidth().focusRequester(addWorkspaceNewFolderFocus),
+                                        singleLine = true,
+                                        enabled = !addWorkspaceNewFolderBusy,
+                                        textStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, color = palette.textPrimary),
+                                        cursorBrush = SolidColor(palette.accent),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { submitNewFolder() }),
+                                        decorationBox = { inner ->
+                                            Box(contentAlignment = Alignment.CenterStart) {
+                                                if (addWorkspaceNewFolderName.isEmpty()) {
+                                                    Text("新文件夹名称", color = palette.textTertiary, fontSize = 14.sp, maxLines = 1)
+                                                }
+                                                inner()
+                                            }
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                DrawerButton(
+                                    text = "创建",
+                                    onClick = { submitNewFolder() },
+                                    primary = true,
+                                    enabled = !addWorkspaceNewFolderBusy && addWorkspaceNewFolderName.trim().isNotEmpty(),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                DrawerButton(
+                                    text = "取消",
+                                    onClick = {
+                                        if (!addWorkspaceNewFolderBusy) {
+                                            addWorkspaceNewFolderOpen = false
+                                            addWorkspaceNewFolderError = null
+                                        }
+                                    },
+                                    enabled = !addWorkspaceNewFolderBusy,
+                                )
+                            }
+                            if (addWorkspaceNewFolderBusy) {
+                                Spacer(Modifier.height(6.dp))
+                                Text("正在创建文件夹…", color = palette.textTertiary, fontSize = 12.sp)
+                            }
+                            addWorkspaceNewFolderError?.takeIf { it.isNotBlank() }?.let { message ->
+                                Spacer(Modifier.height(6.dp))
+                                Text(message, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp)
+                            }
+                        } else {
+                            Text(
+                                "新建文件夹",
+                                color = palette.accent,
+                                fontSize = 13.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable { startNewFolder() }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                    if (addWorkspaceBusy) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("正在添加工作区…", color = palette.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    addWorkspaceError?.takeIf { it.isNotBlank() }?.let { message ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(message, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        DrawerButton(
+                            text = "取消",
+                            onClick = {
+                                if (!addWorkspaceBusy && !addWorkspaceNewFolderBusy) {
+                                    addWorkspaceOpen = false
+                                    addWorkspaceError = null
+                                    addWorkspaceBrowse = false
+                                    addWorkspaceBrowseError = null
+                                    addWorkspaceNewFolderOpen = false
+                                    addWorkspaceNewFolderError = null
+                                }
+                            },
+                            enabled = !addWorkspaceBusy && !addWorkspaceNewFolderBusy,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        DrawerButton(
+                            text = "使用此目录",
+                            onClick = { listing?.path?.let { submitAddWorkspace(it) } },
+                            primary = true,
+                            enabled = !addWorkspaceBusy && !addWorkspaceNewFolderBusy && !addWorkspaceBrowseLoading &&
+                                !(listing?.path.isNullOrBlank()),
+                        )
+                    }
+                } else {
+                    Text("添加工作区", color = palette.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(8.dp))
-                    Text("正在添加工作区…", color = palette.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
-                }
-                addWorkspaceError?.takeIf { it.isNotBlank() }?.let { message ->
-                    Spacer(Modifier.height(8.dp))
-                    Text(message, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp)
-                }
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    DrawerButton(
-                        text = "取消",
-                        onClick = { if (!addWorkspaceBusy) { addWorkspaceOpen = false; addWorkspaceError = null } },
-                        enabled = !addWorkspaceBusy,
+                    Text(
+                        "输入 Host 上已存在的目录绝对路径，或浏览 Host 目录选择；工作区会显示在侧栏，并可在其中新建会话。",
+                        color = palette.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
                     )
-                    Spacer(Modifier.width(8.dp))
-                    DrawerButton(
-                        text = "添加",
-                        onClick = { submitAddWorkspace() },
-                        primary = true,
-                        enabled = !addWorkspaceBusy && addWorkspacePath.trim().isNotEmpty(),
+                    Spacer(Modifier.height(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.inputMajor)
+                            .border(1.dp, palette.borderL4, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        BasicTextField(
+                            value = addWorkspacePath,
+                            onValueChange = { addWorkspacePath = it; addWorkspaceError = null },
+                            modifier = Modifier.fillMaxWidth().focusRequester(addWorkspaceFocus),
+                            singleLine = true,
+                            enabled = !addWorkspaceBusy,
+                            textStyle = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, color = palette.textPrimary),
+                            cursorBrush = SolidColor(palette.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submitAddWorkspace() }),
+                            decorationBox = { inner ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (addWorkspacePath.isEmpty()) {
+                                        Text("Host 目录绝对路径，例如 /home/user/project", color = palette.textTertiary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    inner()
+                                }
+                            },
+                        )
+                    }
+                    Text(
+                        "浏览 Host 目录",
+                        color = palette.accent,
+                        fontSize = 13.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !addWorkspaceBusy) {
+                                addWorkspaceBrowse = true
+                                addWorkspaceBrowsePath = null
+                                addWorkspaceBrowseListing = null
+                                addWorkspaceBrowseError = null
+                                addWorkspaceShowHidden = false
+                                addWorkspaceNewFolderOpen = false
+                                addWorkspaceNewFolderName = ""
+                                addWorkspaceNewFolderError = null
+                                addWorkspaceBrowseReload++
+                            }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
                     )
+                    if (addWorkspaceBusy) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("正在添加工作区…", color = palette.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    addWorkspaceError?.takeIf { it.isNotBlank() }?.let { message ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(message, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        DrawerButton(
+                            text = "取消",
+                            onClick = {
+                                if (!addWorkspaceBusy) {
+                                    addWorkspaceOpen = false
+                                    addWorkspaceError = null
+                                    addWorkspaceBrowse = false
+                                    addWorkspaceBrowseError = null
+                                }
+                            },
+                            enabled = !addWorkspaceBusy,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        DrawerButton(
+                            text = "添加",
+                            onClick = { submitAddWorkspace() },
+                            primary = true,
+                            enabled = !addWorkspaceBusy && addWorkspacePath.trim().isNotEmpty(),
+                        )
+                    }
                 }
             }
         }
