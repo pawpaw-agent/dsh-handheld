@@ -41,6 +41,8 @@ Android 不允许覆盖安装，必须先卸载旧版（已保存的连接配置
 | Compose / activity-compose / coroutines | Apache-2.0 | Gradle 依赖 |
 | JNA (`net.java.dev.jna:jna`) | Apache-2.0 / LGPL-2.1 双许可 | Gradle 依赖 |
 | `com.github.termux.termux-app:terminal-emulator:0.118.1` | Apache-2.0 | Gradle 依赖（JitPack，仅纯 Java VT 状态机；`libtermux.so` 已从 APK 排除，不引入 `termux-shared`/GPL-only 文件/本地 PTY）；许可证文本见 `android/app/src/main/assets/licenses/Termux-terminal-emulator-Apache-2.0.txt` |
+| `org.jsoup:jsoup:1.21.2` | MIT | Gradle 依赖（HTML 预览白名单静态净化） |
+| `com.caverock:androidsvg-aar:1.4` | Apache-2.0 | Gradle 依赖（SVG 预览） |
 | Rust 核心及其 crates | 本项目 GPL-3.0；第三方 crates 各自声明 | `rust/Cargo.lock`、`libdsh_core.so` |
 
 电脑上的 dsh web **不在 APK 里**：App 通过 Rust SSH 隧道 + Remote API 访问它，**不再用 WebView 加载网页**（WebView 降级壳已于 2026-12-18 整体移除）。

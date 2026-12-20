@@ -191,6 +191,9 @@ dependencies {
     implementation("com.mikepenz:multiplatform-markdown-renderer-m3:0.46.0")
     implementation("com.mikepenz:multiplatform-markdown-renderer-code:0.46.0")
     implementation("dev.snipme:highlights:1.2.0")
+    // 文件预览渲染器：HTML 静态净化（MIT）与 SVG 矢量渲染（Apache-2.0）。
+    implementation("org.jsoup:jsoup:1.21.2")
+    implementation("com.caverock:androidsvg-aar:1.4")
     // 终端 VT 状态机（Apache-2.0，Termux terminal-emulator 0.118.1，JitPack）：只用纯 Java 的
     // `TerminalEmulator` / `TerminalBuffer` 解析 ANSI（SGR/光标/清屏/scrollback/备用屏），屏幕由
     // Compose Canvas 自绘。不启动本地 PTY、不调用 `TerminalSession`/JNI；打包时排除 libtermux.so。

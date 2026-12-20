@@ -1,5 +1,7 @@
 package com.dshhandheld.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -212,6 +214,7 @@ private sealed interface PreviewState {
         val moreError: String? = null,
     ) : PreviewState
     data class Image(val bitmap: Bitmap) : PreviewState
+    data class Pdf(val file: File) : PreviewState
     data class Binary(val message: String) : PreviewState
     data class Failed(val message: String) : PreviewState
 }
@@ -1557,17 +1560,110 @@ private fun NativeFilePreviewContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val displayName = remember(path) { basenameOf(path) }
-    val kind = remember(displayName) { previewKindFor(displayName) }
+    val renderers = remember(displayName) { fileRenderersFor(displayName) }
+    var renderer by remember(path) { mutableStateOf(defaultFileRenderer(displayName)) }
+    var loadedRenderer by remember(path) { mutableStateOf<FileRenderer?>(null) }
     var state by remember(path) { mutableStateOf<PreviewState>(PreviewState.Loading) }
     var reloadTick by remember(path) { mutableIntStateOf(0) }
+    var rendererMenuOpen by remember(path) { mutableStateOf(false) }
+    var moreOpen by remember(path) { mutableStateOf(false) }
+    var wrap by remember(path) { mutableStateOf(true) }
+    var autoRefresh by remember(path) { mutableStateOf(true) }
+    var markdownLightbox by remember(path) { mutableStateOf<MarkdownLightboxImage?>(null) }
+    val imageContext = remember(activity, sessionId, path) {
+        MarkdownImageContext(
+            activity = activity,
+            sessionId = sessionId,
+            cwd = parentDirPath(path),
+            home = "",
+            onOpenImage = { bitmap, alt -> markdownLightbox = MarkdownLightboxImage(bitmap, alt) },
+        )
+    }
 
-    LaunchedEffect(sessionId, path, reloadTick) {
-        state = PreviewState.Loading
+    fun copyText(text: String) {
+        runCatching {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            manager?.setPrimaryClip(ClipData.newPlainText(displayName, text))
+            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+        }.onFailure { Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show() }
+    }
+
+    fun downloadPreview() {
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, path, context) }
+                val saved = withContext(Dispatchers.IO) { NativeFileStore.saveToDownloads(context, file, displayName) }
+                Toast.makeText(context, "已保存到 " + saved, Toast.LENGTH_SHORT).show()
+                moreOpen = false
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Toast.makeText(context, friendlyFileError(t.message, "保存失败"), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun copyPreviewImage() {
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, path, context) }
+                val ok = withContext(Dispatchers.IO) { NativeFileStore.copyImageToClipboard(context, file, displayName) }
+                Toast.makeText(context, if (ok) "已复制图片" else "复制图片失败", Toast.LENGTH_SHORT).show()
+                if (ok) moreOpen = false
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Toast.makeText(context, friendlyFileError(t.message, "复制图片失败"), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // 同一 renderer 的自动/手动刷新保留旧内容直到新结果回来，正文滚动位置因此不丢；
+    // 切换 renderer 才回到 Loading（数据形态可能不同：文本页/位图/PDF 文件）。
+    LaunchedEffect(sessionId, path, reloadTick, renderer) {
+        if (loadedRenderer != renderer) {
+            loadedRenderer = renderer
+            state = PreviewState.Loading
+        }
         try {
-            state = withContext(Dispatchers.IO) { loadPreview(activity, sessionId, path, displayName, kind, context) }
+            state = withContext(Dispatchers.IO) { loadPreview(activity, sessionId, path, displayName, renderer, context) }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             state = PreviewState.Failed(friendlyFileError(t.message, "读取失败"))
+        }
+    }
+
+    // 预览页自动刷新（workspaceFiles/changes）：文件变更 150ms 防抖后重新读取；失败静默退避。
+    LaunchedEffect(sessionId, path, autoRefresh, activity.clientGeneration) {
+        if (!autoRefresh) return@LaunchedEffect
+        var backoff = 1_000L
+        while (isActive) {
+            var stream: DshStream? = null
+            try {
+                stream = activity.openWorkspaceFilesChanges(sessionId, path)
+                while (isActive) {
+                    val event = stream.next(500)
+                    when (event) {
+                        is DshStreamEvent.Timeout -> Unit
+                        is DshStreamEvent.Item -> {
+                            if (parseWorkspaceFileWatchFrame(event.valueJson) is WorkspaceFileWatchFrame.Changed) {
+                                delay(150)
+                                withContext(Dispatchers.Main) { reloadTick++ }
+                            }
+                        }
+                        is DshStreamEvent.Error -> throw IllegalStateException(event.code + ": " + event.message)
+                        DshStreamEvent.End, DshStreamEvent.Closed -> break
+                    }
+                }
+                backoff = 1_000L
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // 自动刷新失败不影响预览；下次手动重试或稍后自动重连。
+            } finally {
+                runCatching { stream?.shutdown() }
+            }
+            if (!isActive) break
+            delay(backoff)
+            backoff = (backoff * 2).coerceAtMost(10_000L)
         }
     }
 
@@ -1608,33 +1704,95 @@ private fun NativeFilePreviewContent(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(p.bgBase).testTag("native-file-preview")) {
-        PreviewHeader(
-            onBack = onClose,
-            onReload = onReload,
-            reloadEnabled = state != PreviewState.Loading,
-        )
-        FilesHairline(p.borderL2)
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            when (val s = state) {
-                PreviewState.Loading -> FilesLoadingState("正在读取…")
-                is PreviewState.Failed -> FilesErrorState(s.message) { reloadTick++ }
-                is PreviewState.Image -> Box(
-                    modifier = Modifier.fillMaxSize().padding(12.dp)
-                        .clip(RoundedCornerShape(16.dp)).background(p.bgSidebar),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        bitmap = s.bitmap.asImageBitmap(),
-                        contentDescription = displayName,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().padding(6.dp),
-                    )
+    Box(modifier.fillMaxSize().background(p.bgBase).testTag("native-file-preview")) {
+        Column(Modifier.fillMaxSize()) {
+            PreviewHeader(
+                onBack = onClose,
+                onReload = onReload,
+                reloadEnabled = state != PreviewState.Loading,
+                showRendererMenu = renderers.size > 1,
+                onRendererMenu = { rendererMenuOpen = true },
+                onMore = { moreOpen = true },
+            )
+            FilesHairline(p.borderL2)
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when (val s = state) {
+                    PreviewState.Loading -> FilesLoadingState("正在读取…")
+                    is PreviewState.Failed -> FilesErrorState(s.message) { reloadTick++ }
+                    is PreviewState.Image -> ImagePreviewBody(s.bitmap, displayName)
+                    is PreviewState.Pdf -> PdfPreviewBody(s.file, reloadTick)
+                    is PreviewState.Binary -> BinaryPreviewBody(displayName = displayName, message = s.message)
+                    is PreviewState.Text -> when (renderer) {
+                        FileRenderer.CODE -> CodePreviewBody(
+                            text = s.text,
+                            languageName = previewLanguageLabel(displayName),
+                            syntax = previewSyntaxLanguage(displayName),
+                            eof = s.eof,
+                            loadingMore = s.loadingMore,
+                            moreError = s.moreError,
+                            onLoadMore = onLoadMore,
+                            wrap = wrap,
+                        )
+                        FileRenderer.MARKDOWN -> MarkdownPreviewBody(
+                            text = s.text,
+                            imageContext = imageContext,
+                            eof = s.eof,
+                            loadingMore = s.loadingMore,
+                            moreError = s.moreError,
+                            onLoadMore = onLoadMore,
+                        )
+                        FileRenderer.CSV -> CsvPreviewBody(
+                            text = s.text,
+                            delimiter = csvDelimiterFor(displayName),
+                            eof = s.eof,
+                            loadingMore = s.loadingMore,
+                            moreError = s.moreError,
+                            onLoadMore = onLoadMore,
+                        )
+                        FileRenderer.HTML -> HtmlPreviewBody(
+                            html = s.text,
+                            eof = s.eof,
+                            loadingMore = s.loadingMore,
+                            moreError = s.moreError,
+                            onLoadMore = onLoadMore,
+                        )
+                        FileRenderer.SVG -> SvgPreviewBody(text = s.text, displayName = displayName)
+                        else -> TextPreviewBody(state = s, code = false, onLoadMore = onLoadMore)
+                    }
                 }
-                is PreviewState.Binary -> BinaryPreviewBody(displayName = displayName, message = s.message)
-                is PreviewState.Text -> TextPreviewBody(state = s, code = kind == PreviewKind.CODE, onLoadMore = onLoadMore)
             }
         }
+    }
+
+    markdownLightbox?.let { image ->
+        ImageLightboxDialog(
+            bitmap = image.bitmap,
+            alt = image.alt,
+            loading = false,
+            onDismiss = { markdownLightbox = null },
+        )
+    }
+    if (rendererMenuOpen) {
+        PreviewRendererDialog(
+            renderers = renderers,
+            selected = renderer,
+            onSelect = { renderer = it },
+            onDismiss = { rendererMenuOpen = false },
+        )
+    }
+    if (moreOpen) {
+        PreviewMoreDialog(
+            state = state,
+            renderer = renderer,
+            wrap = wrap,
+            autoRefresh = autoRefresh,
+            onWrapChange = { wrap = it },
+            onAutoRefreshChange = { autoRefresh = it },
+            onCopyText = { (state as? PreviewState.Text)?.text?.let { copyText(it) } },
+            onCopyImage = { copyPreviewImage() },
+            onDownload = { downloadPreview() },
+            onDismiss = { moreOpen = false },
+        )
     }
 }
 
@@ -1643,6 +1801,9 @@ private fun PreviewHeader(
     onBack: () -> Unit,
     onReload: () -> Unit,
     reloadEnabled: Boolean,
+    showRendererMenu: Boolean,
+    onRendererMenu: () -> Unit,
+    onMore: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(start = 2.dp, end = 4.dp),
@@ -1650,7 +1811,118 @@ private fun PreviewHeader(
     ) {
         FilesIconAction(R.drawable.lucide_ic_chevron_left, "返回", onBack)
         Spacer(Modifier.weight(1f))
+        if (showRendererMenu) {
+            FilesIconAction(R.drawable.lucide_ic_file_text, "切换预览方式", onRendererMenu)
+        }
         FilesIconAction(R.drawable.lucide_ic_refresh_cw, "重新读取", onReload, enabled = reloadEnabled)
+        FilesIconAction(R.drawable.lucide_ic_ellipsis, "更多", onMore)
+    }
+}
+
+@Composable
+private fun PreviewRendererDialog(
+    renderers: List<FileRenderer>,
+    selected: FileRenderer,
+    onSelect: (FileRenderer) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2)
+                .border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Text("预览方式", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(8.dp))
+            renderers.forEach { option ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelect(option); onDismiss() }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (option == selected) {
+                        Icon(painterResource(R.drawable.lucide_ic_check), contentDescription = "已选", tint = p.accent, modifier = Modifier.size(18.dp))
+                    } else {
+                        Spacer(Modifier.width(18.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(option.label, color = if (option == selected) p.textPrimary else p.textSecondary, fontSize = 14.sp, fontWeight = if (option == selected) FontWeight.Medium else FontWeight.Normal)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            MobButton("取消", onClick = onDismiss, primary = false, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun PreviewMoreDialog(
+    state: PreviewState,
+    renderer: FileRenderer,
+    wrap: Boolean,
+    autoRefresh: Boolean,
+    onWrapChange: (Boolean) -> Unit,
+    onAutoRefreshChange: (Boolean) -> Unit,
+    onCopyText: () -> Unit,
+    onCopyImage: () -> Unit,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2)
+                .border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Text("更多", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            if (state is PreviewState.Text) {
+                PreviewOptionRow("复制内容", R.drawable.lucide_ic_copy, onClick = { onCopyText(); onDismiss() })
+            }
+            if (renderer == FileRenderer.CODE) {
+                PreviewSwitchRow("自动换行", "代码超出宽度时自动换行", wrap, onWrapChange)
+            }
+            PreviewSwitchRow("自动刷新", "文件变化时重新读取预览", autoRefresh, onAutoRefreshChange)
+            if (renderer == FileRenderer.IMAGE) {
+                PreviewOptionRow("复制图片", R.drawable.lucide_ic_copy, onClick = onCopyImage)
+                PreviewOptionRow("下载到本机", R.drawable.lucide_ic_download, onClick = onDownload)
+            }
+            if (renderer == FileRenderer.PDF) {
+                PreviewOptionRow("下载到本机", R.drawable.lucide_ic_download, onClick = onDownload)
+            }
+            Spacer(Modifier.height(8.dp))
+            MobButton("关闭", onClick = onDismiss, primary = false, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun PreviewOptionRow(label: String, iconRes: Int, onClick: () -> Unit) {
+    val p = LocalDshPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(iconRes), contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(label, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun PreviewSwitchRow(label: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val p = LocalDshPalette.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        MobileSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -1985,10 +2257,10 @@ private fun loadPreview(
     sessionId: String,
     path: String,
     displayName: String,
-    kind: PreviewKind,
+    renderer: FileRenderer,
     context: Context,
-): PreviewState = when (kind) {
-    PreviewKind.IMAGE -> {
+): PreviewState = when (renderer) {
+    FileRenderer.IMAGE -> {
         try {
             val file = downloadToCache(activity, sessionId, path, context)
             val bitmap = decodeImageFile(file)
@@ -1999,7 +2271,16 @@ private fun loadPreview(
             PreviewState.Failed(friendlyFileError(t.message, "读取失败"))
         }
     }
-    PreviewKind.BINARY -> PreviewState.Binary(binaryHint(displayName, null))
+    FileRenderer.PDF -> {
+        try {
+            val file = downloadToCache(activity, sessionId, path, context)
+            PreviewState.Pdf(file)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            PreviewState.Failed(friendlyFileError(t.message, "读取失败"))
+        }
+    }
+    FileRenderer.BINARY -> PreviewState.Binary(binaryHint(displayName, null))
     else -> {
         try {
             val page = parseTextPage(activity.readWorkspaceText(sessionId, path, 1, TEXT_PAGE_LINES))
