@@ -3,6 +3,7 @@ package com.dshhandheld.protocol
 import java.io.Closeable
 import java.io.File
 import com.dshhandheld.diag.DiagLog
+import uniffi.dsh_core.RetrySnapshot
 import uniffi.dsh_core.SshAuth
 import uniffi.dsh_core.TokenFetchOutcome
 import uniffi.dsh_core.TunnelEvent
@@ -12,13 +13,12 @@ import uniffi.dsh_core.TunnelManager
  * SSH 本地端口转发 —— Rust 核心 [TunnelManager] 的薄封装。
  *
  * 连接/认证/本地转发/健康探针/重连退避/看门狗状态机全部在 Rust（rust/dsh-core/src/tunnel.rs）：
- * - 单次尝试最多 3 轮（[TunnelManager] 内部常量）
- * - 健康探针每 30s 一次（真 HTTP 请求），连续 4 次失败后重建
- * - 重建失败后按 5s / 15s / 45s 退避
+ * - 每次拨号最多 3 轮；初始失败后 Rust 继续自动重试（5s→15s→30s→60s→120s→300s，40 次上限）
+ * - 健康探针每 30s 一次（真 HTTP 请求），连续 4 次失败后重建；稳态重连按 5s / 15s / 45s 退避
  * - `nudgeNow()` 清零失败计数并立即打断退避睡眠
  *
  * Kotlin 只做两件事：启动 Rust 监督器，并把 Rust 事件队列转成 [onStateChange] /
- * [onLocalBaseChanged] 回调（事件泵线程，500ms 轮询）。
+ * [onLocalBaseChanged] / [onRetryEvent] 回调（事件泵线程，500ms 轮询）。
  *
  * 本地端口候选（[PORT_CANDIDATES]）默认 3080，被占用时退到 13080；端口稳定关系到 WebView
  * origin / cookie / localStorage 的连续性。
@@ -66,6 +66,9 @@ class SshTunnel(
 
     /** 每次收到 Base 事件都调用（含同端口重连，changed=false）；用于同步事件流生命周期。 */
     @Volatile var onBaseUpdated: ((String) -> Unit)? = null
+
+    /** Rust 初始自动重试状态（由 Rust TunnelManager 驱动并持久重试，Kotlin 只做 UI 适配）。 */
+    @Volatile var onRetryEvent: ((RetrySnapshot) -> Unit)? = null
 
     @Volatile private var closed = false
     @Volatile private var started = false
@@ -117,6 +120,10 @@ class SshTunnel(
                     runCatching { onStateChange?.invoke(state) }
                         .onFailure { DiagLog.w(TAG, "onStateChange failed: ${it.message}") }
                 }
+                is TunnelEvent.Retry -> {
+                    runCatching { onRetryEvent?.invoke(event.snapshot) }
+                        .onFailure { DiagLog.w(TAG, "onRetryEvent failed: ${it.message}") }
+                }
                 is TunnelEvent.Base -> {
                     localBaseUrl = event.base
                     runCatching { onBaseUpdated?.invoke(event.base) }
@@ -129,6 +136,12 @@ class SshTunnel(
                 TunnelEvent.BaseCleared -> localBaseUrl = null
             }
         }
+    }
+
+    /** 当前 Rust 初始重试快照（Waiting/Dialing 时有值，成功/耗尽/关闭后 null）；供 DshApp 同步首次失败状态。 */
+    fun retrySnapshot(): RetrySnapshot? {
+        if (closed) return null
+        return runCatching { manager.retrySnapshot() }.getOrNull()
     }
 
     /** 隧道是否可用：监督器存活且真流量探针（HTTP GET /）拿到状态行。阻塞最长约 8s，须后台调用。 */

@@ -809,6 +809,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_tunnelmanager_nudge_now(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_tunnelmanager_policy(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_tunnelmanager_retry_snapshot(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_tunnelmanager_shutdown(
     ): Int
     external fun uniffi_dsh_core_checksum_method_tunnelmanager_start(
@@ -934,6 +938,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_tunnelmanager_nudge_now(`ptr`: Long,uniffi_out_err: Pointer,
     ): Unit
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_policy(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_tunnelmanager_retry_snapshot(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_tunnelmanager_shutdown(`ptr`: Long,uniffi_out_err: Pointer,
     ): Unit
     external fun uniffi_dsh_core_fn_method_tunnelmanager_start(`ptr`: Long,uniffi_out_err: Pointer,
@@ -1173,6 +1181,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_tunnelmanager_nudge_now() and 0xFFFF) != 25045) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_tunnelmanager_policy() and 0xFFFF) != 40769) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_tunnelmanager_retry_snapshot() and 0xFFFF) != 16165) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_tunnelmanager_shutdown() and 0xFFFF) != 45437) {
@@ -3008,6 +3022,16 @@ public interface TunnelManagerInterface {
 
     fun `nudgeNow`()
 
+    /**
+     * Current retry/probe policy (defaults match the device-tuned values; exposed for diagnostics/tests).
+     */
+    fun `policy`(): TunnelPolicy
+
+    /**
+     * Current initial-retry snapshot; Some only while Waiting/Dialing.
+     */
+    fun `retrySnapshot`(): RetrySnapshot?
+
     fun `shutdown`()
 
     /**
@@ -3252,6 +3276,38 @@ open class TunnelManager: Disposable, AutoCloseable, TunnelManagerInterface
 
 
 
+
+    /**
+     * Current retry/probe policy (defaults match the device-tuned values; exposed for diagnostics/tests).
+     */override fun `policy`(): TunnelPolicy {
+            return FfiConverterTypeTunnelPolicy.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_tunnelmanager_policy(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Current initial-retry snapshot; Some only while Waiting/Dialing.
+     */override fun `retrySnapshot`(): RetrySnapshot? {
+            return FfiConverterOptionalTypeRetrySnapshot.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_tunnelmanager_retry_snapshot(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
     override fun `shutdown`()
         =
     callWithHandle {
@@ -3320,6 +3376,65 @@ public object FfiConverterTypeTunnelManager: FfiConverter<TunnelManager, Long> {
 
 
 
+data class RetrySnapshot (
+    var `phase`: RetryPhase
+    ,
+    /**
+     * 1-based automatic retry attempt number.
+     */
+    var `attempt`: kotlin.Int
+    ,
+    /**
+     * Remaining wait before the next retry; 0 while dialing or terminal.
+     */
+    var `nextInMs`: kotlin.Int
+    ,
+    var `lastError`: kotlin.String?
+    ,
+    var `base`: kotlin.String?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRetrySnapshot: FfiConverterRustBuffer<RetrySnapshot> {
+    override fun read(buf: ByteBuffer): RetrySnapshot {
+        return RetrySnapshot(
+            FfiConverterTypeRetryPhase.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RetrySnapshot) = (
+            FfiConverterTypeRetryPhase.allocationSize(value.`phase`) +
+            FfiConverterInt.allocationSize(value.`attempt`) +
+            FfiConverterInt.allocationSize(value.`nextInMs`) +
+            FfiConverterOptionalString.allocationSize(value.`lastError`) +
+            FfiConverterOptionalString.allocationSize(value.`base`)
+    )
+
+    override fun write(value: RetrySnapshot, buf: ByteBuffer) {
+            FfiConverterTypeRetryPhase.write(value.`phase`, buf)
+            FfiConverterInt.write(value.`attempt`, buf)
+            FfiConverterInt.write(value.`nextInMs`, buf)
+            FfiConverterOptionalString.write(value.`lastError`, buf)
+            FfiConverterOptionalString.write(value.`base`, buf)
+    }
+}
+
+
+
 data class TokenFetchOutcome (
     var `candidateCount`: kotlin.UInt
     ,
@@ -3369,6 +3484,73 @@ public object FfiConverterTypeTokenFetchOutcome: FfiConverterRustBuffer<TokenFet
             FfiConverterBoolean.write(value.`verified`, buf)
             FfiConverterSequenceString.write(value.`statuses`, buf)
             FfiConverterOptionalString.write(value.`token`, buf)
+    }
+}
+
+
+
+/**
+ * Retry/probe policy shared by the steady supervisor and the initial-failure retry loop.
+ * Defaults equal the previous device-tuned constants/Kotlin DshApp backoff schedule.
+ */
+data class TunnelPolicy (
+    var `attemptsPerDial`: kotlin.Int
+    ,
+    var `probeIntervalMs`: kotlin.Int
+    ,
+    var `probeRetryMs`: kotlin.Int
+    ,
+    var `probeMissLimit`: kotlin.Int
+    ,
+    var `steadyBackoffMs`: List<kotlin.Int>
+    ,
+    var `initialBackoffMs`: List<kotlin.Int>
+    ,
+    var `initialMaxAttempts`: kotlin.Int
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTunnelPolicy: FfiConverterRustBuffer<TunnelPolicy> {
+    override fun read(buf: ByteBuffer): TunnelPolicy {
+        return TunnelPolicy(
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterSequenceInt.read(buf),
+            FfiConverterSequenceInt.read(buf),
+            FfiConverterInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TunnelPolicy) = (
+            FfiConverterInt.allocationSize(value.`attemptsPerDial`) +
+            FfiConverterInt.allocationSize(value.`probeIntervalMs`) +
+            FfiConverterInt.allocationSize(value.`probeRetryMs`) +
+            FfiConverterInt.allocationSize(value.`probeMissLimit`) +
+            FfiConverterSequenceInt.allocationSize(value.`steadyBackoffMs`) +
+            FfiConverterSequenceInt.allocationSize(value.`initialBackoffMs`) +
+            FfiConverterInt.allocationSize(value.`initialMaxAttempts`)
+    )
+
+    override fun write(value: TunnelPolicy, buf: ByteBuffer) {
+            FfiConverterInt.write(value.`attemptsPerDial`, buf)
+            FfiConverterInt.write(value.`probeIntervalMs`, buf)
+            FfiConverterInt.write(value.`probeRetryMs`, buf)
+            FfiConverterInt.write(value.`probeMissLimit`, buf)
+            FfiConverterSequenceInt.write(value.`steadyBackoffMs`, buf)
+            FfiConverterSequenceInt.write(value.`initialBackoffMs`, buf)
+            FfiConverterInt.write(value.`initialMaxAttempts`, buf)
     }
 }
 
@@ -3752,6 +3934,54 @@ public object FfiConverterTypeDshStreamEvent : FfiConverterRustBuffer<DshStreamE
 
 
 
+
+enum class RetryPhase {
+
+    /**
+     * Waiting for the next automatic retry (`next_in_ms` is the remaining delay).
+     */
+    WAITING,
+    /**
+     * A retry dial is in progress (`next_in_ms = 0`).
+     */
+    DIALING,
+    /**
+     * An initial-failure retry dial succeeded; `base` is the live local base URL.
+     */
+    SUCCEEDED,
+    /**
+     * The initial retry sequence reached `initial_max_attempts` without success.
+     */
+    EXHAUSTED;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRetryPhase: FfiConverterRustBuffer<RetryPhase> {
+    override fun read(buf: ByteBuffer) = try {
+        RetryPhase.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: RetryPhase) = 4UL
+
+    override fun write(value: RetryPhase, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
 sealed class SshAuth {
 
     data class Password(
@@ -4054,6 +4284,18 @@ sealed class TunnelEvent {
     object BaseCleared : TunnelEvent()
 
 
+    /**
+     * Initial-failure automatic retry progress; owned by Rust (Kotlin only maps it to UI).
+     */
+    data class Retry(
+        val `snapshot`: uniffi.dsh_core.RetrySnapshot) : TunnelEvent()
+
+    {
+
+
+        companion object
+    }
+
 
 
 
@@ -4078,6 +4320,9 @@ public object FfiConverterTypeTunnelEvent : FfiConverterRustBuffer<TunnelEvent>{
                 FfiConverterBoolean.read(buf),
                 )
             3 -> TunnelEvent.BaseCleared
+            4 -> TunnelEvent.Retry(
+                FfiConverterTypeRetrySnapshot.read(buf),
+                )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -4104,6 +4349,13 @@ public object FfiConverterTypeTunnelEvent : FfiConverterRustBuffer<TunnelEvent>{
                 4UL
             )
         }
+        is TunnelEvent.Retry -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeRetrySnapshot.allocationSize(value.`snapshot`)
+            )
+        }
     }
 
     override fun write(value: TunnelEvent, buf: ByteBuffer) {
@@ -4121,6 +4373,11 @@ public object FfiConverterTypeTunnelEvent : FfiConverterRustBuffer<TunnelEvent>{
             }
             is TunnelEvent.BaseCleared -> {
                 buf.putInt(3)
+                Unit
+            }
+            is TunnelEvent.Retry -> {
+                buf.putInt(4)
+                FfiConverterTypeRetrySnapshot.write(value.`snapshot`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -4253,6 +4510,38 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeRetrySnapshot: FfiConverterRustBuffer<RetrySnapshot?> {
+    override fun read(buf: ByteBuffer): RetrySnapshot? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRetrySnapshot.read(buf)
+    }
+
+    override fun allocationSize(value: RetrySnapshot?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRetrySnapshot.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RetrySnapshot?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRetrySnapshot.write(value, buf)
         }
     }
 }

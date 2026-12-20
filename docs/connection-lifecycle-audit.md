@@ -66,12 +66,19 @@
 - **资源/Manifest**：删除 `RECORD_AUDIO`/`MODIFY_AUDIO_SETTINGS` 及语音相关注释；保留 `INTERNET`/`ACCESS_NETWORK_STATE`/`POST_NOTIFICATIONS`/`networkSecurityConfig`；FileProvider 保留（改用 `cache/shared` 给原生文件分享，`file_paths.xml` 由文件任务处理；MainActivity 拍照 capture 代码已删）。
 - **编译验证**：`:app:compileDebugKotlin` 在本任务改动范围内无报错（并行中的其它原生页文件若未就绪会产生无关错误，见集成报告）。
 
-## 当前所有权（2026-12-18 收口后）
+## 第七步已落地（初始失败自动重试迁入 Rust，2026-12-20）
+
+- **Rust**：`TunnelPolicy`（单次拨号 3 次 / 探针 30s、重试 5s、4 misses / 稳态 5-15-45s / 初始 5-15-30-60-120-300s、上限 40）作为唯一策略来源；`TunnelEvent::Retry` + `RetrySnapshot`（Waiting/Dialing/Succeeded/Exhausted、attempt、next_in_ms、last_error、base）+ `retry_snapshot()` 导出。`TunnelManager::start()` 首轮失败后保持 manager 存活并运行初始重试 supervisor；成功后转稳态 supervisor；Exhausted 后 `running=false` 等手动连接；`nudge_now()` 在初始等待中立即拨号并重置下一档为 5s。
+- **Kotlin**：删除 `DshApp` 的 `RETRY_*`/`retryTask`/`retryExecutor`/`retryEpoch` 与整个初始退避引擎；`ensureTunnel` 首轮失败时发布隧道对象并同步首个 Waiting 快照；`DshApp` 把 `RetrySnapshot` 映射为原有 `TunnelObserver.onRetryStateChanged/onAutoRetryConnected`；`SshTunnel` 转发 `TunnelEvent.Retry`；网络恢复只调用 `nudgeNow()`；`ConnectController` 在 Exhausted 时刷新失败提示。
+- **模拟器验证（12:53）**：关停测试 sshd 冷启动 → 界面「自动重试中 / 第 N 次重试」→ 5s、15s、30s 档依次触发；恢复 sshd 后回前台 nudge 立即跳过剩余 30s 等待，attempt=3 成功 → 事件流就绪 → 自动刷新 token → 打开原生页（NativeClientActivity topResumed）。
+- **未测**：40 次 Exhausted 实机路径、后台上网回调 nudge、进程被杀期间重试恢复；详见 `docs/known-issues.md` 第三批限制。
+
+## 当前所有权（2026-12-20 更新）
 
 | 职责 | 唯一所有者 | 说明 |
 |---|---|---|
 | SSH 建连 / 转发 / 真流量探针 / 稳态重连与退避 / nudge / 基址事件 | Rust `TunnelManager` | 每次拨号最多 3 次；稳态 5/15/45s 退避；`Base.changed` 跨清除记住上次基址 |
-| 初始失败后的自动重试序列（6 档 / 40 次 / 倒计时 / 取消） | Kotlin `DshApp` | 失败 manager 已关闭，此阶段不与 Rust supervisor 并发；后续可迁入 Rust |
+| 初始失败后的自动重试序列（6 档 / 40 次 / 倒计时 / 取消） | Rust `TunnelManager`（`TunnelPolicy` + `Retry` 事件/快照） | Kotlin `DshApp` 只把 `RetrySnapshot` 映射成 `TunnelObserver` 状态；失败 manager 保持存活；耗尽后 `running=false` 等手动重连 |
 | 回前台 / 网络恢复触发 | Rust nudge（`DshApp` 转发） | `MainActivity.onResume` 保留 nudge + `syncEventsClient()`；原生页回前台 nudge 由原生页接入；不再自跑探针/强制重建 |
 | Token 刷新 | `DshApp.refreshLaunchToken` | 唯一入口；`TokenFetcher` 同步串行 + 真实 `remotePort` |
 | App 级事件流订阅 | `DshApp.syncEventsClient` | 加锁防重复；同基址 nudge 长退避，异基址重建订阅 |
@@ -82,7 +89,7 @@
 
 ## 后续设计债（非阻塞，按需推进）
 
-- 初始失败退避序列迁入 Rust（`TunnelPolicy` / `Retry` 事件 + 快照）后删除 Kotlin `RETRY_*`/`retryTask`/`retryExecutor`；需保持倒计时、40 次上限、自动开屏与取消语义等价。
+- ~~初始失败退避序列迁入 Rust~~（第七步已完成）：Rust `TunnelPolicy` + `Retry` 事件/快照，Kotlin 旧 `RETRY_*`/`retryTask`/`retryExecutor` 已删除。
 - `DshApp` 统一 `PendingConnect`/`completeConnect`（当前仅自动重试成功路径统一走 `finishConnectedUi`）。
 - 原生页自动刷新 launch token 与回前台 nudge（与第六步配套，原生侧完成）。
 - Token：区分 API cookie 过期（用当前 token 重新 `/connect`）与 launch token 轮换（才重抓）；未验证候选不覆盖有效 token；`SshSession` 长锁优化。
