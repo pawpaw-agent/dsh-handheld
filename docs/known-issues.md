@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **xlsx 主题色/色调与行高（2026-12-21，feat/xlsx-theme-rowheights）**：继续补齐真实 xlsx 工作簿的视觉保真：主题色（多数 Excel 文件的填充/字体色用 theme 索引）、tint 与自定义行高。
+  - **颜色解析**：读取 `xl/theme/theme1.xml` 的 `clrScheme`（lt1/dk1/lt2/dk2/accent1–6/hlink/folHlink 按 Office 主题槽位映射到索引 0–11）；`parseExcelColor` 支持 `rgb`、`theme`+`tint`、常见 `indexed`（0–7）；`tint` 用线性 RGB 近似（负值压暗、正值提亮）；字体色与纯色填充均走同一解析。
+  - **行高**：解析 `<row ht="..." customHeight="...">`，`SpreadsheetSheet` 增加 `rowHeights`（与 rows 同长，Excel 点，0=默认）；UI 将点换算为 dp（×1.333，钳制 42–240dp，保留移动端最小触控高度），高行允许 3 行文本。
+  - **测试/验证**：`NativeSpreadsheetModelTest` 新增 `resolvesThemeColorsTintsAndRowHeights`（theme 字体色 tint → 0xFFA2B9E2、theme 填充 accent1 → 0xFF4472C4、行高 [30,18]）；全量 Android **206 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：tint 为线性 RGB 近似而非 HLS；仅读取 `theme1.xml` 标准主题；indexed 只支持基础 0–7；条件格式/主题覆盖/边框/垂直合并 rowspan 未解析；`xls` 不支持；未真机验证。
 - **HTML 混合段落图片与链接图片（2026-12-21，feat/html-mixed-images）**：继续补齐 HTML 预览图片能力：含文字的段落不再只显示图片 alt 占位，图片单独加载展示；被链接包裹的图片点击打开链接。
   - **渲染**：`HtmlBlock` 的 `<p>` 提取后代 `img`：克隆段落并移除图片后渲染正文文字（不再输出行内 alt 占位），图片在文字下方以块级 `HtmlBlockImage` 展示；直接 `img` 同路径；`htmlAnchorHref` 向上查找最近的 `<a href>`（到 p/div/section/article/body 停止），`HtmlBlockImage` 有链接时点击交给 `onOpenUrl`，否则打开 lightbox；`<p><a href><img></a></p>` 也能点击链接。
   - **测试/验证**：`NativeFilePreviewRenderersTest` 新增 `htmlMixedParagraphKeepsTextAndImagePlaceholder`（混合段落保留前后文字 + 图片占位、不泄露 src）；全量 Android **205 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。

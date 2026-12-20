@@ -11,6 +11,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.Locale
 import java.util.TreeMap
+import kotlin.math.roundToInt
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -42,6 +43,8 @@ internal data class SpreadsheetSheet(
     val rows: List<List<SpreadsheetCell>>,
     val columnWidths: List<Float> = emptyList(),
     val merges: List<SpreadsheetMerge> = emptyList(),
+    /** 每行自定义高度（Excel 点，0=默认），与 rows 同长度。 */
+    val rowHeights: List<Float> = emptyList(),
 ) {
     val rowCount: Int get() = maxOf(rows.size, merges.maxOfOrNull { it.rowEnd + 1 } ?: 0)
     val columnCount: Int get() = maxOf(
@@ -88,7 +91,8 @@ internal fun parseXlsx(
         ?: return XlsxParseResult.Error("不是有效的 xlsx（workbook.xml 无法解析）")
 
     val relationships = parseRelationships(zip.entries["xl/_rels/workbook.xml.rels"])
-    val styles = parseStyles(zip.entries["xl/styles.xml"])
+    val theme = parseTheme(zip.entries["xl/theme/theme1.xml"])
+    val styles = parseStyles(zip.entries["xl/styles.xml"], theme)
     val sharedStrings = parseSharedStrings(zip.entries["xl/sharedStrings.xml"])
     val sheetElements = descendantsNamed(workbookDoc, "sheet")
     if (sheetElements.isEmpty()) return XlsxParseResult.Error("工作簿没有工作表")
@@ -110,7 +114,7 @@ internal fun parseXlsx(
         } else {
             cellBudget -= parsed.cellCount
         }
-        sheets += SpreadsheetSheet(name, parsed.rows, parsed.columnWidths, parsed.merges)
+        sheets += SpreadsheetSheet(name, parsed.rows, parsed.columnWidths, parsed.merges, parsed.rowHeights)
     }
     return XlsxParseResult.Ok(SpreadsheetWorkbook(sheets, truncated))
 }
@@ -172,6 +176,7 @@ private fun isRelevantXlsxEntry(name: String): Boolean =
         name == "xl/_rels/workbook.xml.rels" ||
         name == "xl/sharedStrings.xml" ||
         name == "xl/styles.xml" ||
+        name == "xl/theme/theme1.xml" ||
         XLSX_SHEET_PATH.matches(name)
 
 private fun parseXmlDocument(bytes: ByteArray): Document? = runCatching {
@@ -230,6 +235,7 @@ private data class ParsedSheet(
     val truncated: Boolean,
     val columnWidths: List<Float> = emptyList(),
     val merges: List<SpreadsheetMerge> = emptyList(),
+    val rowHeights: List<Float> = emptyList(),
 )
 
 private fun parseSheet(
@@ -251,6 +257,7 @@ private fun parseSheet(
             for (index in min..minOf(max, maxCols)) widthMap[index] = width
         }
     }
+    val rowHeightMap = HashMap<Int, Float>()
     val rows = TreeMap<Int, TreeMap<Int, SpreadsheetCell>>()
     var truncated = false
     var cellCount = 0
@@ -266,6 +273,7 @@ private fun parseSheet(
             truncated = true
             continue
         }
+        attr(rowElement, "ht")?.toFloatOrNull()?.takeIf { it > 0f }?.let { height -> rowHeightMap[rowNo] = height }
         var previousCol = 0
         val cells = TreeMap<Int, SpreadsheetCell>()
         val cellElements = directChildren(rowElement, "c")
@@ -307,8 +315,9 @@ private fun parseSheet(
     }
     val usedColumns = result.maxOfOrNull { it.size } ?: 0
     val columnWidths = (1..usedColumns).map { widthMap[it] ?: 0f }
+    val rowHeights = (1..maxUsedRow).map { rowHeightMap[it] ?: 0f }
     val merges = parseMerges(doc, maxRows, maxCols)
-    return ParsedSheet(result, cellCount, truncated, columnWidths, merges)
+    return ParsedSheet(result, cellCount, truncated, columnWidths, merges, rowHeights)
 }
 
 private fun parseMerges(doc: Document, maxRows: Int, maxCols: Int): List<SpreadsheetMerge> {
@@ -346,17 +355,79 @@ private data class XlsxStyles(val cells: List<XlsxStyleCell>) {
     fun cell(index: Int): XlsxStyleCell? = cells.getOrNull(index)
 }
 
-private fun parseExcelColor(element: Element?): Int? {
-    if (element == null) return null
-    val rgb = attr(element, "rgb")?.trim().orEmpty().removePrefix("#")
-    return when (rgb.length) {
-        6 -> runCatching { 0xFF000000.toInt() or rgb.toInt(16) }.getOrNull()
-        8 -> runCatching { rgb.toLong(16).toInt() }.getOrNull()
+private data class XlsxTheme(val colors: List<Int?>) {
+    fun color(index: Int): Int? = colors.getOrNull(index)
+}
+
+private fun parseTheme(bytes: ByteArray?): XlsxTheme {
+    val doc = bytes?.let(::parseXmlDocument) ?: return XlsxTheme(emptyList())
+    val scheme = descendantsNamed(doc, "clrScheme").firstOrNull() ?: return XlsxTheme(emptyList())
+    val slots = mapOf(
+        "lt1" to 0, "dk1" to 1, "lt2" to 2, "dk2" to 3,
+        "accent1" to 4, "accent2" to 5, "accent3" to 6, "accent4" to 7,
+        "accent5" to 8, "accent6" to 9, "hlink" to 10, "folHlink" to 11,
+    )
+    val colors = arrayOfNulls<Int>(12)
+    val children = scheme.childNodes
+    for (i in 0 until children.length) {
+        val node = children.item(i)
+        if (node !is Element) continue
+        val slot = slots[node.localName ?: node.nodeName.substringAfter(':')] ?: continue
+        val colorEl = directChildren(node, "srgbClr").firstOrNull() ?: directChildren(node, "sysClr").firstOrNull()
+        val hex = colorEl?.let { attr(it, "val") ?: attr(it, "lastClr") }.orEmpty()
+        colors[slot] = parseHexArgb(hex)
+    }
+    return XlsxTheme(colors.toList())
+}
+
+private fun parseHexArgb(hex: String): Int? {
+    val cleaned = hex.trim().removePrefix("#")
+    return when (cleaned.length) {
+        6 -> runCatching { 0xFF000000.toInt() or cleaned.toInt(16) }.getOrNull()
+        8 -> runCatching { cleaned.toLong(16).toInt() }.getOrNull()
         else -> null
     }
 }
 
-private fun parseStyles(bytes: ByteArray?): XlsxStyles {
+private fun parseExcelColor(element: Element?, theme: XlsxTheme): Int? {
+    if (element == null) return null
+    val rgb = attr(element, "rgb")?.trim().orEmpty()
+    if (rgb.isNotEmpty()) return parseHexArgb(rgb)
+    val themeIndex = attr(element, "theme")?.toIntOrNull()
+    if (themeIndex != null) {
+        val base = theme.color(themeIndex) ?: return null
+        val tint = attr(element, "tint")?.toDoubleOrNull() ?: 0.0
+        return applyExcelTint(base, tint)
+    }
+    val indexed = attr(element, "indexed")?.toIntOrNull() ?: return null
+    return legacyIndexedColor(indexed)
+}
+
+private fun applyExcelTint(color: Int, tint: Double): Int {
+    val alpha = (color ushr 24) and 0xFF
+    fun channel(value: Int): Int {
+        val adjusted = if (tint < 0.0) value * (1.0 + tint) else value + (255 - value) * tint
+        return adjusted.coerceIn(0.0, 255.0).roundToInt()
+    }
+    val r = channel((color ushr 16) and 0xFF)
+    val g = channel((color ushr 8) and 0xFF)
+    val b = channel(color and 0xFF)
+    return (alpha shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+private fun legacyIndexedColor(index: Int): Int? = when (index) {
+    0 -> 0xFF000000.toInt()
+    1 -> 0xFFFFFFFF.toInt()
+    2 -> 0xFFFF0000.toInt()
+    3 -> 0xFF00FF00.toInt()
+    4 -> 0xFF0000FF.toInt()
+    5 -> 0xFFFFFF00.toInt()
+    6 -> 0xFFFF00FF.toInt()
+    7 -> 0xFF00FFFF.toInt()
+    else -> null
+}
+
+private fun parseStyles(bytes: ByteArray?, theme: XlsxTheme): XlsxStyles {
     val doc = bytes?.let(::parseXmlDocument) ?: return XlsxStyles(emptyList())
     val customFormats = HashMap<Int, String>()
     descendantsNamed(doc, "numFmt").forEach { fmt ->
@@ -374,7 +445,7 @@ private fun parseStyles(bytes: ByteArray?): XlsxStyles {
             fonts += XlsxFontStyle(
                 bold = boldElement != null && boldVal != "0" && boldVal != "false",
                 italic = italicElement != null && italicVal != "0" && italicVal != "false",
-                color = parseExcelColor(directChildren(font, "color").firstOrNull()),
+                color = parseExcelColor(directChildren(font, "color").firstOrNull(), theme),
             )
         }
     }
@@ -384,7 +455,7 @@ private fun parseStyles(bytes: ByteArray?): XlsxStyles {
             val pattern = directChildren(fill, "patternFill").firstOrNull()
             val type = pattern?.let { attr(it, "patternType") }?.lowercase(Locale.ROOT)
             fills += if (type == "solid") {
-                parseExcelColor(pattern?.let { directChildren(it, "fgColor").firstOrNull() })
+                parseExcelColor(pattern?.let { directChildren(it, "fgColor").firstOrNull() }, theme)
             } else {
                 null
             }

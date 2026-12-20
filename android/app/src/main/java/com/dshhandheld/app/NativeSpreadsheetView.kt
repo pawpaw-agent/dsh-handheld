@@ -126,7 +126,7 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
         (chars * 7.5f + 10f).coerceIn(56f, 320f).dp
     }
     val headerHeight = 30.dp
-    val rowHeight = 42.dp
+    val defaultRowHeight = 42.dp
     val totalWidth = rowHeaderWidth + colWidths.fold(0.dp) { acc, width -> acc + width }
     val horizontal = rememberScrollState()
     var selectedCell by remember(sheet) { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -170,6 +170,8 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
             ) {
                 items(rows) { rowIndex ->
                     val row = sheet.rows.getOrNull(rowIndex).orEmpty()
+                    val rowHeight = sheet.rowHeights.getOrNull(rowIndex)?.takeIf { it > 0f }
+                        ?.let { (it * 1.333f).dp.coerceIn(42.dp, 240.dp) } ?: defaultRowHeight
                     Row(Modifier.fillMaxWidth().height(rowHeight)) {
                         Box(
                             modifier = Modifier.width(rowHeaderWidth).fillMaxHeight().background(p.bgSidebar)
@@ -229,7 +231,7 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                                         fontWeight = if (cell?.bold == true) FontWeight.SemiBold else FontWeight.Normal,
                                         fontStyle = if (cell?.italic == true) FontStyle.Italic else FontStyle.Normal,
                                         textAlign = textAlign,
-                                        maxLines = 2,
+                                        maxLines = if (rowHeight >= 56.dp) 3 else 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
