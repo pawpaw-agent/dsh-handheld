@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -85,9 +86,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.dsh_core.DshStream
+import uniffi.dsh_core.DshStreamEvent
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -96,14 +101,18 @@ import java.util.Locale
 /*
  * 原生「文件」全屏面板与交付物卡片（对齐手机端 dsh web，浅色为主、同时兼容深色）。
  *
- * - NativeFilesPanel：右栏文件页（顶部「文件」strip、路径头、刷新/搜索、目录进入/返回、
- *   文本/代码/Markdown/图片预览、PDF/二进制提示）。全部取色走 LocalDshPalette.current，不使用旧深色 DshColors。
+ * - NativeFilesPanel：右栏文件页（顶部「文件」strip、根路径头、隐藏项开关、刷新/搜索/搜索设置）。
+ *   树形懒加载目录（展开目录时读子目录）、自动刷新（workspaceFiles/changes，按根/已展开目录订阅）、
+ *   搜索排除规则/隐藏项/遵循 .gitignore 按工作区根持久化；文本/代码/Markdown/图片预览、PDF/二进制提示。
+ *   全部取色走 LocalDshPalette.current，不使用旧深色 DshColors。
  * - NativeDeliverablesSection：聊天消息里的交付物卡片（2 列；窄容器单列；>4 折叠；预览/保存/分享）；
  *   保存/分享仅在交付物卡片区提供。
  * - NativeFilePreviewDialog / NativeFilePreviewContent：文件面板、交付物卡片与工具路径共用的全屏预览
  *   （无标题/副标题/底栏保存/分享/打开方式/操作反馈行，仅顶部返回/重新读取图标）。
+ * - 文件行/搜索行长按动作菜单：下载到本机；图片额外可复制图片（移动端替代 Web 右键）。
  *
- * 文件 API 走 NativeClientActivity 已有方法：listWorkspaceFiles / readWorkspaceText / downloadWorkspaceFile / searchWorkspaceFiles。
+ * 文件 API 走 NativeClientActivity 已有方法：listWorkspaceFiles / readWorkspaceText / downloadWorkspaceFile / searchWorkspaceFiles /
+ * openWorkspaceFilesChanges（raw stream workspaceFiles/changes）。
  */
 
 private const val TEXT_PAGE_LINES = 1000
@@ -152,6 +161,22 @@ private fun lineIcon(name: String, pathBuilder: PathBuilder.() -> Unit): ImageVe
     }.build()
 
 private data class FileEntry(val name: String, val type: String, val size: Long = -1L)
+
+private data class FileActionTarget(val path: String, val name: String)
+
+private enum class FileTreeItemKind { ENTRY, LOADING, ERROR, HINT }
+
+private data class FileTreeItem(
+    val key: String,
+    val relPath: String,
+    val depth: Int,
+    val kind: FileTreeItemKind,
+    val entry: FileEntry? = null,
+    val expanded: Boolean = false,
+    val message: String = "",
+    val error: Boolean = false,
+    val retry: Boolean = false,
+)
 
 private data class DirListing(val entries: List<FileEntry>, val truncated: Boolean)
 
@@ -212,21 +237,109 @@ internal fun NativeFilesPanel(
     onClose: () -> Unit,
 ) {
     val palette = LocalDshPalette.current
-    var relPath by remember(sessionId) { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var rootPath by remember(sessionId) { mutableStateOf("") }
+    var dirs by remember(sessionId) { mutableStateOf<Map<String, DirState>>(emptyMap()) }
+    var expanded by remember(sessionId) { mutableStateOf<Set<String>>(emptySet()) }
     var reloadTick by remember(sessionId) { mutableIntStateOf(0) }
-    var dirState by remember(sessionId) { mutableStateOf<DirState>(DirState.Loading) }
     var searchActive by remember(sessionId) { mutableStateOf(false) }
     var searchQuery by remember(sessionId) { mutableStateOf("") }
     var searchState by remember(sessionId) { mutableStateOf<SearchState>(SearchState.Idle) }
     var searchRetry by remember(sessionId) { mutableIntStateOf(0) }
+    var searchPrefs by remember(sessionId) { mutableStateOf(defaultFileSearchPrefs()) }
+    var settingsOpen by remember(sessionId) { mutableStateOf(false) }
     var preview by remember(sessionId) { mutableStateOf<FileRef?>(null) }
-    val dirListState = remember(sessionId, relPath) { LazyListState() }
+    var actionTarget by remember(sessionId) { mutableStateOf<FileActionTarget?>(null) }
+    var actionBusy by remember(sessionId) { mutableStateOf(false) }
+    val treeListState = remember(sessionId) { LazyListState() }
     val searchListState = remember(sessionId) { LazyListState() }
+    val showHidden = searchPrefs.showHidden
 
-    // 会话工作区根（session/list 的 workingDirectory，回退 cwd）：只用于路径头展示，列目录由 Host 解析。
+    fun updatePrefs(next: FileSearchPrefs) {
+        searchPrefs = next
+        FileSearchPrefsStore.save(context, rootPath, next)
+    }
+    fun loadDir(path: String, showLoading: Boolean) {
+        val current = dirs[path]
+        if (showLoading || current == null || current is DirState.Loading) {
+            dirs = dirs + (path to DirState.Loading)
+        }
+        scope.launch {
+            try {
+                val listing = withContext(Dispatchers.IO) { loadDirectory(activity, sessionId, path) }
+                dirs = dirs + (path to DirState.Loaded(listing))
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                dirs = dirs + (path to DirState.Failed(friendlyFileError(t.message, "读取失败")))
+            }
+        }
+    }
+    fun toggleDir(rel: String) {
+        if (expanded.contains(rel)) {
+            expanded = expanded - rel
+        } else {
+            expanded = expanded + rel
+            val current = dirs[rel]
+            loadDir(rel, showLoading = current == null || current is DirState.Failed)
+        }
+    }
+    val closeSearch: () -> Unit = {
+        searchActive = false
+        searchQuery = ""
+        searchState = SearchState.Idle
+    }
+    fun revealDirectory(target: String) {
+        val rel = searchTargetRelative(target, rootPath)
+        closeSearch()
+        if (rel.isEmpty()) return
+        val parts = rel.split('/').filter { it.isNotEmpty() }
+        var acc = ""
+        val next = expanded.toMutableSet()
+        for (part in parts) {
+            acc = if (acc.isEmpty()) part else acc + "/" + part
+            next += acc
+            val current = dirs[acc]
+            loadDir(acc, showLoading = current == null || current is DirState.Failed)
+        }
+        expanded = next
+    }
+    fun startDownload(target: FileActionTarget) {
+        scope.launch {
+            actionBusy = true
+            try {
+                val file = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, target.path, context) }
+                val saved = withContext(Dispatchers.IO) { NativeFileStore.saveToDownloads(context, file, target.name) }
+                Toast.makeText(context, "已保存到 " + saved, Toast.LENGTH_SHORT).show()
+                actionTarget = null
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Toast.makeText(context, friendlyFileError(t.message, "保存失败"), Toast.LENGTH_SHORT).show()
+            } finally {
+                actionBusy = false
+            }
+        }
+    }
+    fun startCopyImage(target: FileActionTarget) {
+        scope.launch {
+            actionBusy = true
+            try {
+                val file = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, target.path, context) }
+                val ok = withContext(Dispatchers.IO) { NativeFileStore.copyImageToClipboard(context, file, target.name) }
+                Toast.makeText(context, if (ok) "已复制图片" else "复制图片失败", Toast.LENGTH_SHORT).show()
+                if (ok) actionTarget = null
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Toast.makeText(context, friendlyFileError(t.message, "复制图片失败"), Toast.LENGTH_SHORT).show()
+            } finally {
+                actionBusy = false
+            }
+        }
+    }
+
+    // 会话工作区根：只用于路径头、按根持久化的搜索偏好和 watch 绝对路径；列目录由 Host 解析。
     LaunchedEffect(sessionId) {
-        rootPath = withContext(Dispatchers.IO) {
+        val root = withContext(Dispatchers.IO) {
             runCatching {
                 activity.loadSessions()
                     .firstOrNull { it.sessionId == sessionId }
@@ -235,19 +348,17 @@ internal fun NativeFilesPanel(
                     .trim()
             }.getOrDefault("")
         }
+        rootPath = root
+        searchPrefs = withContext(Dispatchers.IO) { FileSearchPrefsStore.load(context, root) }
     }
 
-    LaunchedEffect(sessionId, relPath, reloadTick) {
-        dirState = DirState.Loading
-        try {
-            dirState = DirState.Loaded(withContext(Dispatchers.IO) { loadDirectory(activity, sessionId, relPath) })
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            dirState = DirState.Failed(friendlyFileError(t.message, "读取失败"))
-        }
+    // 初始/手动刷新：重读根与已展开目录；已有列表先保留，新结果回来再替换。
+    LaunchedEffect(sessionId, reloadTick) {
+        loadDir("", showLoading = dirs[""] !is DirState.Loaded)
+        expanded.forEach { rel -> loadDir(rel, showLoading = false) }
     }
 
-    LaunchedEffect(sessionId, searchActive, searchQuery, searchRetry) {
+    LaunchedEffect(sessionId, searchActive, searchQuery, searchRetry, searchPrefs, rootPath) {
         val query = searchQuery.trim()
         if (!searchActive || query.isEmpty()) {
             searchState = SearchState.Idle
@@ -256,7 +367,7 @@ internal fun NativeFilesPanel(
         searchState = SearchState.Loading
         delay(SEARCH_DEBOUNCE_MS)
         try {
-            val result = withContext(Dispatchers.IO) { searchWorkspace(activity, sessionId, query) }
+            val result = withContext(Dispatchers.IO) { searchWorkspace(activity, sessionId, query, searchPrefs) }
             searchState = SearchState.Loaded(result)
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -264,22 +375,61 @@ internal fun NativeFilesPanel(
         }
     }
 
-    val closeSearch: () -> Unit = {
-        searchActive = false
-        searchQuery = ""
-        searchState = SearchState.Idle
+    // 目录自动刷新：按 Web 的 watchDirectory 思路订阅根与所有已展开目录；
+    // 自动刷新是增强能力：不可 watch/断流时退避重试，不弹错，手动刷新与预览始终可用。
+    LaunchedEffect(sessionId, rootPath, expanded, activity.clientGeneration) {
+        if (rootPath.isBlank()) return@LaunchedEffect
+        val targets = LinkedHashMap<String, String>()
+        targets[""] = rootPath
+        expanded.forEach { rel -> targets[rel] = joinRootPath(rootPath, rel) }
+        coroutineScope {
+            targets.forEach { (rel, watchPath) ->
+                launch(Dispatchers.IO) {
+                    var backoff = 1_000L
+                    while (isActive) {
+                        var stream: DshStream? = null
+                        try {
+                            stream = activity.openWorkspaceFilesChanges(sessionId, watchPath)
+                            while (isActive) {
+                                val event = stream.next(500)
+                                when (event) {
+                                    is DshStreamEvent.Timeout -> Unit
+                                    is DshStreamEvent.Item -> {
+                                        if (parseWorkspaceFileWatchFrame(event.valueJson) is WorkspaceFileWatchFrame.Changed) {
+                                            delay(200)
+                                            withContext(Dispatchers.Main) { loadDir(rel, showLoading = false) }
+                                        }
+                                    }
+                                    is DshStreamEvent.Error -> throw IllegalStateException(event.code + ": " + event.message)
+                                    DshStreamEvent.End, DshStreamEvent.Closed -> break
+                                }
+                            }
+                            backoff = 1_000L
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            // 自动刷新失败静默退避；别把文件树变成错误页。
+                        } finally {
+                            runCatching { stream?.shutdown() }
+                        }
+                        if (!isActive) break
+                        delay(backoff)
+                        backoff = (backoff * 2).coerceAtMost(10_000L)
+                    }
+                }
+            }
+        }
     }
 
     BackHandler {
         when {
+            settingsOpen -> settingsOpen = false
             preview != null -> preview = null
             searchActive -> closeSearch()
-            relPath.isNotEmpty() -> relPath = parentDirPath(relPath)
             else -> onClose()
         }
     }
 
-    // 外层壳（NativeMobileUi 根 Box）已消费 safeDrawing，这里不再重复加；仅补 IME inset 让搜索框不被键盘遮挡。
     Box(
         modifier = Modifier.fillMaxSize().background(palette.bgBase)
             .imePadding()
@@ -294,14 +444,18 @@ internal fun NativeFilesPanel(
                     onQueryChange = { searchQuery = it },
                     onBack = closeSearch,
                     onClear = { searchQuery = "" },
+                    showHidden = showHidden,
+                    onToggleHidden = { updatePrefs(searchPrefs.copy(showHidden = !showHidden)) },
+                    onSettings = { settingsOpen = true },
                 )
             } else {
                 FilesPathHeader(
-                    displayPath = joinRootPath(rootPath, relPath),
-                    canGoUp = relPath.isNotEmpty(),
-                    onUp = { relPath = parentDirPath(relPath) },
+                    displayPath = rootPath.ifBlank { "/" },
+                    showHidden = showHidden,
+                    onToggleHidden = { updatePrefs(searchPrefs.copy(showHidden = !showHidden)) },
                     onRefresh = { reloadTick++ },
                     onSearch = { searchActive = true; searchQuery = "" },
+                    onSettings = { settingsOpen = true },
                 )
             }
             FilesHairline(palette.borderL2)
@@ -311,29 +465,35 @@ internal fun NativeFilesPanel(
                         state = searchState,
                         query = searchQuery,
                         listState = searchListState,
+                        emptyHint = searchEmptyHint(searchPrefs),
                         onRetry = { searchRetry++ },
-                        onOpenDir = { target ->
-                            closeSearch()
-                            dirState = DirState.Loading
-                            relPath = target
-                            reloadTick++
-                        },
-                        onOpenFile = { match ->
-                            preview = FileRef(match.path, basenameOf(match.path))
-                        },
+                        onOpenDir = { target -> revealDirectory(target) },
+                        onOpenFile = { match -> preview = FileRef(match.path, basenameOf(match.path)) },
+                        onLongClickFile = { match -> actionTarget = FileActionTarget(match.path, basenameOf(match.path)) },
                     )
                 } else {
-                    FilesDirBody(
-                        state = dirState,
-                        listState = dirListState,
-                        onRetry = { reloadTick++ },
-                        onOpenDir = { name ->
-                            dirState = DirState.Loading
-                            relPath = joinRelPath(relPath, name)
-                        },
-                        onOpenFile = { name -> preview = FileRef(joinRelPath(relPath, name), name) },
+                    FilesTreeBody(
+                        dirs = dirs,
+                        expanded = expanded,
+                        showHidden = showHidden,
+                        listState = treeListState,
+                        onRetryRoot = { loadDir("", showLoading = true) },
+                        onToggleDir = { toggleDir(it) },
+                        onRetryDir = { loadDir(it, showLoading = true) },
+                        onOpenFile = { rel, name -> preview = FileRef(rel, name) },
+                        onLongClickFile = { rel, name -> actionTarget = FileActionTarget(rel, name) },
                     )
                 }
+            }
+        }
+        if (settingsOpen) {
+            Box(Modifier.fillMaxSize().background(palette.bgBase)) {
+                NativeFileSearchSettings(
+                    prefs = searchPrefs,
+                    onChange = { updatePrefs(it) },
+                    onClose = { settingsOpen = false },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
         preview?.let { ref ->
@@ -346,6 +506,16 @@ internal fun NativeFilesPanel(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+        }
+        actionTarget?.let { target ->
+            FileActionDialog(
+                target = target,
+                image = fileExtensionOf(target.name) in IMAGE_EXTENSIONS,
+                busy = actionBusy,
+                onDismiss = { if (!actionBusy) actionTarget = null },
+                onDownload = { startDownload(target) },
+                onCopyImage = { startCopyImage(target) },
+            )
         }
     }
 }
@@ -406,14 +576,15 @@ private fun FilesIconAction(
     }
 }
 
-/** 路径头：返回上级 + 可横向滚动路径（末段加粗）+ 刷新 + 搜索。 */
+/** 路径头：根路径（树形导航，不再有「返回上级」）+ 隐藏项开关 + 刷新 + 搜索 + 搜索设置。 */
 @Composable
 private fun FilesPathHeader(
     displayPath: String,
-    canGoUp: Boolean,
-    onUp: () -> Unit,
+    showHidden: Boolean,
+    onToggleHidden: () -> Unit,
     onRefresh: () -> Unit,
     onSearch: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     val scroll = rememberScrollState()
@@ -421,13 +592,9 @@ private fun FilesPathHeader(
         if (scroll.maxValue > 0) scroll.scrollTo(scroll.maxValue)
     }
     Row(
-        modifier = Modifier.fillMaxWidth().height(44.dp)
-            .padding(start = if (canGoUp) 2.dp else 8.dp, end = 4.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp).padding(start = 8.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (canGoUp) {
-            FilesIconAction(R.drawable.lucide_ic_chevron_left, "返回上级目录", onUp)
-        }
         Row(
             modifier = Modifier.weight(1f).horizontalScroll(scroll).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -441,19 +608,26 @@ private fun FilesPathHeader(
             }
             Text(last, color = p.textPrimary, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
         }
-        Spacer(Modifier.width(4.dp))
+        FilesIconAction(
+            if (showHidden) R.drawable.lucide_ic_eye else R.drawable.lucide_ic_eye_off,
+            if (showHidden) "隐藏隐藏项" else "显示隐藏项",
+            onToggleHidden,
+        )
         FilesIconAction(R.drawable.lucide_ic_refresh_cw, "刷新", onRefresh)
         FilesIconAction(R.drawable.lucide_ic_search, "搜索文件", onSearch)
+        FilesIconAction(R.drawable.lucide_ic_sliders, "搜索设置", onSettings)
     }
 }
-
-/** 搜索头：返回 + 16sp 输入框 + 清空。 */
+/** 搜索头：返回 + 16sp 输入框 + 清空 + 隐藏开关 + 搜索设置。 */
 @Composable
 private fun FilesSearchHeader(
     query: String,
     onQueryChange: (String) -> Unit,
     onBack: () -> Unit,
     onClear: () -> Unit,
+    showHidden: Boolean,
+    onToggleHidden: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     val focusRequester = remember { FocusRequester() }
@@ -464,7 +638,7 @@ private fun FilesSearchHeader(
         runCatching { focusRequester.requestFocus() }
     }
     Row(
-        modifier = Modifier.fillMaxWidth().height(48.dp).padding(start = 2.dp, end = 8.dp),
+        modifier = Modifier.fillMaxWidth().height(48.dp).padding(start = 2.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FilesIconAction(R.drawable.lucide_ic_chevron_left, "退出搜索", onBack)
@@ -504,69 +678,70 @@ private fun FilesSearchHeader(
                 }
             }
         }
+        FilesIconAction(
+            if (showHidden) R.drawable.lucide_ic_eye else R.drawable.lucide_ic_eye_off,
+            if (showHidden) "隐藏隐藏项" else "显示隐藏项",
+            onToggleHidden,
+        )
+        FilesIconAction(R.drawable.lucide_ic_sliders, "搜索设置", onSettings)
     }
 }
-
 @Composable
-private fun FilesDirBody(
-    state: DirState,
+private fun FilesTreeBody(
+    dirs: Map<String, DirState>,
+    expanded: Set<String>,
+    showHidden: Boolean,
     listState: LazyListState,
-    onRetry: () -> Unit,
-    onOpenDir: (String) -> Unit,
-    onOpenFile: (String) -> Unit,
+    onRetryRoot: () -> Unit,
+    onToggleDir: (String) -> Unit,
+    onRetryDir: (String) -> Unit,
+    onOpenFile: (String, String) -> Unit,
+    onLongClickFile: (String, String) -> Unit,
 ) {
     val p = LocalDshPalette.current
     val context = LocalContext.current
-    when (state) {
-        DirState.Loading -> FilesLoadingState("正在读取…")
-        is DirState.Failed -> FilesErrorState(state.message, onRetry)
+    when (val root = dirs[""]) {
+        null, DirState.Loading -> FilesLoadingState("正在读取…")
+        is DirState.Failed -> FilesErrorState(root.message, onRetryRoot)
         is DirState.Loaded -> {
-            val entries = remember(state.listing.entries) { visibleEntries(state.listing.entries) }
-            val hiddenCount = state.listing.entries.size - entries.size
-            if (entries.isEmpty()) {
-                if (hiddenCount > 0) {
-                    FilesEmptyState(iconRes = R.drawable.lucide_ic_folder, title = "隐藏项未显示", subtitle = "共 $hiddenCount 个隐藏项")
-                } else {
-                    FilesEmptyState(iconRes = R.drawable.lucide_ic_folder, title = "空目录")
-                }
+            val items = remember(dirs, expanded, showHidden) { buildFileTreeItems(dirs, expanded, showHidden) }
+            if (items.isEmpty()) {
+                FilesEmptyState(iconRes = R.drawable.lucide_ic_folder, title = "空目录")
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().testTag("native-files-tree"),
                     state = listState,
                     contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp),
                 ) {
-                    items(entries, key = { it.type + "|" + it.name }) { entry ->
-                        FileTreeRow(
-                            entry = entry,
-                            onClick = {
-                                when (entry.type) {
-                                    "directory" -> onOpenDir(entry.name)
-                                    "file" -> onOpenFile(entry.name)
-                                    else -> Toast.makeText(context, "这不是文件或目录，没法打开。", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                        )
-                    }
-                    if (state.listing.truncated) {
-                        item(key = "__truncated__") {
-                            Text(
-                                text = "条目太多，只显示了一部分。",
-                                color = p.textTertiary,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    items(items, key = { it.key }) { item ->
+                        when (item.kind) {
+                            FileTreeItemKind.ENTRY -> {
+                                val entry = item.entry ?: return@items
+                                FileTreeRow(
+                                    entry = entry,
+                                    depth = item.depth,
+                                    expanded = item.expanded,
+                                    onClick = {
+                                        when (entry.type) {
+                                            "directory" -> onToggleDir(item.relPath)
+                                            "file" -> onOpenFile(item.relPath, entry.name)
+                                            else -> Toast.makeText(context, "这不是文件或目录，没法打开。", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onLongClick = if (entry.type == "file") {
+                                        { onLongClickFile(item.relPath, entry.name) }
+                                    } else null,
+                                )
+                            }
+                            FileTreeItemKind.LOADING -> TreeInfoRow(item.depth, item.message, color = p.textTertiary)
+                            FileTreeItemKind.ERROR -> TreeInfoRow(
+                                item.depth,
+                                item.message,
+                                color = p.error,
+                                actionLabel = "重试",
+                                onAction = { onRetryDir(item.relPath) },
                             )
-                        }
-                    }
-                    if (hiddenCount > 0) {
-                        item(key = "__hidden__") {
-                            Text(
-                                text = "$hiddenCount 个隐藏项未显示",
-                                color = p.textCaption,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                            )
+                            FileTreeItemKind.HINT -> TreeInfoRow(item.depth, item.message, color = p.textTertiary)
                         }
                     }
                 }
@@ -576,13 +751,159 @@ private fun FilesDirBody(
 }
 
 @Composable
+private fun TreeInfoRow(
+    depth: Int,
+    text: String,
+    color: Color,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val p = LocalDshPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp)
+            .padding(start = 16.dp + (depth * 18).dp, end = 16.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.weight(1f, fill = actionLabel != null),
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(actionLabel, color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+private fun hiddenEntryCount(entries: List<FileEntry>): Int =
+    entries.count { it.name != "." && it.name != ".." && isHiddenFileName(it.name) }
+
+/** 树列表过滤/排序（对齐 Web：目录优先，名称不区分大小写；除非开启显示隐藏项，否则过滤 . 开头）。 */
+private fun orderedEntries(entries: List<FileEntry>, showHidden: Boolean): List<FileEntry> =
+    entries.filter {
+        it.name != "." && it.name != ".." && (showHidden || !isHiddenFileName(it.name))
+    }.sortedWith(
+        compareBy<FileEntry> { it.type != "directory" }
+            .thenBy { it.name.lowercase(Locale.ROOT) }
+            .thenBy { it.name },
+    )
+
+/** 递归展开当前树：根 + 已展开目录的可见条目，以及加载/错误/隐藏/截断提示行。 */
+private fun buildFileTreeItems(
+    dirs: Map<String, DirState>,
+    expanded: Set<String>,
+    showHidden: Boolean,
+): List<FileTreeItem> {
+    val root = dirs[""] as? DirState.Loaded ?: return emptyList()
+    val out = ArrayList<FileTreeItem>()
+
+    fun addHints(parent: String, depth: Int, listing: DirListing) {
+        val hiddenCount = hiddenEntryCount(listing.entries)
+        if (!showHidden && hiddenCount > 0) {
+            out += FileTreeItem(
+                key = "hidden:" + parent,
+                relPath = parent,
+                depth = depth,
+                kind = FileTreeItemKind.HINT,
+                message = hiddenCount.toString() + " 个隐藏项未显示",
+            )
+        }
+        if (listing.truncated) {
+            out += FileTreeItem(
+                key = "truncated:" + parent,
+                relPath = parent,
+                depth = depth,
+                kind = FileTreeItemKind.HINT,
+                message = "条目太多，只显示了一部分。",
+            )
+        }
+    }
+
+    fun walk(parent: String, depth: Int, listing: DirListing) {
+        val visible = orderedEntries(listing.entries, showHidden)
+        visible.forEach { entry ->
+            val rel = joinRelPath(parent, entry.name)
+            if (entry.type == "directory" && expanded.contains(rel)) {
+                out += FileTreeItem(
+                    key = "entry:" + rel,
+                    relPath = rel,
+                    depth = depth,
+                    kind = FileTreeItemKind.ENTRY,
+                    entry = entry,
+                    expanded = true,
+                )
+                when (val child = dirs[rel]) {
+                    null, DirState.Loading -> out += FileTreeItem(
+                        key = "loading:" + rel,
+                        relPath = rel,
+                        depth = depth + 1,
+                        kind = FileTreeItemKind.LOADING,
+                        message = "正在读取…",
+                    )
+                    is DirState.Failed -> out += FileTreeItem(
+                        key = "error:" + rel,
+                        relPath = rel,
+                        depth = depth + 1,
+                        kind = FileTreeItemKind.ERROR,
+                        message = child.message,
+                        error = true,
+                        retry = true,
+                    )
+                    is DirState.Loaded -> {
+                        val childVisible = orderedEntries(child.listing.entries, showHidden)
+                        if (childVisible.isEmpty() && child.listing.entries.isNotEmpty()) {
+                            addHints(rel, depth + 1, child.listing)
+                        } else {
+                            walk(rel, depth + 1, child.listing)
+                        }
+                    }
+                }
+            } else {
+                out += FileTreeItem(
+                    key = "entry:" + rel,
+                    relPath = rel,
+                    depth = depth,
+                    kind = FileTreeItemKind.ENTRY,
+                    entry = entry,
+                    expanded = false,
+                )
+            }
+        }
+        addHints(parent, depth, listing)
+    }
+
+    walk("", 0, root.listing)
+    return out
+}
+
+/** 把搜索结果里的目录（绝对或相对根路径）转成树相对路径，供展开祖先目录。 */
+private fun searchTargetRelative(target: String, rootPath: String): String {
+    val cleanTarget = target.trim().trimEnd('/')
+    val cleanRoot = rootPath.trim().trimEnd('/')
+    if (cleanRoot.isNotEmpty() && cleanTarget == cleanRoot) return ""
+    if (cleanRoot.isNotEmpty() && cleanTarget.startsWith(cleanRoot + "/")) {
+        return cleanTarget.removePrefix(cleanRoot + "/")
+    }
+    return cleanTarget.trimStart('/')
+}
+
+@Composable
 private fun FilesSearchBody(
     state: SearchState,
     query: String,
     listState: LazyListState,
+    emptyHint: String,
     onRetry: () -> Unit,
     onOpenDir: (String) -> Unit,
     onOpenFile: (SearchMatch) -> Unit,
+    onLongClickFile: (SearchMatch) -> Unit,
 ) {
     val p = LocalDshPalette.current
     val context = LocalContext.current
@@ -597,7 +918,7 @@ private fun FilesSearchBody(
                 FilesEmptyState(
                     iconRes = R.drawable.lucide_ic_search,
                     title = "没有匹配项",
-                    subtitle = "隐藏项以及被忽略文件（如 .gitignore）忽略的文件和目录不会显示。",
+                    subtitle = emptyHint,
                 )
             } else {
                 Column(Modifier.fillMaxSize()) {
@@ -628,6 +949,9 @@ private fun FilesSearchBody(
                                         else -> Toast.makeText(context, "这不是文件或目录，没法打开。", Toast.LENGTH_SHORT).show()
                                     }
                                 },
+                                onLongClick = if (match.type == "file") {
+                                    { onLongClickFile(match) }
+                                } else null,
                             )
                         }
                     }
@@ -696,20 +1020,47 @@ private fun FilesTextButton(
 }
 
 @Composable
-private fun FileTreeRow(entry: FileEntry, onClick: () -> Unit) {
+private fun FileTreeRow(
+    entry: FileEntry,
+    depth: Int,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
     val p = LocalDshPalette.current
     val isDir = entry.type == "directory"
     val dimmed = entry.type == "other"
+    val clickModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
+            .then(clickModifier)
+            .padding(start = 6.dp + (depth * 16).dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(Modifier.width(16.dp), contentAlignment = Alignment.Center) {
+            if (isDir) {
+                Icon(
+                    painterResource(R.drawable.lucide_ic_chevron_right),
+                    contentDescription = if (expanded) "折叠目录" else "展开目录",
+                    tint = p.textCaption,
+                    modifier = Modifier.size(14.dp).rotate(if (expanded) 90f else 0f),
+                )
+            }
+        }
+        Spacer(Modifier.width(2.dp))
         Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
             if (isDir) {
-                Icon(painterResource(R.drawable.lucide_ic_folder), contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(20.dp))
+                Icon(
+                    painterResource(if (expanded) R.drawable.lucide_ic_folder_open else R.drawable.lucide_ic_folder),
+                    contentDescription = null,
+                    tint = p.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
             } else {
                 FileSheetBadge(entry.name, tileSize = 26.dp)
             }
@@ -729,15 +1080,25 @@ private fun FileTreeRow(entry: FileEntry, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SearchResultRow(match: SearchMatch, terms: List<String>, onClick: () -> Unit) {
+private fun SearchResultRow(
+    match: SearchMatch,
+    terms: List<String>,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
     val p = LocalDshPalette.current
     val isDir = match.type == "directory"
     val name = basenameOf(match.path)
     val parent = match.path.substringBeforeLast('/', "")
+    val clickModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .then(clickModifier)
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1068,6 +1429,90 @@ private fun StatusLine(feedback: ActionFeedback, modifier: Modifier = Modifier) 
     )
 }
 
+/** 文件行/搜索行长按动作菜单（移动端替代 Web 右键菜单）：下载原始字节；图片额外可复制图片。 */
+@Composable
+private fun FileActionDialog(
+    target: FileActionTarget,
+    image: Boolean,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onDownload: () -> Unit,
+    onCopyImage: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2)
+                .border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Text(
+                text = target.name,
+                color = p.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text("工作区文件", color = p.textTertiary, fontSize = 12.sp)
+            Spacer(Modifier.height(10.dp))
+            FileActionItem(
+                label = "下载到本机",
+                iconRes = R.drawable.lucide_ic_download,
+                enabled = !busy,
+                onClick = onDownload,
+            )
+            if (image) {
+                FileActionItem(
+                    label = "复制图片",
+                    iconRes = R.drawable.lucide_ic_copy,
+                    enabled = !busy,
+                    onClick = onCopyImage,
+                )
+            }
+            if (busy) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), color = p.accent, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在处理…", color = p.textTertiary, fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            MobButton(
+                text = "取消",
+                onClick = onDismiss,
+                primary = false,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileActionItem(
+    label: String,
+    iconRes: Int,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(iconRes), contentDescription = null, tint = if (enabled) p.textSecondary else p.textTertiary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(label, color = if (enabled) p.textPrimary else p.textTertiary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
 // ── 全屏文件预览 ────────────────────────────────────────────────────────
 
 /** 交付物卡片点开的全屏预览（真实 Dialog 窗口，覆盖整屏并自带 safeDrawing inset）。 */
@@ -1325,14 +1770,6 @@ private fun parentDirPath(rel: String): String {
 }
 
 /** 隐藏项（. 开头）不显示；目录优先，其次按名称不区分大小写排序（对齐 web 文件树）。 */
-private fun visibleEntries(entries: List<FileEntry>): List<FileEntry> =
-    entries.filter { !it.name.startsWith(".") && it.name != "." && it.name != ".." }
-        .sortedWith(
-            compareBy<FileEntry> { it.type != "directory" }
-                .thenBy { it.name.lowercase(Locale.ROOT) }
-                .thenBy { it.name },
-        )
-
 private fun fileExtensionOf(name: String): String {
     val base = basenameOf(name)
     val dot = base.lastIndexOf('.')
@@ -1469,20 +1906,21 @@ private fun parseDirectoryListing(raw: String): DirListing {
     return DirListing(entries = entries, truncated = root.optBoolean("truncated", false))
 }
 
-private fun searchWorkspace(activity: NativeClientActivity, sessionId: String, query: String): SearchResult {
-    val request = JSONObject()
-        .put("query", query)
-        .put("excludedPaths", JSONArray())
-        .put("includeHidden", false)
-        .put("respectGitignore", true)
-    val excludedPaths = request.optJSONArray("excludedPaths") ?: JSONArray()
+private fun searchWorkspace(
+    activity: NativeClientActivity,
+    sessionId: String,
+    query: String,
+    prefs: FileSearchPrefs,
+): SearchResult {
+    val excluded = JSONArray()
+    enabledExclusionPaths(prefs.rules).forEach { excluded.put(it) }
     val root = JSONObject(
         activity.searchWorkspaceFiles(
             sessionId,
             query,
-            excludedPaths.toString(),
-            request.optBoolean("includeHidden", false),
-            request.optBoolean("respectGitignore", true),
+            excluded.toString(),
+            prefs.showHidden,
+            prefs.respectGitignore,
         ),
     )
     val array = root.optJSONArray("matches") ?: JSONArray()

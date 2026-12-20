@@ -328,6 +328,15 @@ class NativeClientActivity : ComponentActivity() {
     fun listWorkspaceFiles(sessionId: String, path: String): String =
         authed { c -> c.workspaceFilesList(sessionId, path) }
 
+    /** 订阅一个目录的 workspaceFiles/changes 流（ready / change；不递归）。 */
+    fun openWorkspaceFilesChanges(sessionId: String, path: String): DshStream =
+        authed { c ->
+            c.openStream(
+                "workspaceFiles/changes",
+                JSONObject().put("workspaceFileScopeId", sessionId).put("path", path).toString(),
+            )
+        }
+
     fun loadSessions(): List<NativeSessionItem> = authed { c ->
         val root = JSONObject(c.sessionList())
         val items = root.optJSONArray("items") ?: JSONArray()
