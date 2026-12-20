@@ -335,3 +335,13 @@
 - **稳定 key/按钮**：`ChatStreamingBlock.index` 为 Host chunk content block index，transient 行 key 用 block index；`streamStickToBottom && streaming != null` 时禁用「回到底部」按钮，用户上翻恢复。
 - **验证**：`NativeChatStreamTest` 增加 index/key 断言；全量 132 项测试、verify、assemble、comments 通过；AVD 录屏：中间版本仍抓到回到底部按钮（7.5s 帧），改 sticky 后最终包 6.5s/6.8s 帧回答在底部、按钮不出现；亮度曲线无近空帧/无黑屏闪烁；完成后无重复。
 - **限制/未实机**：运行中上翻时按钮恢复与滑回底部恢复跟随未实机点验；~32ms 合并最多滞后 1–2 行；`programmaticScroll` 为普通布尔数组（Main 线程协作）；无 Compose 交互自动化测试。
+
+## 追加：Agent Teams 复审修复（2026-12-20，fix/audit-followups）
+
+用户询问为何不用团队智能体后，派 `audit-stream`/`audit-preview` 并发只读复审 PR #62–#65；流式高/中风险项由 lead 修复，预览文档与死代码由 `audit-preview` 修复后统一验证。
+
+- **流式帧连续性**：`ChatAccumulator` 校验 Host `revision`、chunk index、end index 与活跃 attempt；异常返回 rebaseline，`NativeMobileChat` 以 `streamRetry++` 重开 follow 取 snapshot baseline，不再静默丢弃剩余流。
+- **block-end/工具 key**：`block-end` 权威创建/覆盖 text/reasoning/tool-call block；流式工具行 key 改为 content block index。
+- **用户上翻优先**：`DragInteraction` 跟踪 `userDragging`；拖动时即使处于程序化跟随窗口仍更新 sticky 并中止补底；重连 snapshot 保留已有 `streamStickToBottom`。
+- **预览跟随**：README/known-issues 描述统一为「预览无标题/无底栏保存分享打开方式；保存/分享仅交付物卡片；工具路径/文件面板预览无此操作」；清理 `formatBytes`/`PreviewState.*.bytes`/`FileStatInfo`/`statWorkspaceFile`/`workspaceFiles/stat`，`downloadToCache` 返回 `File`；`openWith` 保留并注明供未来入口。
+- **验证**：`NativeChatStreamTest` 9 项、全量 136 项测试、verify、assemble、comments check 通过；AVD 实测流式正常、无 rebaseline 日志。仍遗留：`olderRows` 重连清空、流式思考展开跨 durable 折叠、abandon 思考未翻译、fling 边缘时序、无 Compose 滚动交互测试。

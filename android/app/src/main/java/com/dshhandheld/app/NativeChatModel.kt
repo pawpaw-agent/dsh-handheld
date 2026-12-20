@@ -224,7 +224,7 @@ internal fun streamingChatRows(streaming: ChatStreamingState?): List<ChatRow> {
             "tool" -> if (block.toolName.isNotBlank() || block.toolArgs.isNotBlank()) {
                 val subCalls = emptyList<ChatSubCall>()
                 out += ChatRow(
-                    key = "stream:" + streaming.attemptId + ":t:" + block.toolCallId.ifBlank { "idx:" + block.index },
+                    key = "stream:" + streaming.attemptId + ":t:" + block.index,
                     seq = 0L,
                     kind = ChatRowKind.Tool,
                     turn = streaming.turn,
@@ -758,6 +758,8 @@ internal class ChatAccumulator {
     private val inboxSteering = ArrayList<JSONObject>()
     private var streamActive: ActiveStream? = null
     private var streamRetained: ChatStreamingState? = null
+    /** Host assistant-stream 每帧 revision 必须连续；跳号/丢帧返回 rebaseline，由 UI 重开 follow 取 snapshot baseline。 */
+    private var streamExpectedRevision = 1
     private var openTurn = 0
     private var stats = ChatStats()
     private var hasProjectionTurns = false
@@ -834,6 +836,7 @@ internal class ChatAccumulator {
 
     /** 打开 follow 流时采用 reconnect snapshot 的 assistantStream baseline（仅当请求 opt-in assistantStream）。 */
     fun applyAssistantBaseline(baseline: JSONObject?) {
+        streamExpectedRevision = (baseline?.optInt("revision", 0) ?: 0) + 1
         clearStreaming()
         val opening = baseline?.optJSONObject("activeAttempt") ?: return
         val attemptId = opening.optString("attemptId")
@@ -851,15 +854,23 @@ internal class ChatAccumulator {
         streamActive = active
     }
 
-    /** 处理 session/follow 的 assistant-stream 帧（start / chunk / end）。 */
-    fun applyAssistantFrame(frame: JSONObject?) {
-        if (frame == null) return
+    /** 处理 session/follow 的 assistant-stream 帧（start / chunk / end）。@return true 表示帧序不连续，需要重开 follow 取 snapshot baseline。 */
+    fun applyAssistantFrame(frame: JSONObject?): Boolean {
+        if (frame == null) return false
+        val revision = frame.optInt("revision", -1)
+        if (revision >= 0) {
+            if (revision != streamExpectedRevision) return true
+            streamExpectedRevision = revision + 1
+        }
         val attemptId = frame.optString("attemptId")
-        if (attemptId.isBlank()) return
+        if (attemptId.isBlank()) return false
         when (frame.optString("type")) {
             "start" -> {
-                // 同一 attempt 的重复 start 或已有活跃流时忽略；已有 settled 旧流则替换。
-                if (streamActive != null) return
+                val existing = streamActive
+                if (existing != null) {
+                    // 同一 attempt 的重复 start 忽略；活跃流中出现另一 attempt 的 start 说明旧 end 丢失，需要重同步。
+                    return existing.attemptId != attemptId
+                }
                 val active = ActiveStream(
                     attemptId = attemptId,
                     startedAfterSeq = frame.optLong("startedAfterSeq", 0L),
@@ -868,31 +879,34 @@ internal class ChatAccumulator {
                 )
                 streamRetained = null
                 streamActive = active
+                return false
             }
             "chunk" -> {
-                val active = streamActive ?: return
-                if (active.attemptId != attemptId) return
+                val active = streamActive ?: return false
+                if (active.attemptId != attemptId) return false
                 val index = frame.optInt("index", -1)
-                if (index != active.nextIndex) return
+                if (index != active.nextIndex) return true
                 active.nextIndex = index + 1
-                applyStreamChunk(active, frame.optJSONObject("chunk") ?: return)
+                applyStreamChunk(active, frame.optJSONObject("chunk") ?: return false)
+                return false
             }
             "end" -> {
-                val active = streamActive ?: return
-                if (active.attemptId != attemptId) return
+                val active = streamActive ?: return false
+                if (active.attemptId != attemptId) return false
                 val index = frame.optInt("index", -1)
                 streamActive = null
                 if (index != active.nextIndex) {
-                    // 丢帧时不保留半截内容，等 reconnect snapshot baseline 恢复。
                     streamRetained = null
-                    return
+                    return true
                 }
                 val outcome = frame.optJSONObject("outcome") ?: JSONObject()
                 val committedMessage = outcome.optString("kind") == "committed" &&
                     outcome.optString("eventType") == "assistant/message"
                 streamRetained = if (committedMessage) active.toState(settled = true) else null
+                return false
             }
         }
+        return false
     }
 
     private fun expandAssistantRecords(records: JSONArray?): List<JSONObject> {
@@ -955,17 +969,39 @@ internal class ChatAccumulator {
                 }
             }
             "block-end" -> {
-                // block-end 携带完整 block；delta 已累积出内容，仅在 tool-call 缺失 name 时补充。
+                // block-end 携带权威完整 block：适配器只发 block-end（无 delta）时也要创建/替换，
+                // 与 delta 累积不一致时以 block-end 为准（对齐 Host BlockAssembler）。
                 val block = chunk.optJSONObject("block") ?: return
-                if (block.optString("type") == "tool-call") {
-                    val id = block.optString("id")
-                    val target = active.blocks[index] ?: return
-                    if (target.kind == "tool") {
-                        if (target.toolCallId.isBlank() && id.isNotBlank()) target.toolCallId = id
-                        val name = block.optString("name")
-                        if (target.toolName.isBlank() && name.isNotBlank()) target.toolName = name
-                        val arguments = block.optString("arguments")
-                        if (target.toolArgs.isEmpty() && arguments.isNotEmpty()) target.toolArgs.append(arguments)
+                val type = block.optString("type")
+                when (type) {
+                    "text", "reasoning" -> {
+                        val kind = if (type == "text") "text" else "reasoning"
+                        val text = block.optString("text")
+                        val existing = active.blocks[index]
+                        if (existing != null && existing.kind == kind) {
+                            if (text.isNotEmpty()) {
+                                existing.text.clear()
+                                existing.text.append(text)
+                            }
+                        } else if (text.isNotBlank()) {
+                            val created = StreamBlockBuilder(kind)
+                            created.text.append(text)
+                            active.blocks[index] = created
+                        }
+                    }
+                    "tool-call" -> {
+                        val id = block.optString("id")
+                        val target = active.blocks[index] ?: StreamBlockBuilder("tool", id).also { active.blocks[index] = it }
+                        if (target.kind == "tool") {
+                            if (id.isNotBlank()) target.toolCallId = id
+                            val name = block.optString("name")
+                            if (name.isNotBlank()) target.toolName = name
+                            val arguments = block.optString("arguments")
+                            if (arguments.isNotEmpty()) {
+                                target.toolArgs.clear()
+                                target.toolArgs.append(arguments)
+                            }
+                        }
                     }
                 }
             }

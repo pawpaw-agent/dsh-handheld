@@ -160,6 +160,8 @@ internal fun NativeMobileChatScreen(
     var streamStickToBottom by remember(session.sessionId) { mutableStateOf(true) }
     // 程序化滚动（流式跟随/回到底部）期间不把瞬时非贴底当成用户上翻。
     val programmaticScroll = remember(session.sessionId) { booleanArrayOf(false) }
+    // 用户手指拖动中：即使恰逢程序化跟随窗口，也必须让上翻意图生效。
+    val userDragging = remember(session.sessionId) { booleanArrayOf(false) }
     var input by remember(session.sessionId) { mutableStateOf("") }
     var pickedImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
     var pickedFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
@@ -320,7 +322,7 @@ internal fun NativeMobileChatScreen(
             status = "已连接会话流"
             error = null
             var lastSeq = 0L
-            while (isActive) {
+            followLoop@ while (isActive) {
                 val event = withContext(Dispatchers.IO) { stream.next(500) } ?: continue
                 when (event) {
                     is DshStreamEvent.Item -> {
@@ -331,7 +333,7 @@ internal fun NativeMobileChatScreen(
                                 // 打开会话（首次 snapshot）无条件滚到底部；重连 snapshot 仅在用户原本贴底时才跟随。
                                 val wasNearBottom = chatAtBottom()
                                 val firstSnapshot = !receivedSnapshot
-                                streamStickToBottom = firstSnapshot || wasNearBottom
+                                streamStickToBottom = firstSnapshot || wasNearBottom || streamStickToBottom
                                 receivedSnapshot = true
                                 if (firstSnapshot || wasNearBottom) forceScrollTick++
                                 val nextAcc = parseChatSnapshot(records, frame.optJSONObject("projections"))
@@ -369,7 +371,13 @@ internal fun NativeMobileChatScreen(
                             "assistant-stream" -> {
                                 val inner = frame.optJSONObject("frame") ?: continue
                                 val activeAcc = acc ?: ChatAccumulator().also { acc = it }
-                                activeAcc.applyAssistantFrame(inner)
+                                val needsRebaseline = activeAcc.applyAssistantFrame(inner)
+                                if (needsRebaseline) {
+                                    DiagLog.w("DshHandheld", "assistant-stream 帧序不连续，重开 follow 取 snapshot baseline")
+                                    status = "流式帧不连续，正在重新同步…"
+                                    streamRetry++
+                                    break@followLoop
+                                }
                                 val frameType = inner.optString("type")
                                 if (frameType == "start" || frameType == "chunk") running = true
                                 if (frameType == "chunk") {
@@ -513,7 +521,7 @@ internal fun NativeMobileChatScreen(
                 try {
                     repeat(2) { androidx.compose.runtime.withFrameNanos { } }
                     var settle = 0
-                    while (settle < 3 && listState.canScrollForward) {
+                    while (settle < 3 && !userDragging[0] && listState.canScrollForward) {
                         runCatching { listState.scrollBy(200_000f) }
                         androidx.compose.runtime.withFrameNanos { }
                         settle++
@@ -528,7 +536,23 @@ internal fun NativeMobileChatScreen(
     // 用户拖动/惯性滚动时更新贴底意图：上翻即停止跟随并显示回到底部；滑回底部恢复跟随。
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow { chatAtBottom() to listState.isScrollInProgress }.collect { (bottom, scrolling) ->
-            if (scrolling && !programmaticScroll[0]) streamStickToBottom = bottom
+            if (scrolling && (userDragging[0] || !programmaticScroll[0])) streamStickToBottom = bottom
+        }
+    }
+
+    // 手指拖动优先于程序化跟随窗口：拖动中实时按是否贴底更新 sticky；松手/取消后再落一次，
+    // 之后惯性滑动由上面的 isScrollInProgress 观察接管。
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is androidx.compose.foundation.interaction.DragInteraction.Start -> userDragging[0] = true
+                is androidx.compose.foundation.interaction.DragInteraction.Stop,
+                is androidx.compose.foundation.interaction.DragInteraction.Cancel -> {
+                    userDragging[0] = false
+                    streamStickToBottom = chatAtBottom()
+                }
+                else -> {}
+            }
         }
     }
 
