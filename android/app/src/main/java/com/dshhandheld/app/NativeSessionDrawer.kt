@@ -277,6 +277,11 @@ internal fun NativeSessionDrawer(
     var renameDraft by remember { mutableStateOf("") }
     var renameBusy by remember { mutableStateOf(false) }
     var renameError by remember { mutableStateOf<String?>(null) }
+    var addWorkspaceOpen by remember { mutableStateOf(false) }
+    var addWorkspacePath by remember { mutableStateOf("") }
+    var addWorkspaceBusy by remember { mutableStateOf(false) }
+    var addWorkspaceError by remember { mutableStateOf<String?>(null) }
+    val addWorkspaceFocus = remember { FocusRequester() }
     val renameFocus = remember { FocusRequester() }
     var archiveConfirm by remember { mutableStateOf<DrawerArchiveConfirm?>(null) }
     var archiveConfirmBusy by remember { mutableStateOf(false) }
@@ -514,6 +519,36 @@ internal fun NativeSessionDrawer(
             } catch (t: Throwable) {
                 renameBusy = false
                 renameError = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "重命名失败，请稍后重试"
+            }
+        }
+    }
+
+    fun submitAddWorkspace() {
+        val path = addWorkspacePath.trim()
+        if (path.isEmpty() || addWorkspaceBusy) return
+        addWorkspaceBusy = true
+        addWorkspaceError = null
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) { activity.workspaceCreate(path) }
+                val outcome = parseWorkspaceCreateEnvelope(raw)
+                if (outcome.ok) {
+                    addWorkspaceOpen = false
+                    addWorkspaceBusy = false
+                    addWorkspacePath = ""
+                    addWorkspaceError = null
+                    onSessionsChanged()
+                    showMessage(if (outcome.created) "已添加工作区" else "已找到现有工作区")
+                } else {
+                    addWorkspaceBusy = false
+                    addWorkspaceError = workspaceAddErrorMessage(outcome.errorCode, outcome.errorMessage)
+                }
+            } catch (e: CancellationException) {
+                addWorkspaceBusy = false
+                throw e
+            } catch (t: Throwable) {
+                addWorkspaceBusy = false
+                addWorkspaceError = workspaceAddErrorMessage(null, t.message)
             }
         }
     }
@@ -1019,7 +1054,12 @@ internal fun NativeSessionDrawer(
                             DrawerIconButton(
                                 iconRes = R.drawable.lucide_ic_folder_plus,
                                 contentDescription = "添加工作区",
-                                onClick = { showMessage("添加工作区暂未支持，后续版本补齐") },
+                                onClick = {
+                                    addWorkspacePath = ""
+                                    addWorkspaceError = null
+                                    addWorkspaceBusy = false
+                                    addWorkspaceOpen = true
+                                },
                                 tint = palette.textSecondary,
                             )
                         }
@@ -1114,6 +1154,84 @@ internal fun NativeSessionDrawer(
                     Spacer(Modifier.width(10.dp))
                     Text("设置", color = palette.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f))
                     Icon(painterResource(R.drawable.lucide_ic_settings), contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+
+    LaunchedEffect(addWorkspaceOpen) {
+        if (addWorkspaceOpen) {
+            delay(120)
+            runCatching { addWorkspaceFocus.requestFocus() }
+        }
+    }
+
+        // 添加工作区模态（Host workspace/create；仅注册已有目录，不创建目录）
+        if (addWorkspaceOpen) {
+            DrawerModalCard(
+                onDismiss = { if (!addWorkspaceBusy) { addWorkspaceOpen = false; addWorkspaceError = null } },
+                dismissible = !addWorkspaceBusy,
+            ) {
+                Text("添加工作区", color = palette.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "输入 Host 上已存在的目录绝对路径；工作区会显示在侧栏，并可在其中新建会话。",
+                    color = palette.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.inputMajor)
+                        .border(1.dp, palette.borderL4, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    BasicTextField(
+                        value = addWorkspacePath,
+                        onValueChange = { addWorkspacePath = it; addWorkspaceError = null },
+                        modifier = Modifier.fillMaxWidth().focusRequester(addWorkspaceFocus),
+                        singleLine = true,
+                        enabled = !addWorkspaceBusy,
+                        textStyle = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, color = palette.textPrimary),
+                        cursorBrush = SolidColor(palette.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitAddWorkspace() }),
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (addWorkspacePath.isEmpty()) {
+                                    Text("Host 目录绝对路径，例如 /home/user/project", color = palette.textTertiary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                }
+                if (addWorkspaceBusy) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("正在添加工作区…", color = palette.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                addWorkspaceError?.takeIf { it.isNotBlank() }?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(message, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    DrawerButton(
+                        text = "取消",
+                        onClick = { if (!addWorkspaceBusy) { addWorkspaceOpen = false; addWorkspaceError = null } },
+                        enabled = !addWorkspaceBusy,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    DrawerButton(
+                        text = "添加",
+                        onClick = { submitAddWorkspace() },
+                        primary = true,
+                        enabled = !addWorkspaceBusy && addWorkspacePath.trim().isNotEmpty(),
+                    )
                 }
             }
         }

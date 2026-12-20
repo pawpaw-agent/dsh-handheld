@@ -267,6 +267,12 @@ class NativeClientActivity : ComponentActivity() {
     fun sessionSelectModel(sessionId: String, provider: String, model: String, reasoningEffort: String?): String =
         authed { it.sessionSelectModel(sessionId, provider, model, reasoningEffort?.takeIf { effort -> effort.isNotBlank() }) }
     fun cotTranslationLimitsJson(): String = authed { it.cotTranslationLimits() }
+    /** 通过 Host `workspace/create` 注册（或解析）一个已存在的目录；返回完整 RPC envelope 以读取业务错误。 */
+    fun workspaceCreate(path: String): String = authed { c ->
+        val request = JSONObject().put("path", path)
+        c.rpcEnvelope("workspace/create", JSONObject().put("request", request).toString())
+    }
+
     fun messageFeedbackList(sessionId: String): String = authed { c ->
         val request = JSONObject().put("sessionId", sessionId)
         c.rpc("messageFeedback/list", JSONObject().put("request", request).toString())

@@ -107,6 +107,12 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **侧栏添加工作区（workspace/create）（2026-12-21，feat/add-workspace）**：替换抽屉「添加工作区暂未支持」占位，支持输入 Host 目录绝对路径注册/复用工作区并刷新会话树。
+  - **协议/解析**：新增 `NativeWorkspaceAdd`：`parseWorkspaceCreateEnvelope` 解析 `workspace/create` 响应（成功校验 `value.workspace.workspaceId`、读取 `created`；失败保留 error code/message，非法/缺字段安全返回）；`workspaceAddErrorMessage` 将 `workspace/invalid-path` 映射为路径不存在/不是目录、`gateway/bad-request`、`workspace/not-found` 与通用失败文案；`NativeClientActivity.workspaceCreate(path)` 走 `rpcEnvelope` 以保留业务错误。
+  - **抽屉 UI**：文件夹加号按钮打开「添加工作区」模态（`DrawerModalCard`）：说明只能注册已有目录、Host 绝对路径输入框（自动聚焦、Done 提交）、取消/添加按钮、提交中「正在添加工作区…」、内联错误；成功后关闭、调用 `onSessionsChanged()` 刷新工作区/会话树，并按 `created` 提示「已添加工作区」或「已找到现有工作区」。
+  - **真实 Host 验证**：隔离 Host（3099）调用 `/api/workspace/create`：已存在目录 `/tmp/dsh-ws-probe` → `{ok:true,value:{workspace:{workspaceId,path,title,sessionIds,createdAt,updatedAt},created:true}}`；不存在目录 → `{ok:false,error:{code:"workspace/invalid-path",message:"... ENOENT ...",details:{path}}}`，与解析器/错误映射假设一致；临时 Host 与目录已清理，3080 未触碰。
+  - **测试/验证**：新增 `NativeWorkspaceAddTest`（创建/已存在/缺字段/非法 JSON、错误文案映射）；全量 Android **233 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改（67 passed / 5 ignored）。
+  - **限制/后续**：仅注册 Host 上已有目录，未使用 `directoryPicker` 浏览/新建目录；需手动输入绝对路径（不展开 `~`/环境变量）；未支持工作区重命名/删除/排序；成功后依赖刷新列表，网络慢时可能短暂显示旧列表；未真机验证。
 - **PDF 文本搜索（PDFBox-Android）（2026-12-21，feat/pdf-text-search）**：补齐 PDF 预览的全文搜索与按页定位（渲染仍由系统 PdfRenderer；新增 Apache-2.0 依赖 `com.tom-roush:pdfbox-android:2.0.27.0` 仅用于文本提取）。
   - **文本提取/搜索**：新增 `NativePdfTextSearch`：`normalizePdfText` 折叠换行/连续空白；`pdfSnippetFor`/`pdfSnippetsInText`/`pdfSearchSnippets` 做大小写不敏感、字面量（非正则）匹配并生成前后省略号上下文片段（默认半径 28），支持一页多次出现与 `maxHits` 截断；`PdfTextSearcher` 用 `PDFBoxResourceLoader.init` + `PDDocument.load` 打开，按页用 `PDFTextStripper` 提取并缓存，搜索上限 2000 页/100 处，`close` 释放；损坏/加密 PDF 安全失败。
   - **UI**：`PdfPreviewBody` 底部 HUD 增加「搜索」入口；`PdfTextSearchDialog`：关键词输入（至少 2 个字符，250ms 防抖，IO 线程搜索）、结果列表「第 N 页 + 片段」、点击 `listState.scrollToItem(pageIndex)` 跳页并关闭；含读取中/搜索中/未找到/失败状态与关闭按钮；搜索器通过 `produceState` 加载并由 `DisposableEffect` 关闭。
