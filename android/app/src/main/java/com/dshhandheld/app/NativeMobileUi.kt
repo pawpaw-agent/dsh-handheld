@@ -50,7 +50,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -83,10 +85,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.mikepenz.markdown.compose.MarkdownElement
+import com.mikepenz.markdown.compose.components.MarkdownComponents
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.intellij.markdown.ast.ASTNode
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.dsh_core.DshStreamEvent
@@ -1435,6 +1440,9 @@ private fun MobilePickerDialog(
     }
 }
 
+/** 流式消息语境：供代码块选择 streaming 增量高亮路径（参考 web 的 streaming/settled 双高亮臂）。 */
+internal val LocalMobileMarkdownStreaming = compositionLocalOf { false }
+
 @Composable
 internal fun MobileMarkdown(text: String, modifier: Modifier = Modifier, compact: Boolean = false, imageContext: MarkdownImageContext? = null, streaming: Boolean = false) {
     val imageTransformer = remember(imageContext) { DshMarkdownImageTransformer(imageContext) }
@@ -1639,17 +1647,58 @@ private fun MobileMarkdownStreamingBlock(
                 else -> generation += 1
             }
         }
-        com.mikepenz.markdown.m3.Markdown(
-            streamingMarkdownState = state,
-            modifier = modifier.fillMaxWidth(),
-            colors = colors,
-            typography = typography,
-            padding = padding,
-            dimens = dimens,
-            imageTransformer = imageTransformer,
-            components = components,
-        )
+        CompositionLocalProvider(LocalMobileMarkdownStreaming provides true) {
+            com.mikepenz.markdown.m3.Markdown(
+                streamingMarkdownState = state,
+                modifier = modifier.fillMaxWidth(),
+                colors = colors,
+                typography = typography,
+                padding = padding,
+                dimens = dimens,
+                imageTransformer = imageTransformer,
+                components = components,
+                success = { snapshot, markdownComponents, successModifier ->
+                    MobileStreamingMarkdownSuccess(state, snapshot, markdownComponents, successModifier)
+                },
+            )
+        }
     }
+}
+
+/**
+ * 参考 web 的 StreamingRenderer：冻结块与不稳定尾部分开渲染。
+ * 顶层块以源码偏移做稳定 key；已冻结块缓存其源串，只随新快照追加，尾部节点按更新重算。
+ */
+@Composable
+private fun MobileStreamingMarkdownSuccess(
+    state: com.mikepenz.markdown.model.StreamingMarkdownState,
+    snapshot: com.mikepenz.markdown.model.StreamingMarkdownState.Snapshot,
+    components: MarkdownComponents,
+    modifier: Modifier,
+) {
+    val content = state.content
+    Column(modifier) {
+        snapshot.stableAst.forEach { node ->
+            key(node.startOffset, node.endOffset) {
+                MobileStreamingMarkdownNode(node, content, components, frozen = true)
+            }
+        }
+        snapshot.unstableAstTail.forEach { node ->
+            key(node.startOffset, node.endOffset) {
+                MobileStreamingMarkdownNode(node, content, components, frozen = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileStreamingMarkdownNode(node: ASTNode, content: CharSequence, components: MarkdownComponents, frozen: Boolean) {
+    // 对齐 web StreamingRenderer：不在文档末尾（endOffset < content.length）的冻结块缓存首次渲染源串；
+    // 尾部块、以及仍可能继续增长（endOffset == content.length）的块每次快照都重新取当前源串。
+    // （content 是持续增长的 StringBuilder，不能用它作为 remember key：同一实例变化不会触发失效。）
+    val cacheable = frozen && node.endOffset < content.length
+    val source = if (cacheable) remember(node) { content.toString() } else content.toString()
+    MarkdownElement(node, components, source)
 }
 
 @Composable

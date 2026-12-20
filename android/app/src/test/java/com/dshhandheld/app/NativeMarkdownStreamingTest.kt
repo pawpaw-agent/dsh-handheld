@@ -68,4 +68,24 @@ class NativeMarkdownStreamingTest {
         composeRule.waitForIdle()
         assertTrue("stale stream text survived reset", !hasText("stream-first") && !hasText("stream-second"))
     }
+
+
+    @Test
+    fun streamingCodeBlockShowsCurrentCodeAndResetsWithoutStaleCode() {
+        var content by mutableStateOf("```kotlin\nval old = 1")
+        composeRule.setContent {
+            DshMobileTheme { MobileMarkdown(content, streaming = true) }
+        }
+        composeRule.waitUntil(5_000) { hasText("val old = 1") }
+
+        // 与 web streaming/settled 双高亮臂对齐：非前缀回退重建 streaming 状态，旧代码不能残留。
+        composeRule.runOnUiThread { content = "```kotlin\nval new = 2" }
+        composeRule.waitUntil(5_000) { hasText("val new = 2") }
+        composeRule.waitForIdle()
+        assertTrue("stale code survived reset", !hasText("val old = 1"))
+
+        // append-only 增长：同一代码块增量高亮，新增行立即出现。
+        composeRule.runOnUiThread { content = "```kotlin\nval new = 2\nval next = 3" }
+        composeRule.waitUntil(5_000) { hasText("val next = 3") }
+    }
 }
