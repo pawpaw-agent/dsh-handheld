@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **xlsx 色阶条件格式（colorScale）（2026-12-21，feat/xlsx-color-scale）**：在上一轮 cellIs/文本条件格式基础上，支持 2–3 色（及多色）色阶填充。
+  - **解析**：`cfRule type="colorScale"` 解析内嵌 `<colorScale>` 的 `cfvo`（min/max/num/percent/percentile；num/percent/percentile 需 val，其余 null）与 `color`（复用 styles theme 的 `parseExcelColor`，支持 rgb/theme+tint/indexed）；至少 2 个 stop；`dxfId` 不再必需；范围仍按 `sqref` 解析并按 maxRows/maxCols 钳制。
+  - **应用**：按每个 `sqref` 范围内已加载单元格的原始数值计算 min/max（或 num/percent/percentile 阈值），对色阶中的值做 RGB 线性插值并写入 `fillColor`（含 alpha 插值）；首/末阈值外取端色；同一单元格多规则仍按 priority 从低到高应用（数字越小越优先）；色阶不改文字/粗体/格式。
+  - **测试/验证**：`NativeSpreadsheetModelTest` 新增 `colorScaleFixture`/`appliesColorScaleConditionalFormatting`：A1:A3（0/50/100）三色色阶 min 红 / num 50 黄 / max 绿；B1:B3 两色色阶红→绿在 0/50/100 得到红 / `0xFF808000`（线性中点）/ 绿；原始文本不变；全量 Android **226 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改（67 passed / 5 ignored）。
+  - **限制/后续**：`cfvo type="formula"`/custom 公式未支持；色阶范围按当前加载的单元格计算（与 Excel 对隐藏/空单元格的精确语义可能不同）；percentile 使用线性插值近似；dataBar/iconSet 等仍未支持；未真机验证。
 - **xlsx 条件格式（cellIs/文本规则）（2026-12-21，feat/xlsx-conditional-formatting）**：xlsx 预览开始应用工作表条件格式的差异样式（dxf），常见的高亮/阈值规则可上屏。
   - **解析/匹配**：`styles.xml` 解析 `<dxfs>`（font color/bold、solid fill 颜色，复用 rgb/theme/indexed 解析）；工作表解析 `<conditionalFormatting sqref>` 范围与 `<cfRule>`：支持 `cellIs`（greaterThan/lessThan/>=/<=/equal/notEqual/between/notBetween）与 `containsText`/`notContainsText`/`beginsWith`/`endsWith`/`containsBlanks`/`notContainsBlanks`；数值规则使用单独保留的原始数值（`t` 为空/n 的 `<v>`），因此格式化后的日期/百分比/千分位仍按原始数比较；文本规则大小写不敏感；规则按 priority 从低到高应用（数字越小优先级越高，后应用覆盖低优先级已写入的颜色，dxf 未指定的属性保留原样式）。
   - **应用**：仅对已存在的单元格生效；范围按 maxRows/maxCols 钳制；公式引用/函数等无法解析为常量时跳过该规则（不支持动态公式求值）；支持 `dxfs` 中颜色/粗体覆盖 `fillColor`/`textColor`/`bold`，UI 无需改动（既有样式渲染复用）。

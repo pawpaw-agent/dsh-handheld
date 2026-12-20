@@ -254,6 +254,49 @@ class NativeSpreadsheetModelTest {
         assertNull(sheet.rows[1][2].fillColor)
     }
 
+    private fun colorScaleFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Scale" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+                <row r="1"><c r="A1"><v>0</v></c><c r="B1"><v>0</v></c></row>
+                <row r="2"><c r="A2"><v>50</v></c><c r="B2"><v>50</v></c></row>
+                <row r="3"><c r="A3"><v>100</v></c><c r="B3"><v>100</v></c></row>
+            </sheetData>
+            <conditionalFormatting sqref="A1:A3">
+                <cfRule type="colorScale" priority="1"><colorScale>
+                    <cfvo type="min"/><cfvo type="num" val="50"/><cfvo type="max"/>
+                    <color rgb="FFFF0000"/><color rgb="FFFFFF00"/><color rgb="FF00FF00"/>
+                </colorScale></cfRule>
+            </conditionalFormatting>
+            <conditionalFormatting sqref="B1:B3">
+                <cfRule type="colorScale" priority="1"><colorScale>
+                    <cfvo type="min"/><cfvo type="max"/>
+                    <color rgb="FFFF0000"/><color rgb="FF00FF00"/>
+                </colorScale></cfRule>
+            </conditionalFormatting>
+            </worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun appliesColorScaleConditionalFormatting() {
+        val result = parseXlsx(colorScaleFixture()) as XlsxParseResult.Ok
+        val sheet = result.workbook.sheets[0]
+        // 三色色阶：min=0 红、num=50 黄、max=100 绿。
+        assertEquals(0xFFFF0000.toInt(), sheet.rows[0][0].fillColor)
+        assertEquals(0xFFFFFF00.toInt(), sheet.rows[1][0].fillColor)
+        assertEquals(0xFF00FF00.toInt(), sheet.rows[2][0].fillColor)
+        // 两色色阶：中间值 50 在 0..100 间线性插值为红绿中点。
+        assertEquals(0xFFFF0000.toInt(), sheet.rows[0][1].fillColor)
+        assertEquals(0xFF808000.toInt(), sheet.rows[1][1].fillColor)
+        assertEquals(0xFF00FF00.toInt(), sheet.rows[2][1].fillColor)
+        // 原始单元格文本不受影响。
+        assertEquals("50", sheet.rows[1][0].text)
+    }
+
     @Test
     fun rejectsBrokenZipAndMissingWorkbook() {
         assertTrue(parseXlsx(byteArrayOf(1, 2, 3, 4)) is XlsxParseResult.Error)
