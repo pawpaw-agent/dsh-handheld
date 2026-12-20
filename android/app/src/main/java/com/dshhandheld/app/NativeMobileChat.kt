@@ -927,10 +927,10 @@ internal fun NativeMobileChatScreen(
         }
     }
 
-    fun forkSession() {
+    fun forkSession(atSeq: Long?) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { activity.forkSession(session.sessionId) }
+                withContext(Dispatchers.IO) { activity.forkSession(session.sessionId, atSeq) }
                 onToast("已创建分支会话")
                 onSessionsRefresh()
             } catch (ce: CancellationException) {
@@ -1055,7 +1055,7 @@ internal fun NativeMobileChatScreen(
                             is ChatListEntry.TailEntry -> ChatTurnActionsRow(
                                 tail = entry.tail,
                                 onCopy = { copyText("消息", it) },
-                                onBranch = { forkSession() },
+                                onBranch = { forkSession(entry.tail.branchSeq) },
                                 onBranchUnavailable = { onToast("仅可从已完成轮次的最后一条消息分支") },
                                 feedbackRating = feedbackItems[entry.tail.messageId]?.rating,
                                 onFeedback = { rating -> handleMessageFeedback(entry.tail.messageId, rating) },
