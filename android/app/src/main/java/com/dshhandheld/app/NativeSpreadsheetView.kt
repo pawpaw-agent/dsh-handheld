@@ -36,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -214,6 +216,24 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                                 modifier = Modifier.width(spanWidth).fillMaxHeight()
                                     .background(fill ?: defaultBg)
                                     .border(0.5.dp, p.borderL1)
+                                    .drawWithContent {
+                                        drawContent()
+                                        if (!covered && cell != null) {
+                                            val stroke = 1.5.dp.toPx()
+                                            cell.borderTop?.let { color ->
+                                                drawLine(Color(color), Offset(0f, stroke / 2f), Offset(size.width, stroke / 2f), strokeWidth = stroke)
+                                            }
+                                            cell.borderRight?.let { color ->
+                                                drawLine(Color(color), Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), strokeWidth = stroke)
+                                            }
+                                            cell.borderBottom?.let { color ->
+                                                drawLine(Color(color), Offset(0f, size.height - stroke / 2f), Offset(size.width, size.height - stroke / 2f), strokeWidth = stroke)
+                                            }
+                                            cell.borderLeft?.let { color ->
+                                                drawLine(Color(color), Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), strokeWidth = stroke)
+                                            }
+                                        }
+                                    }
                                     .clickable(enabled = !covered && text.isNotEmpty()) { selectedCell = rowIndex to cellCol }
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                                 contentAlignment = alignment,

@@ -518,12 +518,12 @@ private fun htmlInlineAnnotated(el: Element, p: DshPalette, onOpenUrl: (String) 
 private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: MarkdownImageContext?) {
     val p = LocalDshPalette.current
     when (el.tagName().lowercase()) {
-        "h1" -> HtmlHeading(el.text(), 22.sp, 30.sp, p)
-        "h2" -> HtmlHeading(el.text(), 20.sp, 28.sp, p)
-        "h3" -> HtmlHeading(el.text(), 18.sp, 26.sp, p)
-        "h4" -> HtmlHeading(el.text(), 15.sp, 23.sp, p)
-        "h5" -> HtmlHeading(el.text(), 14.sp, 22.sp, p)
-        "h6" -> HtmlHeading(el.text(), 13.sp, 20.sp, p)
+        "h1" -> HtmlHeadingBlock(el, 22.sp, 30.sp, p, onOpenUrl, imageContext)
+        "h2" -> HtmlHeadingBlock(el, 20.sp, 28.sp, p, onOpenUrl, imageContext)
+        "h3" -> HtmlHeadingBlock(el, 18.sp, 26.sp, p, onOpenUrl, imageContext)
+        "h4" -> HtmlHeadingBlock(el, 15.sp, 23.sp, p, onOpenUrl, imageContext)
+        "h5" -> HtmlHeadingBlock(el, 14.sp, 22.sp, p, onOpenUrl, imageContext)
+        "h6" -> HtmlHeadingBlock(el, 13.sp, 20.sp, p, onOpenUrl, imageContext)
         "p" -> {
             val images = el.select("img")
             if (images.isNotEmpty()) {
@@ -574,7 +574,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                 }
             }
         }
-        "table" -> HtmlTable(el, onOpenUrl)
+        "table" -> HtmlTable(el, onOpenUrl, imageContext)
         "hr" -> Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
         "div", "section", "article", "main", "header", "footer" -> HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext)
         "img" -> HtmlBlockImage(el, imageContext, linkUrl = htmlAnchorHref(el), onOpenUrl = onOpenUrl)
@@ -684,12 +684,36 @@ private fun HtmlBlockImage(
 }
 
 @Composable
+private fun HtmlHeadingBlock(
+    el: Element,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit,
+    p: DshPalette,
+    onOpenUrl: (String) -> Unit,
+    imageContext: MarkdownImageContext?,
+) {
+    val images = el.select("img")
+    val withoutImages = if (images.isNotEmpty()) el.clone().also { clone -> clone.select("img").remove() } else el
+    val text = withoutImages.text()
+    if (images.isEmpty()) {
+        HtmlHeading(text, fontSize, lineHeight, p)
+    } else {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (text.isNotBlank()) HtmlHeading(text, fontSize, lineHeight, p)
+            images.forEach { image ->
+                HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
+            }
+        }
+    }
+}
+
+@Composable
 private fun HtmlHeading(text: String, fontSize: androidx.compose.ui.unit.TextUnit, lineHeight: androidx.compose.ui.unit.TextUnit, p: DshPalette) {
     Text(text, color = p.textPrimary, fontSize = fontSize, lineHeight = lineHeight, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
-private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit) {
+private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: MarkdownImageContext?) {
     val p = LocalDshPalette.current
     val rows = el.select("tr")
     val maxCols = rows.maxOfOrNull { it.children().size } ?: 0
@@ -705,13 +729,32 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit) {
                         val cell = cells.getOrNull(index)
                         Box(Modifier.width(150.dp).border(0.5.dp, p.borderL1).padding(horizontal = 8.dp, vertical = 6.dp)) {
                             if (cell != null) {
-                                Text(
-                                    text = htmlInlineAnnotated(cell, p, onOpenUrl),
-                                    color = if (header) p.textPrimary else p.textSecondary,
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp,
-                                    fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-                                )
+                                val images = cell.select("img")
+                                if (images.isEmpty()) {
+                                    Text(
+                                        text = htmlInlineAnnotated(cell, p, onOpenUrl),
+                                        color = if (header) p.textPrimary else p.textSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                        fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                } else {
+                                    val withoutImages = cell.clone().also { clone -> clone.select("img").remove() }
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (withoutImages.text().isNotBlank()) {
+                                            Text(
+                                                text = htmlInlineAnnotated(withoutImages, p, onOpenUrl),
+                                                color = if (header) p.textPrimary else p.textSecondary,
+                                                fontSize = 13.sp,
+                                                lineHeight = 19.sp,
+                                                fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                                            )
+                                        }
+                                        images.forEach { image ->
+                                            HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -181,6 +181,29 @@ class NativeSpreadsheetModelTest {
         assertEquals(0xFF4472C4.toInt(), sheet.rows[0][1].fillColor)
     }
 
+    private fun borderFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Borders" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/styles.xml", """<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><borders count="2"><border/><border><left style="thin"><color rgb="FF0000FF"/></left><right style="thin"><color rgb="FF0000FF"/></right><top style="thin"><color rgb="FF0000FF"/></top><bottom style="thin"><color rgb="FF0000FF"/></bottom></border></borders><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1"/></cellXfs></styleSheet>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Boxed</t></is></c><c r="B1" t="inlineStr"><is><t>Plain</t></is></c></row></sheetData></worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun parsesCellBorders() {
+        val result = parseXlsx(borderFixture()) as XlsxParseResult.Ok
+        val row = result.workbook.sheets[0].rows[0]
+        val boxed = row[0]
+        assertEquals(0xFF0000FF.toInt(), boxed.borderTop)
+        assertEquals(0xFF0000FF.toInt(), boxed.borderRight)
+        assertEquals(0xFF0000FF.toInt(), boxed.borderBottom)
+        assertEquals(0xFF0000FF.toInt(), boxed.borderLeft)
+        assertTrue(row[1].borderTop == null && row[1].borderLeft == null)
+    }
+
     @Test
     fun rejectsBrokenZipAndMissingWorkbook() {
         assertTrue(parseXlsx(byteArrayOf(1, 2, 3, 4)) is XlsxParseResult.Error)
