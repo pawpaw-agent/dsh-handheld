@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
@@ -93,12 +93,23 @@ fn mux_connect_error(error: tokio_tungstenite::tungstenite::Error) -> DshError {
 }
 
 const MUX_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Client-side WebSocket heartbeat interval (Host replies with Pong; any received frame refreshes activity).
+const MUX_PING_INTERVAL: Duration = Duration::from_secs(20);
+/// If no mux frame/Pong arrives for this long, the mux is considered dead and re-muxed on the next open.
+const MUX_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How often the watchdog re-checks the last activity timestamp.
+const MUX_WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
+/// Per-stream queue bound: a slow consumer gets its stream disconnected (Closed) instead of unbounded memory growth.
+const STREAM_QUEUE_CAPACITY: usize = 256;
+
+type StreamSender = SyncSender<DshStreamEvent>;
+type StreamRegistry = Arc<Mutex<HashMap<String, StreamSender>>>;
 
 #[derive(Clone)]
 struct MuxHandle {
     ws_tx: tokio::sync::mpsc::UnboundedSender<Message>,
-    streams: Arc<Mutex<HashMap<String, mpsc::Sender<DshStreamEvent>>>>,
-    /// Set by the mux reader/writer when the carrier is gone so open_stream can re-mux instead of reusing a dead socket.
+    streams: StreamRegistry,
+    /// Set by the mux reader/writer/watchdog when the carrier is gone so open_stream can re-mux instead of reusing a dead socket.
     alive: Arc<AtomicBool>,
 }
 
@@ -414,7 +425,74 @@ fn download_temp_path(dest: &std::path::Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Deliver one mux frame to its stream. Bounded queue: a slow consumer has its stream
+/// disconnected (the receiver becomes Disconnected/Closed) instead of buffering without limit.
+fn deliver_stream_event(streams: &StreamRegistry, stream_id: &str, event: DshStreamEvent) -> bool {
+    let sender = {
+        let guard = streams.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(stream_id).cloned()
+    };
+    let Some(sender) = sender else {
+        return false;
+    };
+    let terminal = matches!(&event, DshStreamEvent::End | DshStreamEvent::Error { .. });
+    match sender.try_send(event) {
+        Ok(()) => {
+            if terminal {
+                streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(stream_id);
+            }
+            true
+        }
+        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+            streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(stream_id);
+            false
+        }
+    }
+}
+
+/// Fail every active stream on this mux (socket close/read error/heartbeat timeout), then drop senders.
+fn broadcast_stream_error(streams: &StreamRegistry, code: &str, message: &str) {
+    let senders: Vec<_> = streams
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, sender)| sender)
+        .collect();
+    for sender in senders {
+        let _ = sender.try_send(DshStreamEvent::Error {
+            code: code.to_string(),
+            message: message.to_string(),
+        });
+    }
+}
+
 async fn connect_mux(base: &str, cookie: &str) -> Result<MuxHandle, DshError> {
+    connect_mux_with(
+        base,
+        cookie,
+        MUX_PING_INTERVAL,
+        MUX_IDLE_TIMEOUT,
+        MUX_WATCHDOG_INTERVAL,
+    )
+    .await
+}
+
+async fn connect_mux_with(
+    base: &str,
+    cookie: &str,
+    ping_interval: Duration,
+    idle_timeout: Duration,
+    watchdog_interval: Duration,
+) -> Result<MuxHandle, DshError> {
+    if ping_interval.is_zero() || idle_timeout.is_zero() || watchdog_interval.is_zero() {
+        return Err(fail("invalid mux heartbeat intervals"));
+    }
     let ws_base = if let Some(rest) = base.strip_prefix("https://") {
         format!("wss://{rest}")
     } else if let Some(rest) = base.strip_prefix("http://") {
@@ -443,76 +521,98 @@ async fn connect_mux(base: &str, cookie: &str) -> Result<MuxHandle, DshError> {
     let (mut writer, mut reader) = ws.split();
     let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
     let alive = Arc::new(AtomicBool::new(true));
+    let last_activity = Arc::new(Mutex::new(Instant::now()));
     let alive_for_writer = alive.clone();
+    let mut ping_timer = tokio::time::interval_at(tokio::time::Instant::now() + ping_interval, ping_interval);
+    ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tokio::spawn(async move {
-        while let Some(message) = ws_rx.recv().await {
-            if writer.send(message).await.is_err() {
-                break;
+        loop {
+            tokio::select! {
+                message = ws_rx.recv() => match message {
+                    Some(message) => {
+                        if writer.send(message).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                _ = ping_timer.tick() => {
+                    if writer.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
         alive_for_writer.store(false, Ordering::SeqCst);
         let _ = writer.close().await;
     });
     let alive_for_reader = alive.clone();
-    let streams: Arc<Mutex<HashMap<String, mpsc::Sender<DshStreamEvent>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let last_activity_for_reader = last_activity.clone();
+    let streams: StreamRegistry = Arc::new(Mutex::new(HashMap::new()));
     let streams_for_reader = streams.clone();
     tokio::spawn(async move {
         loop {
             match reader.next().await {
                 Some(Ok(Message::Text(text))) => {
+                    *last_activity_for_reader.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                     if let Some((stream_id, event)) = parse_stream_server_message(&text) {
-                        let terminal = matches!(event, DshStreamEvent::End | DshStreamEvent::Error { .. });
-                        let sender = streams_for_reader
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .get(&stream_id)
-                            .cloned();
-                        if let Some(sender) = sender {
-                            let _ = sender.send(event);
-                            if terminal {
-                                streams_for_reader
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .remove(&stream_id);
-                            }
-                        }
+                        deliver_stream_event(&streams_for_reader, &stream_id, event);
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => {
                     alive_for_reader.store(false, Ordering::SeqCst);
-                    let senders: Vec<_> = streams_for_reader
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .drain()
-                        .map(|(_, sender)| sender)
-                        .collect();
-                    for sender in senders {
-                        let _ = sender.send(DshStreamEvent::Error {
-                            code: "gateway/transport".into(),
-                            message: "stream mux socket closed".into(),
-                        });
-                    }
+                    broadcast_stream_error(
+                        &streams_for_reader,
+                        "gateway/transport",
+                        "stream mux socket closed",
+                    );
                     break;
                 }
-                Some(Ok(_)) => {}
+                Some(Ok(_)) => {
+                    *last_activity_for_reader.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+                }
                 Some(Err(e)) => {
                     alive_for_reader.store(false, Ordering::SeqCst);
-                    let senders: Vec<_> = streams_for_reader
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .drain()
-                        .map(|(_, sender)| sender)
-                        .collect();
-                    for sender in senders {
-                        let _ = sender.send(DshStreamEvent::Error {
-                            code: "gateway/transport".into(),
-                            message: format!("WebSocket mux read failed: {e}"),
-                        });
-                    }
+                    broadcast_stream_error(
+                        &streams_for_reader,
+                        "gateway/transport",
+                        &format!("WebSocket mux read failed: {e}"),
+                    );
                     break;
                 }
             }
+        }
+    });
+    let alive_for_watchdog = alive.clone();
+    let last_activity_for_watchdog = last_activity.clone();
+    let streams_for_watchdog = streams.clone();
+    let ws_tx_for_watchdog = ws_tx.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval_at(
+            tokio::time::Instant::now() + watchdog_interval,
+            watchdog_interval,
+        );
+        loop {
+            ticker.tick().await;
+            if !alive_for_watchdog.load(Ordering::SeqCst) {
+                break;
+            }
+            let idle = last_activity_for_watchdog
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .elapsed()
+                >= idle_timeout;
+            if !idle {
+                continue;
+            }
+            alive_for_watchdog.store(false, Ordering::SeqCst);
+            broadcast_stream_error(
+                &streams_for_watchdog,
+                "gateway/heartbeat",
+                "stream mux heartbeat timed out",
+            );
+            let _ = ws_tx_for_watchdog.send(Message::Close(None));
+            break;
         }
     });
     Ok(MuxHandle { ws_tx, streams, alive })
@@ -523,7 +623,7 @@ pub struct DshStream {
     receiver: Mutex<Receiver<DshStreamEvent>>,
     closed: AtomicBool,
     stream_id: String,
-    streams: Arc<Mutex<HashMap<String, mpsc::Sender<DshStreamEvent>>>>,
+    streams: StreamRegistry,
     ws_tx: tokio::sync::mpsc::UnboundedSender<Message>,
     _runtime: Arc<Runtime>,
 }
@@ -929,7 +1029,7 @@ impl DshClient {
         let ws_tx = mux.ws_tx.clone();
         let streams = mux.streams.clone();
         let stream_id = uuid::Uuid::new_v4().to_string();
-        let (tx, rx) = mpsc::channel::<DshStreamEvent>();
+        let (tx, rx) = mpsc::sync_channel::<DshStreamEvent>(STREAM_QUEUE_CAPACITY);
         streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1101,7 +1201,7 @@ impl DshClient {
             .map(|(_, sender)| sender)
             .collect();
         for sender in senders {
-            let _ = sender.send(DshStreamEvent::Error {
+            let _ = sender.try_send(DshStreamEvent::Error {
                 code: "gateway/transport".into(),
                 message: "client shut down".into(),
             });
@@ -1827,6 +1927,142 @@ mod tests {
         assert!(matches!(&remote, DshError::Remote { code, detail } if code == "session/conflict" && detail == "busy"), "{remote:?}");
         assert_eq!(remote.to_string(), "session/conflict: busy");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn slow_stream_consumer_is_disconnected_instead_of_unbounded_queue() {
+        let streams: StreamRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, rx) = mpsc::sync_channel::<DshStreamEvent>(1);
+        streams.lock().unwrap().insert("s1".into(), tx);
+        assert!(deliver_stream_event(
+            &streams,
+            "s1",
+            DshStreamEvent::Item { value_json: "1".into() }
+        ));
+        // Queue full: the slow stream is removed/dropped rather than buffered without bound.
+        assert!(!deliver_stream_event(
+            &streams,
+            "s1",
+            DshStreamEvent::Item { value_json: "2".into() }
+        ));
+        assert!(!streams.lock().unwrap().contains_key("s1"));
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(DshStreamEvent::Item { value_json }) => assert_eq!(value_json, "1"),
+            other => panic!("expected queued item, got {other:?}"),
+        }
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+        assert!(!deliver_stream_event(&streams, "missing", DshStreamEvent::End));
+    }
+
+    #[test]
+    fn mux_heartbeat_ping_keeps_idle_mux_alive() {
+        use tokio::net::TcpListener as AsyncListener;
+        use tokio_tungstenite::accept_async;
+
+        let server_runtime = Runtime::new().unwrap();
+        let listener = server_runtime.block_on(async { AsyncListener::bind("127.0.0.1:0").await.unwrap() });
+        let addr = listener.local_addr().unwrap();
+        let saw_ping = Arc::new(AtomicBool::new(false));
+        let saw_ping_for_server = saw_ping.clone();
+        let server = std::thread::spawn(move || {
+            server_runtime.block_on(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(tcp).await.unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                loop {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    match tokio::time::timeout(remaining, ws.next()).await {
+                        Ok(Some(Ok(Message::Ping(payload)))) => {
+                            saw_ping_for_server.store(true, Ordering::SeqCst);
+                            let _ = ws.send(Message::Pong(payload)).await;
+                        }
+                        Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Err(_) => break,
+                        Ok(Some(Ok(_))) => {}
+                        Ok(Some(Err(_))) => break,
+                    }
+                }
+                let _ = ws.close(None).await;
+            });
+        });
+        let runtime = Runtime::new().unwrap();
+        let mux = runtime
+            .block_on(connect_mux_with(
+                &format!("http://{addr}"),
+                "dsh-auth-test=abc",
+                Duration::from_millis(25),
+                Duration::from_millis(250),
+                Duration::from_millis(20),
+            ))
+            .unwrap();
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(30));
+            if !mux.alive.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+        assert!(mux.alive.load(Ordering::SeqCst), "Pong replies should keep an idle mux alive");
+        assert!(saw_ping.load(Ordering::SeqCst), "expected at least one Ping frame");
+        let _ = mux.ws_tx.send(Message::Close(None));
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while mux.alive.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(mux);
+        server.join().unwrap();
+        drop(runtime);
+    }
+
+    #[test]
+    fn mux_heartbeat_watchdog_fails_silent_mux_and_streams() {
+        use tokio::net::TcpListener as AsyncListener;
+        use tokio_tungstenite::accept_async;
+
+        let server_runtime = Runtime::new().unwrap();
+        let listener = server_runtime.block_on(async { AsyncListener::bind("127.0.0.1:0").await.unwrap() });
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            server_runtime.block_on(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let ws = accept_async(tcp).await.unwrap();
+                // Deliberately do not read/answer pings: a silent peer must trip the watchdog.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                drop(ws);
+            });
+        });
+        let runtime = Runtime::new().unwrap();
+        let mux = runtime
+            .block_on(connect_mux_with(
+                &format!("http://{addr}"),
+                "dsh-auth-test=abc",
+                Duration::from_millis(15),
+                Duration::from_millis(80),
+                Duration::from_millis(10),
+            ))
+            .unwrap();
+        let (tx, rx) = mpsc::sync_channel::<DshStreamEvent>(4);
+        mux.streams.lock().unwrap().insert("s1".into(), tx);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while mux.alive.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!mux.alive.load(Ordering::SeqCst), "silent mux must be marked dead");
+        match rx.recv_timeout(Duration::from_millis(300)) {
+            Ok(DshStreamEvent::Error { code, message }) => {
+                assert_eq!(code, "gateway/heartbeat");
+                assert_eq!(message, "stream mux heartbeat timed out");
+            }
+            other => panic!("expected heartbeat error, got {other:?}"),
+        }
+        assert!(mux.streams.lock().unwrap().is_empty());
+        server.join().unwrap();
+        drop(mux);
+        drop(runtime);
     }
 
     #[test]
