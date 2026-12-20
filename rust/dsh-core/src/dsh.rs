@@ -2354,6 +2354,111 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a live dsh web server; set DSH_LIVE_BASE and DSH_LIVE_TOKEN (optional DSH_LIVE_AUDIT_DIR)"]
+    fn live_workspace_watch_and_office_smoke() {
+        let base = std::env::var("DSH_LIVE_BASE").expect("DSH_LIVE_BASE not set");
+        let token = std::env::var("DSH_LIVE_TOKEN").expect("DSH_LIVE_TOKEN not set");
+        let client = DshClient::connect(base, token, "answer".into()).expect("connect failed");
+        let workspace = match std::env::var("DSH_LIVE_AUDIT_DIR") {
+            Ok(dir) => PathBuf::from(dir),
+            Err(_) => std::env::temp_dir().join(format!("dsh-live-audit-{}", uuid::Uuid::new_v4())),
+        };
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("watch.txt"), "one\n").unwrap();
+        let created = client
+            .session_create(Some(workspace.to_string_lossy().to_string()), None, None)
+            .expect("session/create failed");
+        let created_value: Value = serde_json::from_str(&created).expect("invalid session/create JSON");
+        let session_id = created_value["sessionId"]
+            .as_str()
+            .expect("session/create missing sessionId")
+            .to_string();
+        eprintln!("live session/create ok: {session_id}");
+        let listed = client
+            .workspace_files_list(session_id.clone(), workspace.to_string_lossy().to_string())
+            .expect("workspaceFiles/list failed");
+        eprintln!("live workspaceFiles/list ok: {}", listed.len());
+
+        let watch = client
+            .open_stream(
+                "workspaceFiles/changes".into(),
+                json!({
+                    "workspaceFileScopeId": session_id,
+                    "path": workspace.to_string_lossy().to_string(),
+                })
+                .to_string(),
+            )
+            .expect("workspaceFiles/changes open failed");
+        let mut ready = false;
+        let mut changed = false;
+        let mut modified = false;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && !(ready && changed) {
+            match watch.next(500) {
+                DshStreamEvent::Item { value_json } => {
+                    eprintln!("live watch frame: {value_json}");
+                    let frame: Value = serde_json::from_str(&value_json).expect("invalid watch JSON");
+                    let kind = frame
+                        .get("kind")
+                        .or_else(|| frame.get("type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if kind == "ready" {
+                        ready = true;
+                        if !modified {
+                            std::fs::write(workspace.join("watch.txt"), "two\n").unwrap();
+                            modified = true;
+                        }
+                    } else if kind == "change" {
+                        changed = true;
+                    }
+                }
+                DshStreamEvent::Timeout => {
+                    if ready && !modified {
+                        std::fs::write(workspace.join("watch.txt"), "two\n").unwrap();
+                        modified = true;
+                    }
+                }
+                DshStreamEvent::Error { code, message } => {
+                    panic!("watch error: {code}: {message}");
+                }
+                DshStreamEvent::End | DshStreamEvent::Closed => {
+                    eprintln!("live watch ended early");
+                    break;
+                }
+            }
+        }
+        watch.shutdown();
+        eprintln!("live watch ready={ready} changed={changed}");
+        assert!(ready, "workspaceFiles/changes did not emit ready");
+        assert!(changed, "workspaceFiles/changes did not emit change after write");
+
+        let error = client.changes_summary(session_id.clone(), 1).unwrap_err();
+        eprintln!("live changes.summary missing: {error}");
+        assert!(error.to_string().contains("404"), "expected 404, got {error}");
+
+        let docx = workspace.join("audit.docx");
+        if docx.exists() {
+            let dest = workspace.join("audit-preview.pdf");
+            match client.office_render(
+                session_id.clone(),
+                "audit.docx".into(),
+                "foreground".into(),
+                dest.to_string_lossy().to_string(),
+            ) {
+                Ok(meta) => {
+                    let pdf = std::fs::read(&dest).expect("read rendered PDF failed");
+                    assert!(pdf.starts_with(b"%PDF"), "rendered attachment is not a PDF");
+                    eprintln!("live officeKit/render ok: pdf_bytes={} meta={meta}", pdf.len());
+                }
+                Err(error) => panic!("officeKit/render failed: {error}"),
+            }
+        } else {
+            eprintln!("live officeKit/render skipped: no audit.docx in workspace");
+        }
+    }
+
+    #[test]
     fn session_state_rename_fork_args_match_wire_shape() {
         let state = session_state_args("s1");
         assert_eq!(state["request"]["sessionId"], "s1");
