@@ -134,7 +134,8 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - Compose 原生 UI：Compose BOM 2026.08.00（解析 Compose 1.12.1）、activity-compose 1.12.4、Material3、coroutines-android 1.11.0。
 - 原生 UI 开源组件（Java 21 字节码 / Kotlin 2.4.21；升级前先验证 AAR 的 `minCompileSdk` 与 Kotlin metadata 兼容性）：
   - `com.mikepenz:multiplatform-markdown-renderer-m3:0.46.0` + `multiplatform-markdown-renderer-code:0.46.0`（Apache-2.0；`rememberStreamingMarkdownState()` 增量流式解析，静态内容 `rememberMarkdownState(retainState=true)` 防 Loading 空白闪烁）
-  - `dev.snipme:highlights:1.2.0`（Apache-2.0，Markdown 代码块语法高亮）
+  - `dev.snipme:highlights:1.2.0`（Apache-2.0，Markdown/代码预览语法高亮）
+  - `org.jsoup:jsoup:1.21.2`（MIT，HTML 文件预览白名单静态净化）与 `com.caverock:androidsvg-aar:1.4`（Apache-2.0，SVG 文件预览）
   - `com.github.termux.termux-app:terminal-emulator:0.118.1`（Apache-2.0，纯 Java VT 状态机；仅用于原生终端渲染，无本地 PTY/JNI，打包时排除其 `libtermux.so`，许可证见 `assets/licenses/Termux-terminal-emulator-Apache-2.0.txt`）
   - 图标：从 `com.composables:icons-lucide-android:2.2.1`（ISC）中只抽取所需 Lucide VectorDrawable 到 `res/drawable/lucide_ic_*.xml`，不引入整包依赖
   - 字体：Montserrat SemiBold/Medium（品牌字）与 JetBrains Mono Regular（代码），SIL OFL 1.1；许可证文本见 `android/app/src/main/assets/licenses/`
@@ -222,6 +223,8 @@ APK 里实际打包的第三方组件（当前）：
 | JNA (`net.java.dev.jna:jna`) | Apache-2.0 / LGPL-2.1 双许可 | Gradle 依赖 |
 | `multiplatform-markdown-renderer` / `-code` / `org.jetbrains:markdown` | Apache-2.0 | Gradle 依赖 |
 | `dev.snipme:highlights` | Apache-2.0 | Gradle 依赖 |
+| `org.jsoup:jsoup:1.21.2` | MIT | Gradle 依赖（HTML 预览白名单静态净化） |
+| `com.caverock:androidsvg-aar:1.4` | Apache-2.0 | Gradle 依赖（SVG 预览） |
 | Lucide icons（只抽取所需 VectorDrawable） | ISC | `res/drawable/lucide_ic_*.xml`、`assets/licenses/License-Lucide-ISC.txt` |
 | Montserrat | SIL OFL 1.1 | `res/font/montserrat_*.ttf`、`assets/licenses/OFL-Montserrat.txt` |
 | JetBrains Mono | SIL OFL 1.1 | `res/font/jetbrains_mono_regular.ttf`、`assets/licenses/OFL-JetBrainsMono.txt` |

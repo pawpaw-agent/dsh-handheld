@@ -159,7 +159,7 @@ internal fun ChatCodeBlock(code: String, language: String?, style: TextStyle, fo
 }
 
 @Composable
-private fun rememberCodeHighlights(code: String, language: SyntaxLanguage?, dark: Boolean): AnnotatedString {
+internal fun rememberCodeHighlights(code: String, language: SyntaxLanguage?, dark: Boolean): AnnotatedString {
     val inspection = LocalInspectionMode.current
     val initial = remember(code, language, dark, inspection) {
         if (inspection) buildHighlightedCode(code, language, dark) else AnnotatedString(code)
