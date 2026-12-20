@@ -19,8 +19,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import org.json.JSONArray
 import uniffi.dsh_core.RetryPhase
 import uniffi.dsh_core.RetrySnapshot
+
+/** Host 会话列表事件（api-session/added|removed|status|activity|error，或 events/ready 重连提示）。 */
+internal data class HostSessionEvent(val name: String, val args: JSONArray)
 
 /**
  * Application 级单例：持有 **唯一的 SSH 隧道** 与 App 级事件流/通知协调。
@@ -173,6 +181,17 @@ class DshApp : Application() {
     private var eventsBase: String? = null
 
     /**
+     * 会话列表/回合状态的 App 级实时事件总线。
+     * 由 [HarnessEventsClient] 在事件线程 tryEmit；原生首页/抽屉/当前会话在组合线程收集，
+     * 与 Web 端一样由 api-session 系列事件驱动会话列表，而不是只在手动刷新/重进时拉一次。
+     */
+    private val hostSessionEventFlow = MutableSharedFlow<HostSessionEvent>(
+        extraBufferCapacity = 128,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    internal val hostSessionEvents: SharedFlow<HostSessionEvent> = hostSessionEventFlow.asSharedFlow()
+
+    /**
      * 事件流报告的「正在跑」的会话；null = 当前没有在跑的一轮。
      *
      * 这是**权威**回合状态：页面适配层移除后，它自己就是完整的一路来源。
@@ -207,6 +226,13 @@ class DshApp : Application() {
             tokenProvider = { SecurePrefs.getString(prefs, TokenFetcher.PREF_SERVER_TOKEN)?.trim().orEmpty() },
             onStatus = { sessionId, running -> onHostTurnStatus(sessionId, running) },
             onSessionNamed = { id, name -> sessionNames[id] = name },
+            onSessionEvent = { name, args ->
+                hostSessionEventFlow.tryEmit(HostSessionEvent(name, args))
+            },
+            onReady = {
+                // 事件流重连后 Host 不会重放断线期间的通知；通知 UI 补拉一次会话快照。
+                hostSessionEventFlow.tryEmit(HostSessionEvent("events/ready", JSONArray()))
+            },
         ).also { it.start() }
         DiagLog.i(TAG, "事件流：订阅 $base（权威回合状态）")
     }

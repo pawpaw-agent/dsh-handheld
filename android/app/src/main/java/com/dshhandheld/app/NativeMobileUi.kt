@@ -85,10 +85,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.mikepenz.markdown.compose.MarkdownElement
 import com.mikepenz.markdown.compose.components.MarkdownComponents
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.intellij.markdown.ast.ASTNode
@@ -367,6 +370,9 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             }
             bootstrap = result.first
             sessions = result.second.first
+            selectedSession = selectedSession?.let { cur ->
+                result.second.first.firstOrNull { it.sessionId == cur.sessionId } ?: cur
+            }
             workspaces = result.second.second
             archivedIds = result.second.third.first
             pinnedIds = result.second.third.second
@@ -381,7 +387,15 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         }
     }
 
-    LaunchedEffect(selectedSession?.sessionId) {
+    LaunchedEffect(
+        selectedSession?.sessionId,
+        selectedSession?.modelProvider,
+        selectedSession?.model,
+        selectedSession?.reasoningEffort,
+        selectedSession?.permission,
+        selectedSession?.agentPreset,
+        bootstrap,
+    ) {
         val session = selectedSession ?: return@LaunchedEffect
         val groups = bootstrap.modelGroups
         if (session.model.isNotBlank() && groups.isNotEmpty()) {
@@ -396,6 +410,40 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     }
 
     fun refresh() { refreshKey++ }
+
+    // 与 Web 端 api-session-controller 对齐：由 App 级事件流实时驱动会话列表/当前会话状态，
+    // 而非只在手动刷新/重进页面时拉一次快照（手机与 web 同时对同一 run 的状态才同步）。
+    val app = activity.application as? DshApp
+    LaunchedEffect(app) {
+        val events = app?.hostSessionEvents ?: return@LaunchedEffect
+        events.collect { event ->
+            val updated = applySessionListEvent(sessions, event.name, event.args)
+            if (updated != sessions) sessions = updated
+            selectedSession?.let { current ->
+                val next = updated.firstOrNull { it.sessionId == current.sessionId }
+                if (next != null) {
+                    if (next != current) selectedSession = next
+                } else if (event.name == "api-session/removed" && event.args.optString(0) == current.sessionId) {
+                    selectedSession = null
+                }
+            }
+            // 新增/移除会改变 workspace 归属、archived/pinned；events/ready 表示事件流重连，可能漏过通知。
+            if (event.name == "api-session/added" || event.name == "api-session/removed" || event.name == "events/ready") {
+                refresh()
+            }
+        }
+    }
+    // 从后台回到前台时补拉一次快照，补齐后台/事件流断开期间漏掉的会话状态。
+    var firstResume by remember { mutableStateOf(true) }
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (firstResume) firstResume = false else refresh()
+            }
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
     fun showToast(message: String) { toast = message }
     fun selectSession(item: NativeSessionItem) {
         selectedSession = item

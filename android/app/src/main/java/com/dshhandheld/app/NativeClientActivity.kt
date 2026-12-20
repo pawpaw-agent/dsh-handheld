@@ -586,7 +586,7 @@ internal fun jsonText(obj: JSONObject?, key: String): String {
     return if (value == "null") "" else value
 }
 
-private fun parseSessionSummary(item: JSONObject): NativeSessionItem? {
+internal fun parseSessionSummary(item: JSONObject): NativeSessionItem? {
     val projections = item.optJSONObject("projections")?.optJSONObject("values")
     val title = jsonText(projections, "title")
     val sessionId = jsonText(item, "sessionId")
@@ -645,12 +645,6 @@ data class NativeDeliverable(val path: String, val description: String)
 
 data class NativeInteraction(val eventId: String, val kind: String, val request: JSONObject)
 
-private sealed interface NativeListState {
-    data object Loading : NativeListState
-    data class Ready(val sessions: List<NativeSessionItem>) : NativeListState
-    data class Failed(val message: String) : NativeListState
-}
-
 internal fun minRecordSeq(records: JSONArray?): Long? {
     if (records == null) return null
     var minimum: Long? = null
@@ -664,50 +658,47 @@ internal fun minRecordSeq(records: JSONArray?): Long? {
     return minimum
 }
 
-private fun applyListEvent(
-    state: NativeListState,
+/**
+ * 把 Host 的 api-session 系列通知应用到本地会话列表（与 Web api-session-controller 的列表 reducer 对齐）。
+ * 状态/活动事件只改对应行；新增/移除的完整费用与 workspace 归属由 UI 收到事件后再拉一次权威快照补全。
+ */
+internal fun applySessionListEvent(
+    sessions: List<NativeSessionItem>,
     eventName: String,
     args: JSONArray?,
-): NativeListState {
-    if (state !is NativeListState.Ready) return state
-    val sessions = state.sessions
+): List<NativeSessionItem> {
+    if (args == null) return sessions
     return when (eventName) {
         "api-session/added" -> {
-            val summary = parseSessionSummary(args?.optJSONObject(0) ?: return state) ?: return state
-            NativeListState.Ready(
-                (listOf(summary) + sessions.filterNot { it.sessionId == summary.sessionId })
-                    .sortedByDescending { it.updatedAt },
-            )
+            val summary = parseSessionSummary(args.optJSONObject(0) ?: return sessions) ?: return sessions
+            if (summary.origin == "subagent") return sessions
+            (listOf(summary) + sessions.filterNot { it.sessionId == summary.sessionId })
+                .sortedByDescending { it.updatedAt }
         }
         "api-session/removed" -> {
-            val id = args?.optString(0).orEmpty()
-            if (id.isEmpty()) return state
-            NativeListState.Ready(sessions.filterNot { it.sessionId == id })
+            val id = args.optString(0)
+            if (id.isEmpty()) sessions else sessions.filterNot { it.sessionId == id }
         }
         "api-session/status" -> {
-            if (args == null || args.length() < 2) return state
+            if (args.length() < 2) return sessions
             val id = args.optString(0)
             val running = args.optBoolean(1)
-            NativeListState.Ready(
-                sessions.map {
-                    if (it.sessionId == id) {
-                        it.copy(running = running, blank = it.blank && !running)
-                    } else it
-                },
-            )
+            sessions.map {
+                if (it.sessionId == id) {
+                    it.copy(running = running, blank = it.blank && !running)
+                } else it
+            }
         }
         "api-session/activity" -> {
-            if (args == null || args.length() < 2) return state
+            if (args.length() < 2) return sessions
             val id = args.optString(0)
             val updatedAt = args.optLong(1, 0L)
-            NativeListState.Ready(
-                sessions.map {
-                    if (it.sessionId == id) it.copy(updatedAt = maxOf(it.updatedAt, updatedAt))
-                    else it
-                }.sortedByDescending { it.updatedAt },
-            )
+            sessions.map {
+                if (it.sessionId == id) it.copy(updatedAt = maxOf(it.updatedAt, updatedAt))
+                else it
+            }.sortedByDescending { it.updatedAt }
         }
-        else -> state
+        else -> sessions
     }
 }
 
