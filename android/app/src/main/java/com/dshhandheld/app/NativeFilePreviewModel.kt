@@ -11,6 +11,7 @@ internal enum class FileRenderer(val label: String) {
     IMAGE("图片"),
     PDF("PDF"),
     CSV("表格"),
+    EXCEL("表格"),
     HTML("HTML"),
     SVG("SVG"),
     BINARY("二进制"),
@@ -27,6 +28,7 @@ private val PREVIEW_CODE_EXTS = setOf(
     "diff", "patch", "dockerfile", "makefile", "cmake", "gitignore", "editorconfig",
 )
 private val PREVIEW_TEXT_EXTS = setOf("txt", "text", "log", "rst", "org", "env", "license")
+private val PREVIEW_EXCEL_EXTS = setOf("xlsx", "xlsm", "xltx", "xltm")
 private val PREVIEW_BINARY_EXTS = setOf(
     "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "key", "odt", "ods", "odp", "rtf", "pages", "numbers",
     "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "jar", "war", "apk", "aab", "dex", "class", "so", "dylib",
@@ -51,6 +53,7 @@ internal fun fileRenderersFor(name: String): List<FileRenderer> {
         ext == "html" || ext == "htm" -> listOf(FileRenderer.HTML, FileRenderer.TEXT)
         ext == "svg" -> listOf(FileRenderer.SVG, FileRenderer.TEXT)
         ext == "csv" || ext == "tsv" -> listOf(FileRenderer.CSV, FileRenderer.TEXT)
+        ext in PREVIEW_EXCEL_EXTS -> listOf(FileRenderer.EXCEL)
         ext in PREVIEW_BINARY_EXTS -> listOf(FileRenderer.BINARY)
         ext in PREVIEW_CODE_EXTS || lower == "dockerfile" || lower == "makefile" || lower == "justfile" ->
             listOf(FileRenderer.CODE, FileRenderer.TEXT)

@@ -107,6 +107,12 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **xlsx 只读表格预览（2026-12-21，feat/xlsx-preview）**：对齐 Web 的 Excel/表格预览，移动端也可读 xlsx 工作簿（xls 仍二进制提示）。
+  - **解析模型**：新增 `NativeSpreadsheetModel.kt`：仅读取 xlsx ZIP 中 workbook/rels/sharedStrings/worksheets（条目数/单条目/总字节上限，超限标记 truncated）；DOM XML 禁用 DTD/外部实体并清空返回；解析工作簿 sheet 顺序/关系/目标路径归一化、共享字符串（含富文本 run）、行/单元格引用（稀疏行列自动补空）、单元格类型 shared/inlineStr/str/bool/error/数值/公式缓存值（无缓存显示 `=公式`）；行/列/单元格上限（默认 1000/100/30000）；列字母 A/AA 转换。
+  - **UI**：新增 `NativeSpreadsheetView.kt`：多工作表横向 tab（选中主色）、列头纵向固定（横向随表滚动）、行号列、横向+纵向滚动（`LazyColumn` 懒渲染行）、数字右对齐、错误值红色；单元格最多两行截断，点按弹出单元格详情（完整文本可选中+复制内容）；内容过多时提示 truncated；空表提示。
+  - **渲染器接入**：`FileRenderer` 增加 `EXCEL`（表格）；`xlsx/xlsm/xltx/xltm` 默认走 EXCEL 渲染器（无源码切换）；`loadPreview` 下载缓存（>32MB 直接提示）后解析，成功进 `PreviewState.Spreadsheet`，失败显示解析错误+重试；更多菜单提供下载到本机；预览自动刷新沿用 watcher，重载保持工作表选择/滚动。`xls` 仍走二进制提示。
+  - **测试/验证**：新增 `NativeSpreadsheetModelTest` 5 项（多表/共享字符串/富文本/数值/布尔/错误/公式/空行、行列截断、列字母、坏 ZIP/缺 workbook、列上限）；`NativeSpreadsheetViewTest` 4 项（tab/表头/单元格、切表、单元格详情、截断提示）；`NativeFilePreviewModelTest` 增加 xlsx/xls 渲染器断言；全量 Android **191 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：不解析样式/日期序列/合并单元格/列宽/隐藏行列与工作表；公式只显示缓存值或 `=公式`，不计算；xls（旧 BIFF）不支持；不执行宏；行号列随横向滚动（未冻结）；大批量单元格截断；无区域选择/编辑；未真机验证；doc/docx/pptx 仍走 OfficeKit→PDF 的后续批次。
 - **diff 语法高亮 + 审查页整文件预览（2026-12-21，feat/diff-highlight-preview）**：补齐上轮改动审查的两个限制，并复用既有文件预览。
   - **diff 语法高亮**：`ChangesDiffView` 从当前统一/左右布局的 entries 收集旧/新侧行号与文本（`collectDiffSide`），整文件侧一次走 `rememberCodeHighlights`（按 `diff.path` 走 `previewSyntaxLanguage`），按行拆回并映射行号；统一 diff 新增行取新侧、删除/上下文取旧侧，左右 diff 左栏取旧侧/右栏取新侧；增删底色、行号、选区保持不变；未知语言退回纯文本。
   - **整文件预览**：审查的文件选择对话框每行增加「预览整个文件」图标；用 `resolveChangesPath(cwd, file.path)` 解析出绝对/相对路径后打开既有 `NativeFilePreviewDialog`（复用 Markdown/代码/图片/PDF/CSV/HTML/SVG 渲染器、自动刷新、菜单），关闭后回到审查页。

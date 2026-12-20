@@ -215,6 +215,7 @@ private sealed interface PreviewState {
     ) : PreviewState
     data class Image(val bitmap: Bitmap) : PreviewState
     data class Pdf(val file: File) : PreviewState
+    data class Spreadsheet(val workbook: SpreadsheetWorkbook) : PreviewState
     data class Binary(val message: String) : PreviewState
     data class Failed(val message: String) : PreviewState
 }
@@ -1721,6 +1722,7 @@ private fun NativeFilePreviewContent(
                     is PreviewState.Failed -> FilesErrorState(s.message) { reloadTick++ }
                     is PreviewState.Image -> ImagePreviewBody(s.bitmap, displayName)
                     is PreviewState.Pdf -> PdfPreviewBody(s.file, reloadTick)
+                    is PreviewState.Spreadsheet -> SpreadsheetPreviewBody(s.workbook)
                     is PreviewState.Binary -> BinaryPreviewBody(displayName = displayName, message = s.message)
                     is PreviewState.Text -> when (renderer) {
                         FileRenderer.CODE -> CodePreviewBody(
@@ -1889,7 +1891,7 @@ private fun PreviewMoreDialog(
                 PreviewOptionRow("复制图片", R.drawable.lucide_ic_copy, onClick = onCopyImage)
                 PreviewOptionRow("下载到本机", R.drawable.lucide_ic_download, onClick = onDownload)
             }
-            if (renderer == FileRenderer.PDF) {
+            if (renderer == FileRenderer.PDF || renderer == FileRenderer.EXCEL) {
                 PreviewOptionRow("下载到本机", R.drawable.lucide_ic_download, onClick = onDownload)
             }
             Spacer(Modifier.height(8.dp))
@@ -2275,6 +2277,22 @@ private fun loadPreview(
         try {
             val file = downloadToCache(activity, sessionId, path, context)
             PreviewState.Pdf(file)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            PreviewState.Failed(friendlyFileError(t.message, "读取失败"))
+        }
+    }
+    FileRenderer.EXCEL -> {
+        try {
+            val file = downloadToCache(activity, sessionId, path, context)
+            if (file.length() > 32L * 1024 * 1024) {
+                PreviewState.Failed("Excel 文件过大，暂不支持预览")
+            } else {
+                when (val parsed = parseXlsx(file.readBytes())) {
+                    is XlsxParseResult.Ok -> PreviewState.Spreadsheet(parsed.workbook)
+                    is XlsxParseResult.Error -> PreviewState.Failed(parsed.message)
+                }
+            }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             PreviewState.Failed(friendlyFileError(t.message, "读取失败"))
