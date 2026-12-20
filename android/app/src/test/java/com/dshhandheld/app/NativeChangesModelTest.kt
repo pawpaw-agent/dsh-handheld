@@ -94,6 +94,24 @@ class NativeChangesModelTest {
     }
 
     @Test
+    fun collectsDiffSidesForSyntaxHighlighting() {
+        val diff = ChangesDiff.Text(
+            path = "a.kt",
+            display = "a.kt",
+            before = true,
+            after = true,
+            coarse = false,
+            hunks = listOf(DiffHunk(10, 3, 10, 4, listOf(" keep", "-old", "+new", "+added", " tail"))),
+        )
+        val unified = buildDiffEntries(diff, split = false)
+        assertEquals(DiffSideLines(listOf(10, 11, 12), listOf("keep", "old", "tail")), collectDiffSide(unified, oldSide = true))
+        assertEquals(DiffSideLines(listOf(10, 11, 12, 13), listOf("keep", "new", "added", "tail")), collectDiffSide(unified, oldSide = false))
+        val split = buildDiffEntries(diff, split = true)
+        assertEquals(listOf(10, 11, 12), collectDiffSide(split, oldSide = true).lineNumbers)
+        assertEquals(listOf(10, 11, 12, 13), collectDiffSide(split, oldSide = false).lineNumbers)
+    }
+
+    @Test
     fun resolvesPathsAndAccumulatesWorkspaceChanges() {
         assertEquals("/work/a.kt", resolveChangesPath("/work/", "a.kt"))
         assertEquals("/tmp/b.bin", resolveChangesPath("/work", "/tmp/b.bin"))
