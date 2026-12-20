@@ -16,6 +16,8 @@ class NativeFilePreviewModelTest {
         assertEquals(listOf(FileRenderer.CODE, FileRenderer.TEXT), fileRenderersFor("Main.kt"))
         assertEquals(listOf(FileRenderer.IMAGE), fileRenderersFor("shot.png"))
         assertEquals(listOf(FileRenderer.PDF), fileRenderersFor("report.pdf"))
+        assertEquals(listOf(FileRenderer.EXCEL), fileRenderersFor("sheet.xlsx"))
+        assertEquals(listOf(FileRenderer.BINARY), fileRenderersFor("old.xls"))
         assertEquals(listOf(FileRenderer.BINARY), fileRenderersFor("archive.zip"))
         assertEquals(listOf(FileRenderer.TEXT), fileRenderersFor("notes.unknown"))
         assertEquals(FileRenderer.MARKDOWN, defaultFileRenderer("README.md"))
