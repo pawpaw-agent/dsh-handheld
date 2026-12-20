@@ -107,6 +107,12 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **工作区重命名/删除（workspace/rename|delete）（2026-12-21，feat/workspace-rename-delete）**：在工作区头部补齐操作菜单：重命名、删除登记；继续对齐 Web 侧栏工作区管理。
+  - **协议/解析**：`NativeWorkspaceAdd` 新增 `parseWorkspaceMutationEnvelope`（rename/delete 成功仅需 ok，失败保留错误码/消息）与 `workspaceMutationErrorMessage`（`workspace/not-found`、`workspace/name-conflict`、`gateway/bad-request`、通用文案）；`NativeClientActivity` 增 `workspaceRename(workspaceId,title)`/`workspaceDelete(workspaceId)`，均走 `rpcEnvelope`。
+  - **UI**：`DrawerWorkspaceRow` 给真实 `workspaceId` 的组加省略号菜单（未分组无菜单），菜单项「重命名工作区」「删除工作区（危险色）」；重命名模态显示原名、自动聚焦输入框、Done 提交、提交中/内联错误/取消/重命名；删除确认模态说明「仅移除侧栏工作区登记，不删除磁盘目录或会话，会话回到未分组」、提交中/内联错误/取消/删除（危险）；成功后关闭模态、调用 `onSessionsChanged()` 刷新并提示「已重命名工作区 / 已删除工作区」；BackHandler 覆盖菜单与两模态。
+  - **真实 Host 验证**：隔离 Host（3099）创建两个工作区后：rename → `{ok:true,value:{workspace:{...title:"Renamed A"...}}}`；改为另一工作区标题 → `workspace/name-conflict`；delete → `{deleted:true}`；再次 delete 与 rename 已删除 id → `workspace/not-found`；与解析器/错误映射一致；临时 Host/目录已清理，3080 未触碰。
+  - **测试/验证**：`NativeWorkspaceAddTest` 新增 2 项（mutation envelope 成功/not-found/name-conflict/非法；错误中文映射）；全量 Android **235 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改（67 passed / 5 ignored）。
+  - **限制/后续**：未做工作区拖动/手动排序与工作区级归档全部会话；删除仅移除登记（不会删除文件夹或会话）；重命名/删除成功后依赖列表刷新（无本地乐观更新）；未分组无菜单；未真机验证。
 - **侧栏添加工作区（workspace/create）（2026-12-21，feat/add-workspace）**：替换抽屉「添加工作区暂未支持」占位，支持输入 Host 目录绝对路径注册/复用工作区并刷新会话树。
   - **协议/解析**：新增 `NativeWorkspaceAdd`：`parseWorkspaceCreateEnvelope` 解析 `workspace/create` 响应（成功校验 `value.workspace.workspaceId`、读取 `created`；失败保留 error code/message，非法/缺字段安全返回）；`workspaceAddErrorMessage` 将 `workspace/invalid-path` 映射为路径不存在/不是目录、`gateway/bad-request`、`workspace/not-found` 与通用失败文案；`NativeClientActivity.workspaceCreate(path)` 走 `rpcEnvelope` 以保留业务错误。
   - **抽屉 UI**：文件夹加号按钮打开「添加工作区」模态（`DrawerModalCard`）：说明只能注册已有目录、Host 绝对路径输入框（自动聚焦、Done 提交）、取消/添加按钮、提交中「正在添加工作区…」、内联错误；成功后关闭、调用 `onSessionsChanged()` 刷新工作区/会话树，并按 `created` 提示「已添加工作区」或「已找到现有工作区」。

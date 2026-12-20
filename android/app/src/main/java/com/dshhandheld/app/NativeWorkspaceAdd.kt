@@ -2,6 +2,33 @@ package com.dshhandheld.app
 
 import org.json.JSONObject
 
+
+internal data class WorkspaceMutationOutcome(
+    val ok: Boolean,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
+/** 解析 workspace/rename|delete 的 envelope；成功只关心 ok，失败保留错误码/消息。 */
+internal fun parseWorkspaceMutationEnvelope(raw: String?): WorkspaceMutationOutcome {
+    val envelope = runCatching { JSONObject(raw.orEmpty()) }.getOrNull()
+        ?: return WorkspaceMutationOutcome(false, errorCode = "invalid", errorMessage = "响应无法解析")
+    if (envelope.optBoolean("ok", false)) return WorkspaceMutationOutcome(true)
+    val error = envelope.optJSONObject("error")
+    return WorkspaceMutationOutcome(
+        ok = false,
+        errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+        errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+    )
+}
+
+internal fun workspaceMutationErrorMessage(code: String?, message: String?): String = when (code) {
+    "workspace/not-found" -> "工作区不存在或已删除，请刷新后重试。"
+    "workspace/name-conflict" -> "工作区名称已存在，请换一个名称。"
+    "gateway/bad-request" -> "工作区名称不能为空。"
+    else -> message?.trim()?.takeIf { it.isNotEmpty() }?.let { "操作失败：" + it } ?: "操作失败，请稍后重试。"
+}
+
 /** 添加工作区（workspace/create）响应的纯解析结果，便于单测与错误文案映射。 */
 internal data class WorkspaceAddOutcome(
     val ok: Boolean,

@@ -109,6 +109,8 @@ private enum class DrawerRemoteStatus { Idle, Loading, Ready, Error }
 
 private data class DrawerRenameTarget(val sessionId: String, val title: String)
 
+private data class DrawerWorkspaceTarget(val workspaceId: String, val title: String)
+
 private data class DrawerArchiveConfirm(val sessionId: String, val title: String, val activityLines: List<String>)
 
 private sealed interface DrawerToast {
@@ -282,6 +284,15 @@ internal fun NativeSessionDrawer(
     var addWorkspaceBusy by remember { mutableStateOf(false) }
     var addWorkspaceError by remember { mutableStateOf<String?>(null) }
     val addWorkspaceFocus = remember { FocusRequester() }
+    var workspaceMenuId by remember { mutableStateOf<String?>(null) }
+    var workspaceRenameTarget by remember { mutableStateOf<DrawerWorkspaceTarget?>(null) }
+    var workspaceRenameDraft by remember { mutableStateOf("") }
+    var workspaceRenameBusy by remember { mutableStateOf(false) }
+    var workspaceRenameError by remember { mutableStateOf<String?>(null) }
+    val workspaceRenameFocus = remember { FocusRequester() }
+    var workspaceDeleteTarget by remember { mutableStateOf<DrawerWorkspaceTarget?>(null) }
+    var workspaceDeleteBusy by remember { mutableStateOf(false) }
+    var workspaceDeleteError by remember { mutableStateOf<String?>(null) }
     val renameFocus = remember { FocusRequester() }
     var archiveConfirm by remember { mutableStateOf<DrawerArchiveConfirm?>(null) }
     var archiveConfirmBusy by remember { mutableStateOf(false) }
@@ -553,6 +564,78 @@ internal fun NativeSessionDrawer(
         }
     }
 
+    fun requestWorkspaceRename(target: DrawerWorkspaceTarget) {
+        workspaceRenameTarget = target
+        workspaceRenameDraft = target.title
+        workspaceRenameError = null
+        workspaceRenameBusy = false
+    }
+
+    fun submitWorkspaceRename() {
+        val target = workspaceRenameTarget ?: return
+        val title = workspaceRenameDraft.trim()
+        if (title.isEmpty() || workspaceRenameBusy) return
+        workspaceRenameBusy = true
+        workspaceRenameError = null
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) { activity.workspaceRename(target.workspaceId, title) }
+                val outcome = parseWorkspaceMutationEnvelope(raw)
+                if (outcome.ok) {
+                    workspaceRenameTarget = null
+                    workspaceRenameBusy = false
+                    workspaceRenameError = null
+                    onSessionsChanged()
+                    showMessage("已重命名工作区")
+                } else {
+                    workspaceRenameBusy = false
+                    workspaceRenameError = workspaceMutationErrorMessage(outcome.errorCode, outcome.errorMessage)
+                }
+            } catch (e: CancellationException) {
+                workspaceRenameBusy = false
+                throw e
+            } catch (t: Throwable) {
+                workspaceRenameBusy = false
+                workspaceRenameError = workspaceMutationErrorMessage(null, t.message)
+            }
+        }
+    }
+
+    fun requestWorkspaceDelete(target: DrawerWorkspaceTarget) {
+        workspaceDeleteTarget = target
+        workspaceDeleteError = null
+        workspaceDeleteBusy = false
+    }
+
+    fun submitWorkspaceDelete() {
+        val target = workspaceDeleteTarget ?: return
+        if (workspaceDeleteBusy) return
+        workspaceDeleteBusy = true
+        workspaceDeleteError = null
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) { activity.workspaceDelete(target.workspaceId) }
+                val outcome = parseWorkspaceMutationEnvelope(raw)
+                if (outcome.ok) {
+                    workspaceDeleteTarget = null
+                    workspaceDeleteBusy = false
+                    workspaceDeleteError = null
+                    onSessionsChanged()
+                    showMessage("已删除工作区")
+                } else {
+                    workspaceDeleteBusy = false
+                    workspaceDeleteError = workspaceMutationErrorMessage(outcome.errorCode, outcome.errorMessage)
+                }
+            } catch (e: CancellationException) {
+                workspaceDeleteBusy = false
+                throw e
+            } catch (t: Throwable) {
+                workspaceDeleteBusy = false
+                workspaceDeleteError = workspaceMutationErrorMessage(null, t.message)
+            }
+        }
+    }
+
     // ── 搜索防抖 + session/search ────────────────────────────────────────
     LaunchedEffect(searchExpanded, normalizedQuery, searchRetry) {
         if (!searchExpanded || normalizedQuery.isEmpty()) {
@@ -791,8 +874,12 @@ internal fun NativeSessionDrawer(
 
     BackHandler(enabled = open) {
         when {
+            workspaceDeleteTarget != null -> if (!workspaceDeleteBusy) { workspaceDeleteTarget = null; workspaceDeleteError = null }
+            workspaceRenameTarget != null -> if (!workspaceRenameBusy) { workspaceRenameTarget = null; workspaceRenameError = null }
+            addWorkspaceOpen -> if (!addWorkspaceBusy) { addWorkspaceOpen = false; addWorkspaceError = null }
             archiveConfirm != null -> if (!archiveConfirmBusy) { archiveConfirm = null; archiveConfirmError = null }
             renameTarget != null -> if (!renameBusy) { renameTarget = null; renameError = null }
+            workspaceMenuId != null -> workspaceMenuId = null
             menuSessionId != null -> menuSessionId = null
             viewOptionsOpen -> viewOptionsOpen = false
             searchExpanded -> if (searchQuery.isNotEmpty()) searchQuery = "" else searchExpanded = false
@@ -1076,6 +1163,22 @@ internal fun NativeSessionDrawer(
                                     title = entry.title,
                                     expanded = entry.expanded,
                                     containsCurrent = entry.containsCurrent,
+                                    workspaceId = entry.workspaceId,
+                                    menuOpen = entry.workspaceId != null && workspaceMenuId == entry.workspaceId,
+                                    onMenuOpen = {
+                                        viewOptionsOpen = false
+                                        val id = entry.workspaceId
+                                        workspaceMenuId = if (id != null && workspaceMenuId == id) null else id
+                                    },
+                                    onMenuDismiss = { if (entry.workspaceId != null && workspaceMenuId == entry.workspaceId) workspaceMenuId = null },
+                                    onRename = {
+                                        workspaceMenuId = null
+                                        entry.workspaceId?.let { id -> requestWorkspaceRename(DrawerWorkspaceTarget(id, entry.title)) }
+                                    },
+                                    onDelete = {
+                                        workspaceMenuId = null
+                                        entry.workspaceId?.let { id -> requestWorkspaceDelete(DrawerWorkspaceTarget(id, entry.title)) }
+                                    },
                                     onToggle = {
                                         collapsedGroups = if (entry.groupKey in collapsedGroups) collapsedGroups - entry.groupKey else collapsedGroups + entry.groupKey
                                     },
@@ -1164,6 +1267,118 @@ internal fun NativeSessionDrawer(
             runCatching { addWorkspaceFocus.requestFocus() }
         }
     }
+
+        LaunchedEffect(workspaceRenameTarget?.workspaceId) {
+            if (workspaceRenameTarget != null) {
+                delay(120)
+                runCatching { workspaceRenameFocus.requestFocus() }
+            }
+        }
+
+        // 重命名工作区模态
+        workspaceRenameTarget?.let { target ->
+            DrawerModalCard(
+                onDismiss = { if (!workspaceRenameBusy) { workspaceRenameTarget = null; workspaceRenameError = null } },
+                dismissible = !workspaceRenameBusy,
+            ) {
+                Text("重命名工作区", color = palette.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(8.dp))
+                Text("原名：" + target.title, color = palette.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.inputMajor)
+                        .border(1.dp, palette.borderL4, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    BasicTextField(
+                        value = workspaceRenameDraft,
+                        onValueChange = { workspaceRenameDraft = it; workspaceRenameError = null },
+                        modifier = Modifier.fillMaxWidth().focusRequester(workspaceRenameFocus),
+                        singleLine = true,
+                        enabled = !workspaceRenameBusy,
+                        textStyle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, color = palette.textPrimary),
+                        cursorBrush = SolidColor(palette.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitWorkspaceRename() }),
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (workspaceRenameDraft.isEmpty()) Text("工作区名称", color = palette.textTertiary, fontSize = 16.sp, maxLines = 1)
+                                inner()
+                            }
+                        },
+                    )
+                }
+                if (workspaceRenameBusy) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("正在重命名工作区…", color = palette.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                workspaceRenameError?.takeIf { it.isNotBlank() }?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(message, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    DrawerButton(
+                        text = "取消",
+                        onClick = { if (!workspaceRenameBusy) { workspaceRenameTarget = null; workspaceRenameError = null } },
+                        enabled = !workspaceRenameBusy,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    DrawerButton(
+                        text = "重命名",
+                        onClick = { submitWorkspaceRename() },
+                        primary = true,
+                        enabled = !workspaceRenameBusy && workspaceRenameDraft.trim().isNotEmpty(),
+                    )
+                }
+            }
+        }
+
+        // 删除工作区确认模态
+        workspaceDeleteTarget?.let { target ->
+            DrawerModalCard(
+                onDismiss = { if (!workspaceDeleteBusy) { workspaceDeleteTarget = null; workspaceDeleteError = null } },
+                dismissible = !workspaceDeleteBusy,
+            ) {
+                Text("删除工作区？", color = palette.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "仅从侧栏移除「" + target.title + "」的工作区登记；不会删除磁盘目录或其会话。已归属该工作区的会话将回到未分组。",
+                    color = palette.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
+                if (workspaceDeleteBusy) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("正在删除工作区…", color = palette.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                workspaceDeleteError?.takeIf { it.isNotBlank() }?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(message, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    DrawerButton(
+                        text = "取消",
+                        onClick = { if (!workspaceDeleteBusy) { workspaceDeleteTarget = null; workspaceDeleteError = null } },
+                        enabled = !workspaceDeleteBusy,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    DrawerButton(
+                        text = "删除",
+                        onClick = { submitWorkspaceDelete() },
+                        primary = true,
+                        danger = true,
+                        enabled = !workspaceDeleteBusy,
+                    )
+                }
+            }
+        }
 
         // 添加工作区模态（Host workspace/create；仅注册已有目录，不创建目录）
         if (addWorkspaceOpen) {
@@ -1499,6 +1714,12 @@ private fun DrawerWorkspaceRow(
     title: String,
     expanded: Boolean,
     containsCurrent: Boolean,
+    workspaceId: String?,
+    menuOpen: Boolean,
+    onMenuOpen: () -> Unit,
+    onMenuDismiss: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
     onToggle: () -> Unit,
 ) {
     val palette = LocalDshPalette.current
@@ -1510,7 +1731,7 @@ private fun DrawerWorkspaceRow(
             .clickable(onClick = onToggle),
     ) {
         Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxSize().padding(start = 8.dp, end = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -1530,6 +1751,41 @@ private fun DrawerWorkspaceRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (workspaceId != null) {
+                Box {
+                    DrawerIconButton(
+                        iconRes = R.drawable.lucide_ic_ellipsis,
+                        contentDescription = "工作区操作",
+                        onClick = onMenuOpen,
+                        tint = if (menuOpen) palette.textPrimary else palette.textTertiary,
+                        iconSize = 18.dp,
+                        visualSize = 28.dp,
+                    )
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = onMenuDismiss,
+                        modifier = Modifier.width(190.dp),
+                        offset = DpOffset(0.dp, 4.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = palette.layer2,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 10.dp,
+                        border = BorderStroke(0.5.dp, palette.borderL2),
+                    ) {
+                        DrawerMenuRow(
+                            label = "重命名工作区",
+                            iconRes = R.drawable.lucide_ic_pencil,
+                            onClick = onRename,
+                        )
+                        DrawerMenuRow(
+                            label = "删除工作区",
+                            iconRes = R.drawable.lucide_ic_trash,
+                            onClick = onDelete,
+                            danger = true,
+                        )
+                    }
+                }
+            }
         }
     }
 }
