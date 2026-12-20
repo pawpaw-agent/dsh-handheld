@@ -154,6 +154,33 @@ class NativeSpreadsheetModelTest {
         assertEquals("Tall", sheet.rows[3][4].text)
     }
 
+    private fun themeFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Themed" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/theme/theme1.xml", """<?xml version="1.0"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme></a:themeElements></a:theme>""")
+            put(zip, "xl/styles.xml", """<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font/><font><i/><color theme="4" tint="0.5"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor theme="4"/></patternFill></fill></fills><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0"/><xf numFmtId="0" fontId="1" fillId="0"/><xf numFmtId="0" fontId="0" fillId="1"/></cellXfs></styleSheet>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+                <row r="1" ht="30" customHeight="1"><c r="A1" s="1" t="inlineStr"><is><t>Themed</t></is></c><c r="B1" s="2"><v>5</v></c></row>
+                <row r="2" ht="18"><c r="A2" t="inlineStr"><is><t>Short</t></is></c></row>
+            </sheetData></worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun resolvesThemeColorsTintsAndRowHeights() {
+        val result = parseXlsx(themeFixture()) as XlsxParseResult.Ok
+        val sheet = result.workbook.sheets[0]
+        assertEquals(listOf(30f, 18f), sheet.rowHeights)
+        val themed = sheet.rows[0][0]
+        assertTrue(themed.italic)
+        assertEquals(0xFFA2B9E2.toInt(), themed.textColor)
+        assertEquals("5", sheet.rows[0][1].text)
+        assertEquals(0xFF4472C4.toInt(), sheet.rows[0][1].fillColor)
+    }
+
     @Test
     fun rejectsBrokenZipAndMissingWorkbook() {
         assertTrue(parseXlsx(byteArrayOf(1, 2, 3, 4)) is XlsxParseResult.Error)
