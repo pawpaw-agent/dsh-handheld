@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
@@ -86,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.caverock.androidsvg.SVG
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -980,6 +982,7 @@ internal fun PdfPreviewBody(
     val scope = rememberCoroutineScope()
     var zoom by remember(loader) { mutableFloatStateOf(1f) }
     var pageJumpOpen by remember(loader) { mutableStateOf(false) }
+    var searchOpen by remember(loader) { mutableStateOf(false) }
     val currentPage by remember(loader) {
         derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, loader.pageCount) }
     }
@@ -1052,6 +1055,9 @@ internal fun PdfPreviewBody(
             Text("适应宽度", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                 zoom = 1f
             }.padding(horizontal = 8.dp, vertical = 8.dp))
+            Text("搜索", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                searchOpen = true
+            }.padding(horizontal = 8.dp, vertical = 8.dp))
             Text(currentPage.toString() + " / " + loader.pageCount, color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                 pageJumpOpen = true
             }.padding(horizontal = 6.dp, vertical = 8.dp))
@@ -1066,6 +1072,16 @@ internal fun PdfPreviewBody(
                 pageJumpOpen = false
             },
             onDismiss = { pageJumpOpen = false },
+        )
+    }
+    if (searchOpen) {
+        PdfTextSearchDialog(
+            file = file,
+            onJump = { pageIndex ->
+                scope.launch { listState.scrollToItem(pageIndex) }
+                searchOpen = false
+            },
+            onDismiss = { searchOpen = false },
         )
     }
 }
@@ -1109,6 +1125,144 @@ internal fun PdfPageJumpDialog(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MobButton(text = "取消", onClick = onDismiss, primary = false, modifier = Modifier.weight(1f))
                 MobButton(text = "跳转", onClick = { page?.let(onJump) }, enabled = page != null, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+private data class PdfTextSearchState(
+    val ready: Boolean = false,
+    val searcher: PdfTextSearcher? = null,
+    val error: String? = null,
+)
+
+@Composable
+internal fun PdfTextSearchDialog(
+    file: File,
+    onJump: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val context = LocalContext.current
+    val searchState by produceState(PdfTextSearchState(), file.absolutePath, file.length()) {
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { PdfTextSearcher(context.applicationContext, file) }.getOrNull()
+        }
+        value = PdfTextSearchState(
+            ready = true,
+            searcher = loaded,
+            error = if (loaded == null || !loaded.available) "无法读取 PDF 文本（可能已加密或损坏）" else null,
+        )
+    }
+    DisposableEffect(searchState.searcher) {
+        onDispose { searchState.searcher?.close() }
+    }
+    var query by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<PdfTextHit>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var searched by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(query, searchState.ready, searchState.searcher) {
+        hits = emptyList()
+        searched = false
+        error = null
+        if (!searchState.ready) return@LaunchedEffect
+        val searcher = searchState.searcher
+        if (searcher == null) {
+            error = searchState.error ?: "无法读取 PDF 文本"
+            return@LaunchedEffect
+        }
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            searching = false
+            return@LaunchedEffect
+        }
+        searching = true
+        delay(250)
+        val result = withContext(Dispatchers.IO) {
+            runCatching { searcher.search(trimmed, 100) }
+        }
+        searching = false
+        searched = true
+        result.onSuccess { hits = it }.onFailure { error = "搜索失败，请重试" }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2)
+                .border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Text("搜索 PDF 文本", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(10.dp))
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                textStyle = TextStyle(color = p.textPrimary, fontSize = 15.sp),
+                cursorBrush = SolidColor(p.accent),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bgBase)
+                            .border(1.dp, p.borderL3, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        if (query.isEmpty()) {
+                            Text("输入关键词（至少 2 个字符）", color = p.textTertiary, fontSize = 14.sp)
+                        }
+                        inner()
+                    }
+                },
+            )
+            Spacer(Modifier.height(10.dp))
+            val trimmed = query.trim()
+            when {
+                !searchState.ready -> Text("正在读取 PDF 文本…", color = p.textTertiary, fontSize = 12.sp)
+                error != null -> Text(error ?: "", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                searching -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = p.accent, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在搜索…", color = p.textSecondary, fontSize = 12.sp)
+                }
+                trimmed.length < 2 -> Text("输入至少 2 个字符开始搜索", color = p.textTertiary, fontSize = 12.sp)
+                searched && hits.isEmpty() -> Text("未找到匹配文本", color = p.textTertiary, fontSize = 12.sp)
+                hits.isNotEmpty() -> {
+                    Text("找到 " + hits.size + " 处匹配（最多显示 100 处）", color = p.textSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
+                        items(hits) { hit ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .clickable { onJump(hit.pageIndex) }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    "第 " + (hit.pageIndex + 1) + " 页",
+                                    color = p.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.width(58.dp),
+                                )
+                                Text(
+                                    hit.snippet,
+                                    color = p.textSecondary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> Text("输入关键词搜索 PDF 全文", color = p.textTertiary, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobButton(text = "关闭", onClick = onDismiss, primary = false, modifier = Modifier.weight(1f))
             }
         }
     }
