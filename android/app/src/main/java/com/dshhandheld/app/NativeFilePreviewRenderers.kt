@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -407,10 +408,18 @@ internal fun CsvPreviewBody(
 private fun htmlSafelist(): Safelist = Safelist()
     .addTags("h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "strong", "b", "em", "i", "u", "s",
         "code", "pre", "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "div", "span", "img")
-    // 仅保留链接 href 与图片 alt：不加载外部图片/CSS/JS，图片以 alt 文本占位。
+    // 链接仅允许 http/https/mailto；图片允许 http/https 与相对工作区路径（不加载 CSS/JS/iframe）。
     .addAttributes("a", "href")
-    .addAttributes("img", "alt")
+    .addAttributes("img", "src", "alt")
     .addProtocols("a", "href", "http", "https", "mailto")
+    .addProtocols("img", "src", "http", "https")
+    .preserveRelativeLinks(true)
+
+/** Jsoup 白名单净化后的 HTML body（保留安全图片 src/alt 与链接协议，去掉脚本/样式/事件属性/外部资源标签）。 */
+internal fun sanitizeHtmlPreview(html: String): Element? = runCatching {
+    val clean = Jsoup.clean(html, htmlSafelist())
+    Jsoup.parseBodyFragment(clean).body()
+}.getOrNull()
 
 @Composable
 internal fun HtmlPreviewBody(
@@ -419,37 +428,38 @@ internal fun HtmlPreviewBody(
     loadingMore: Boolean,
     moreError: String?,
     onLoadMore: () -> Unit,
+    imageContext: MarkdownImageContext? = null,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
     val uriHandler = LocalUriHandler.current
     val onOpenUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
-    val body = remember(html) {
-        runCatching {
-            val clean = Jsoup.clean(html, htmlSafelist())
-            Jsoup.parseBodyFragment(clean).body()
-        }.getOrNull()
-    }
+    val body = remember(html) { sanitizeHtmlPreview(html) }
     val vertical = rememberScrollState()
     Column(modifier.fillMaxSize().verticalScroll(vertical).padding(horizontal = 16.dp, vertical = 12.dp)) {
         if (body == null) {
             Text("HTML 解析失败。", color = p.error, fontSize = 13.sp)
-        } else if (body.childNodes().isEmpty() || body.text().isBlank()) {
+        } else if (body.children().isEmpty() && body.text().isBlank()) {
             Text("空页面", color = p.textTertiary, fontSize = 13.sp)
         } else {
-            HtmlBlockChildren(body.childNodes(), onOpenUrl = onOpenUrl)
+            HtmlBlockChildren(body.childNodes(), onOpenUrl = onOpenUrl, imageContext = imageContext)
         }
         PreviewLoadMoreFooter(eof, loadingMore, moreError, onLoadMore)
     }
 }
 
 @Composable
-private fun HtmlBlockChildren(nodes: List<Node>, onOpenUrl: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun HtmlBlockChildren(
+    nodes: List<Node>,
+    onOpenUrl: (String) -> Unit,
+    imageContext: MarkdownImageContext?,
+    modifier: Modifier = Modifier,
+) {
     val p = LocalDshPalette.current
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         nodes.forEach { node ->
             when (node) {
-                is Element -> HtmlBlock(node, onOpenUrl)
+                is Element -> HtmlBlock(node, onOpenUrl, imageContext)
                 is TextNode -> if (node.text().isNotBlank()) Text(node.text().trim(), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp)
             }
         }
@@ -505,7 +515,7 @@ private fun htmlInlineAnnotated(el: Element, p: DshPalette, onOpenUrl: (String) 
     buildAnnotatedString { el.childNodes().forEach { node -> htmlInline(node, p, this, onOpenUrl) } }
 
 @Composable
-private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit) {
+private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: MarkdownImageContext?) {
     val p = LocalDshPalette.current
     when (el.tagName().lowercase()) {
         "h1" -> HtmlHeading(el.text(), 22.sp, 30.sp, p)
@@ -514,7 +524,16 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit) {
         "h4" -> HtmlHeading(el.text(), 15.sp, 23.sp, p)
         "h5" -> HtmlHeading(el.text(), 14.sp, 22.sp, p)
         "h6" -> HtmlHeading(el.text(), 13.sp, 20.sp, p)
-        "p" -> Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
+        "p" -> {
+            val images = htmlImageOnlyChildren(el)
+            if (images != null) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    images.forEach { HtmlBlockImage(it, imageContext) }
+                }
+            } else {
+                Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
+            }
+        }
         "pre" -> SelectionContainer {
             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.codeBg).padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Text(el.wholeText(), color = p.textPrimary, fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 19.sp)
@@ -522,7 +541,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit) {
         }
         "blockquote" -> Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
             Box(Modifier.width(2.dp).fillMaxHeight().background(p.borderL3))
-            Box(Modifier.padding(start = 10.dp).weight(1f)) { HtmlBlockChildren(el.childNodes(), onOpenUrl) }
+            Box(Modifier.padding(start = 10.dp).weight(1f)) { HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext) }
         }
         "ul", "ol" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val ordered = el.tagName().equals("ol", ignoreCase = true)
@@ -541,13 +560,100 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit) {
         }
         "table" -> HtmlTable(el, onOpenUrl)
         "hr" -> Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
-        "div", "section", "article", "main", "header", "footer" -> HtmlBlockChildren(el.childNodes(), onOpenUrl)
-        "img", "a", "span", "strong", "b", "em", "i", "u", "s", "code" ->
+        "div", "section", "article", "main", "header", "footer" -> HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext)
+        "img" -> HtmlBlockImage(el, imageContext)
+        "a", "span", "strong", "b", "em", "i", "u", "s", "code" ->
             Text(buildAnnotatedString { htmlInline(el, p, this, onOpenUrl) }, color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         else -> if (el.children().isEmpty()) {
             Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         } else {
-            HtmlBlockChildren(el.childNodes(), onOpenUrl)
+            HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext)
+        }
+    }
+}
+
+/** 仅含空白/图片的段落按块级图片渲染；含其他文字/元素时退回行内 alt 占位。 */
+private fun htmlImageOnlyChildren(el: Element): List<Element>? {
+    val images = ArrayList<Element>()
+    for (node in el.childNodes()) {
+        when (node) {
+            is TextNode -> if (node.text().isNotBlank()) return null
+            is Element -> if (node.tagName().equals("img", ignoreCase = true)) images.add(node) else return null
+            else -> Unit
+        }
+    }
+    return images.takeIf { it.isNotEmpty() }
+}
+
+@Composable
+private fun HtmlBlockImage(el: Element, imageContext: MarkdownImageContext?) {
+    val p = LocalDshPalette.current
+    val src = el.attr("src").trim()
+    val alt = el.attr("alt").trim()
+    if (src.isEmpty() || imageContext == null) {
+        Text(
+            text = "[图片" + (if (alt.isNotEmpty()) ": " + alt else "") + "]",
+            color = p.textTertiary,
+            fontSize = 13.sp,
+            lineHeight = 20.sp,
+            fontStyle = FontStyle.Italic,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        )
+        return
+    }
+    val ctx = imageContext
+    val source = remember(src, ctx.cwd, ctx.home) { markdownImageSource(src, ctx.cwd, ctx.home) }
+    var bitmap by remember(source, ctx.sessionId) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(source, ctx.sessionId) { mutableStateOf(false) }
+    LaunchedEffect(source, ctx.sessionId, ctx.activity) {
+        val activity = ctx.activity
+        if (activity == null || markdownImageUnsupported(source)) {
+            failed = true
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { activity.loadMarkdownImage(ctx.sessionId, source) }.getOrNull()
+        }
+        if (loaded != null) {
+            bitmap = loaded.asImageBitmap()
+            failed = false
+        } else {
+            failed = true
+        }
+    }
+    val loaded = bitmap
+    when {
+        loaded != null -> {
+            val aspect = loaded.width.coerceAtLeast(1).toFloat() / loaded.height.coerceAtLeast(1).toFloat()
+            BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                val maxHeight = 360.dp
+                val rawHeight = (maxWidth.value / aspect).dp
+                val shownHeight = if (rawHeight > maxHeight) maxHeight else rawHeight
+                val shownWidth = if (rawHeight > maxHeight) (maxHeight.value * aspect).dp else maxWidth
+                Box(
+                    modifier = Modifier.width(shownWidth).height(shownHeight).clip(RoundedCornerShape(12.dp))
+                        .clickable { ctx.onOpenImage(loaded, alt.ifBlank { "图片" }) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        bitmap = loaded,
+                        contentDescription = alt.ifBlank { "图片" },
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+        failed -> Text(
+            text = "[图片无法预览" + (if (alt.isNotEmpty()) " · " + alt else "") + "]",
+            color = p.textTertiary,
+            fontSize = 13.sp,
+            lineHeight = 20.sp,
+            fontStyle = FontStyle.Italic,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        )
+        else -> Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = p.accent, strokeWidth = 2.dp)
         }
     }
 }

@@ -108,6 +108,25 @@ class NativeFilePreviewRenderersTest {
     }
 
     @Test
+    fun htmlSanitizerKeepsSafeImageSourcesAndDropsActiveContent() {
+        val body = sanitizeHtmlPreview("<p><img src=\"img/a.png\" alt=\"Local\" onerror=\"x\"><img src=\"https://example.com/x.png\" alt=\"Remote\"><img src=\"javascript:alert(1)\" alt=\"Bad\"></p><script>alert(1)</script><iframe src=\"https://evil\"></iframe>")!!
+        val images = body.select("img")
+        val sources = images.map { it.attr("src") }
+        assertTrue(sources.contains("img/a.png"))
+        assertTrue(sources.contains("https://example.com/x.png"))
+        assertFalse(sources.any { it.startsWith("javascript:") })
+        assertFalse(images.any { it.hasAttr("onerror") })
+        assertTrue(body.select("script").isEmpty())
+        assertTrue(body.select("iframe").isEmpty())
+    }
+
+    @Test
+    fun htmlImageOnlyParagraphShowsAltPlaceholderWithoutContext() {
+        show { HtmlPreviewBody(html = "<p><img src=\"img/a.png\" alt=\"Diagram\"></p>", eof = true, loadingMore = false, moreError = null, onLoadMore = {}) }
+        composeRule.waitUntil(5_000) { hasText("[图片: Diagram]") }
+    }
+
+    @Test
     fun htmlPreviewStripsScriptsKeepsAltAndRendersText() {
         show { HtmlPreviewBody(html = "<h2>Title</h2><p><b>Bold</b> <a href=\"https://example.com\">link</a> body</p><img alt=\"photo\" src=\"https://example.com/a.png\"><script>alert('xss')</script>", eof = true, loadingMore = false, moreError = null, onLoadMore = {}) }
         composeRule.waitUntil(5_000) { hasText("Title") }
