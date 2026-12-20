@@ -127,6 +127,14 @@ class NativeFilePreviewRenderersTest {
     }
 
     @Test
+    fun htmlListKeepsTextAndImagePlaceholders() {
+        show { HtmlPreviewBody(html = "<ul><li>Item <img src=\"img/a.png\" alt=\"ListPic\"></li><li><img src=\"b.png\" alt=\"Only\"></li></ul>", eof = true, loadingMore = false, moreError = null, onLoadMore = {}) }
+        composeRule.waitUntil(5_000) { hasText("Item") }
+        assertTrue(hasText("[图片: ListPic]"))
+        assertTrue(hasText("[图片: Only]"))
+    }
+
+    @Test
     fun htmlMixedParagraphKeepsTextAndImagePlaceholder() {
         show { HtmlPreviewBody(html = "<p>Before <img src=\"img/a.png\" alt=\"Inline\"> after</p>", eof = true, loadingMore = false, moreError = null, onLoadMore = {}) }
         composeRule.waitUntil(5_000) { hasText("Before") }

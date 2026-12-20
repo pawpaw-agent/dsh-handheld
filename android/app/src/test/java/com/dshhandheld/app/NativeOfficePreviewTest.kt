@@ -19,4 +19,13 @@ class NativeOfficePreviewTest {
         assertTrue(friendlyOfficeError("document-render/failed: weird").startsWith("Office 预览失败"))
         assertTrue(friendlyOfficeError(null).isNotEmpty())
     }
+
+    @Test
+    fun parsesMissingFontMetadataSafely() {
+        assertEquals(listOf("SimSun", "Calibri"), parseOfficeMissingFonts("{\"missingFonts\":[\"SimSun\",\" \",\"Calibri\",3]}"))
+        assertTrue(parseOfficeMissingFonts("{\"missingFonts\":[]}").isEmpty())
+        assertTrue(parseOfficeMissingFonts("not-json").isEmpty())
+        assertTrue(parseOfficeMissingFonts(null).isEmpty())
+        assertEquals(listOf("A"), parseOfficeMissingFonts("{\"generation\":\"g\",\"missingFonts\":[\" A \"]}"))
+    }
 }

@@ -217,7 +217,7 @@ private sealed interface PreviewState {
         val moreError: String? = null,
     ) : PreviewState
     data class Image(val bitmap: Bitmap) : PreviewState
-    data class Pdf(val file: File) : PreviewState
+    data class Pdf(val file: File, val missingFonts: List<String> = emptyList()) : PreviewState
     data class Spreadsheet(val workbook: SpreadsheetWorkbook) : PreviewState
     data class Binary(val message: String) : PreviewState
     data class Failed(val message: String) : PreviewState
@@ -1574,6 +1574,7 @@ private fun NativeFilePreviewContent(
     var wrap by remember(path) { mutableStateOf(true) }
     var autoRefresh by remember(path) { mutableStateOf(true) }
     var markdownLightbox by remember(path) { mutableStateOf<MarkdownLightboxImage?>(null) }
+    var officeFontNotice by remember(path) { mutableStateOf<List<String>?>(null) }
     val imageContext = remember(activity, sessionId, path) {
         MarkdownImageContext(
             activity = activity,
@@ -1725,7 +1726,17 @@ private fun NativeFilePreviewContent(
                     PreviewState.OfficeLoading -> FilesLoadingState("正在转换 Office…")
                     is PreviewState.Failed -> FilesErrorState(s.message) { reloadTick++ }
                     is PreviewState.Image -> ImagePreviewBody(s.bitmap, displayName)
-                    is PreviewState.Pdf -> PdfPreviewBody(s.file, reloadTick)
+                    is PreviewState.Pdf -> Column(Modifier.fillMaxSize()) {
+                        if (s.missingFonts.isNotEmpty()) {
+                            OfficeMissingFontsBanner(
+                                fonts = s.missingFonts,
+                                onClick = { officeFontNotice = s.missingFonts },
+                            )
+                        }
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            PdfPreviewBody(s.file, reloadTick)
+                        }
+                    }
                     is PreviewState.Spreadsheet -> SpreadsheetPreviewBody(s.workbook)
                     is PreviewState.Binary -> BinaryPreviewBody(displayName = displayName, message = s.message)
                     is PreviewState.Text -> when (renderer) {
@@ -1778,6 +1789,9 @@ private fun NativeFilePreviewContent(
             loading = false,
             onDismiss = { markdownLightbox = null },
         )
+    }
+    officeFontNotice?.let { fonts ->
+        OfficeMissingFontsDialog(fonts = fonts, onDismiss = { officeFontNotice = null })
     }
     if (rendererMenuOpen) {
         PreviewRendererDialog(
@@ -2320,9 +2334,9 @@ private fun loadPreview(
     FileRenderer.OFFICE -> {
         try {
             val dest = officePreviewCacheFile(context, sessionId, path)
-            activity.officeRenderPdf(sessionId, path, dest.absolutePath)
+            val metadata = activity.officeRenderPdf(sessionId, path, dest.absolutePath)
             if (dest.isFile && dest.length() > 0L) {
-                PreviewState.Pdf(dest)
+                PreviewState.Pdf(dest, parseOfficeMissingFonts(metadata))
             } else {
                 PreviewState.Failed("Office 预览失败：Host 未返回 PDF")
             }
