@@ -107,6 +107,13 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **侧栏手动排序（工作区/会话上移下移）（2026-12-21，feat/sidebar-manual-order）**：替换视图选项「手动排序暂未支持」占位；提供适合手机操作的上移/下移菜单，而不是拖拽。
+  - **排序模式**：新增 `DrawerOrderMode`（Manual/Updated），视图选项「手动排序」/「最近更新」可切换并显示选中；`orderGroup(items, workspace)` 在手动模式下对非置顶会话按 `workspace.sessionIds` 顺序排列（置顶会话仍按 pinnedOrder 在前、空白会话在前；未分组/单列表/搜索结果回退最近更新）；`localWorkspaces` 用于 mutation 后的即时顺序覆盖，`workspaces` 刷新时清除。
+  - **工作区移动**：工作区菜单在有前后邻居时显示「上移工作区」/「下移工作区」；调用 `workspace/insertBefore`（上移 anchor=前一个 workpaceId；下移 anchor=后两个 workpaceId，末尾省略 anchor 表示移到末尾），解析 `value.workspaceIds`，更新本地顺序、`onSessionsChanged()` 并提示「已调整工作区顺序」。
+  - **会话移动**：仅手动模式且会话确实归属当前工作区（`ws.sessionIds` 包含）且非置顶/非隐藏时，会话菜单显示「上移会话」/「下移会话」；以可见非置顶同工作区会话为邻居调用 `workspace/insertSessionBefore`（anchor=前一个；下移=后两个或省略），解析 `value.workspace.sessionIds`，更新本地 sessionIds、刷新并提示「已调整会话顺序」；`orderMutationBusy` 防重复提交，错误用 `workspace/move-invalid` 等中文映射。
+  - **真实 Host 验证**：隔离 Host（3099）创建 A/B 两个工作区：`insertBefore(B→before A)` 返回 `workspaceIds:[B,A]`、`insertBefore(B, no anchor)` 返回 `[A,B]`；A 内 s1/s2、B 内 s3：`insertSessionBefore(A, s2 before s1)` 返回 `workspace.sessionIds:[s2,s1]`，`insertSessionBefore(A, s1)` 仍 `[s2,s1]`；跨工作区 `insertSessionBefore(A, s3 before s1)` 返回 `workspace/move-invalid`；与解析/错误映射一致；临时环境已清理，3080 未触碰。
+  - **测试/验证**：`NativeWorkspaceAddTest` 新增 2 项（reorder envelope workspace/session/缺字段/move-invalid/非法 JSON；错误中文映射）；全量 Android **239 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化；Rust 未改（67 passed / 5 ignored）。
+  - **限制/后续**：手机端用手动菜单上移/下移，不支持拖拽；置顶会话固定在前不可手动移动；手动排序模式仅本地 remember，每次打开应用默认最近更新；单列表/搜索/未分组回退最近更新；移动需要会话被工作区 accounting（仅 cwd 创建的会话可能无上移/下移）；刷新清空本地覆盖；未真机验证。
 - **工作区归档全部会话（workspace/archiveAllSessions）（2026-12-21，feat/workspace-archive-all）**：工作区操作菜单增加「归档全部会话」，一次归档该工作区所有未归档会话。
   - **协议/解析**：`NativeWorkspaceAdd` 新增 `parseWorkspaceArchiveAllEnvelope`（成功校验 `value.newlyArchivedSessionIds` 并计数；缺字段/非法安全失败）、`workspaceArchiveAllErrorMessage`（`workspace/sessions-active` 提示仍有运行中工作、`workspace/not-found`、`gateway/bad-request`、通用文案）；`NativeClientActivity.workspaceArchiveAllSessions(workspaceId)` 走 `rpcEnvelope`。
   - **UI**：工作区省略号菜单增加「归档全部会话」；确认模态说明「将归档该工作区全部未归档会话；不删除目录/工作区登记/会话数据，可在已归档筛选中恢复；若任一未归档会话仍有进行中的工作，本次不会归档任何会话」；提交中/内联错误/取消/归档全部；成功后关闭、`onSessionsChanged()` 刷新，并按 `newlyArchivedSessionIds` 数量提示「已归档 N 个会话」或「工作区内没有需要归档的会话」；BackHandler 覆盖该模态。

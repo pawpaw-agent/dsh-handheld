@@ -283,6 +283,18 @@ class NativeClientActivity : ComponentActivity() {
         c.rpcEnvelope("workspace/delete", JSONObject().put("request", request).toString())
     }
 
+    fun workspaceInsertBefore(workspaceId: String, beforeWorkspaceId: String?): String = authed { c ->
+        val request = JSONObject().put("workspaceId", workspaceId)
+        if (beforeWorkspaceId != null) request.put("beforeWorkspaceId", beforeWorkspaceId)
+        c.rpcEnvelope("workspace/insertBefore", JSONObject().put("request", request).toString())
+    }
+
+    fun workspaceInsertSessionBefore(workspaceId: String, sessionId: String, beforeSessionId: String?): String = authed { c ->
+        val request = JSONObject().put("workspaceId", workspaceId).put("sessionId", sessionId)
+        if (beforeSessionId != null) request.put("beforeSessionId", beforeSessionId)
+        c.rpcEnvelope("workspace/insertSessionBefore", JSONObject().put("request", request).toString())
+    }
+
     fun workspaceArchiveAllSessions(workspaceId: String): String = authed { c ->
         val request = JSONObject().put("workspaceId", workspaceId)
         c.rpcEnvelope("workspace/archiveAllSessions", JSONObject().put("request", request).toString())
