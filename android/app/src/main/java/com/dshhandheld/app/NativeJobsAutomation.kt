@@ -937,7 +937,7 @@ private sealed interface AutoCall {
 private fun scheduleRpc(activity: NativeClientActivity, method: String, args: JSONObject): AutoCall {
     val raw = try {
         when (method) {
-            // schedule 系列优先走 typed 包装；job/kill 等其余方法保留 raw 逃生舱。
+            // schedule 系列与 job/kill 优先走 typed 包装；其余方法保留 raw 逃生舱。
             "schedule/catalog" -> activity.scheduleCatalog()
             "schedule/create" -> activity.scheduleCreate(args.optJSONObject("request")?.toString() ?: "{}")
             "schedule/edit" -> activity.scheduleEdit(args.optJSONObject("request")?.toString() ?: "{}")
@@ -947,6 +947,12 @@ private fun scheduleRpc(activity: NativeClientActivity, method: String, args: JS
                 val id = request?.optString("id").orEmpty()
                 val limit = request?.optInt("limit", 20) ?: 20
                 activity.scheduleHistory(id, limit)
+            }
+            "job/kill" -> {
+                val request = args.optJSONObject("request")
+                val sessionId = request?.optString("sessionId").orEmpty()
+                val jobId = request?.optString("jobId").orEmpty()
+                activity.jobKill(sessionId, jobId)
             }
             else -> activity.rpcEnvelopeRaw(method, args.toString())
         }
@@ -1279,8 +1285,7 @@ internal fun NativeJobsPanel(activity: NativeClientActivity, sessionId: String, 
         while (isActive) {
             var stream: DshStream? = null
             try {
-                val args = JSONObject().put("request", JSONObject().put("sessionId", sessionId)).toString()
-                val s = withContext(Dispatchers.IO) { activity.openRawStream("job/list", args) }
+                val s = withContext(Dispatchers.IO) { activity.openJobList(sessionId) }
                 stream = s
                 listError = null
                 while (isActive) {
@@ -1663,9 +1668,7 @@ private fun JobOutputBlock(activity: NativeClientActivity, sessionId: String, jo
             var stream: DshStream? = null
             var retryable = false
             try {
-                val request = JSONObject().put("jobId", job.id).put("sessionId", sessionId).put("from", offset)
-                val args = JSONObject().put("request", request).toString()
-                val s = withContext(Dispatchers.IO) { activity.openRawStream("job/follow", args) }
+                val s = withContext(Dispatchers.IO) { activity.openJobFollow(sessionId, job.id, offset) }
                 stream = s
                 streamError = null
                 while (isActive) {

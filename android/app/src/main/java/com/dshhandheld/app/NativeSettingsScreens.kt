@@ -327,7 +327,28 @@ private suspend fun rpcIo(
     args: JSONObject = JSONObject(),
 ): Result<String> = withContext(Dispatchers.IO) {
     try {
-        Result.success(activity.rpcRaw(method, args.toString()))
+        val raw = when (method) {
+            "settings/describe" -> activity.settingsDescribe()
+            "settings/mutate" -> {
+                val ns = args.optString("ns")
+                val ops = args.optJSONArray("ops") ?: JSONArray()
+                val revision = if (args.has("expectedRevision") && !args.isNull("expectedRevision")) args.optLong("expectedRevision") else null
+                activity.settingsMutate(ns, ops.toString(), revision)
+            }
+            "settings/update" -> {
+                val ns = args.optString("ns")
+                val patch = args.optJSONObject("patch") ?: JSONObject()
+                val revision = if (args.has("expectedRevision") && !args.isNull("expectedRevision")) args.optLong("expectedRevision") else null
+                activity.settingsUpdate(ns, patch.toString(), revision)
+            }
+            "settings/openSettingsDocument" -> activity.settingsOpenDocument()
+            "models/catalog" -> activity.modelsCatalog()
+            "permissionPresets/catalog" -> activity.permissionPresetsCatalog()
+            "agentPresets/list" -> activity.agentPresetsList()
+            "cotTranslation/limits" -> activity.cotTranslationLimitsJson()
+            else -> activity.rpcRaw(method, args.toString())
+        }
+        Result.success(raw)
     } catch (ce: CancellationException) {
         throw ce
     } catch (t: Throwable) {

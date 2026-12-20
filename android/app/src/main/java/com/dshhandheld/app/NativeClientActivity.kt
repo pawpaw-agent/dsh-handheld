@@ -251,6 +251,28 @@ class NativeClientActivity : ComponentActivity() {
     fun unarchiveSession(sessionId: String): String = authed { it.workspaceUnarchiveSession(sessionId) }
     fun pinSession(sessionId: String, pin: Boolean): String = authed { it.workspacePinSession(sessionId, pin) }
 
+    fun settingsDescribe(): String = authed { it.settingsDescribe() }
+    fun settingsMutate(namespace: String, opsJson: String, expectedRevision: Long?): String =
+        authed { it.settingsMutate(namespace, opsJson, expectedRevision) }
+    fun settingsUpdate(namespace: String, patchJson: String, expectedRevision: Long?): String =
+        authed { it.settingsUpdate(namespace, patchJson, expectedRevision) }
+    fun settingsOpenDocument(): String = authed { it.settingsOpenDocument() }
+    fun modelsCatalog(): String = authed { it.modelsCatalog() }
+    fun permissionPresetsCatalog(): String = authed { it.permissionPresetsCatalog() }
+    fun permissionPresetsSet(sessionId: String, preset: String): String =
+        authed { it.permissionPresetsSet(sessionId, preset) }
+    fun agentPresetsList(): String = authed { it.agentPresetsList() }
+    fun agentPresetsSelect(sessionId: String, agentPreset: String): String =
+        authed { it.agentPresetsSelect(sessionId, agentPreset) }
+    fun sessionSelectModel(sessionId: String, provider: String, model: String, reasoningEffort: String?): String =
+        authed { it.sessionSelectModel(sessionId, provider, model, reasoningEffort?.takeIf { effort -> effort.isNotBlank() }) }
+    fun cotTranslationLimitsJson(): String = authed { it.cotTranslationLimits() }
+
+    fun openJobList(sessionId: String): DshStream = authed { it.jobList(sessionId) }
+    fun openJobFollow(sessionId: String, jobId: String, from: Int): DshStream =
+        authed { it.jobFollow(sessionId, jobId, from) }
+    fun jobKill(sessionId: String, jobId: String): String = authed { it.jobKill(sessionId, jobId) }
+
     fun scheduleCatalog(): String = authed { it.scheduleCatalog() }
     fun scheduleCreate(requestJson: String): String = authed { it.scheduleCreate(requestJson) }
     fun scheduleEdit(requestJson: String): String = authed { it.scheduleEdit(requestJson) }
@@ -378,17 +400,17 @@ class NativeClientActivity : ComponentActivity() {
 
     /** 思考过程机器翻译（web experimental cot-translation）：读取 Host 已接受的服务/语言/分片上限；未启用时抛出，调用方隐藏工具栏。 */
     internal fun cotTranslationLimits(): NativeCotTranslationConfig? = authed { c ->
-        parseCotTranslationLimits(c.rpc("cotTranslation/limits", "{}"))
+        parseCotTranslationLimits(c.cotTranslationLimits())
     }
 
     /** 通过 Host translator 翻译一个完整思考片段；结果按 Session 持久缓存，失败抛出 Remote 错误。 */
     internal fun cotTranslationTranslate(sessionId: String, config: NativeCotTranslationConfig, text: String): String = authed { c ->
-        val request = JSONObject()
-            .put("text", text)
-            .put("targetLanguage", config.effectiveTargetLanguage)
-            .put("provider", config.provider)
-            .put("sessionId", sessionId)
-        val raw = c.rpc("cotTranslation/translate", JSONObject().put("request", request).toString())
+        val raw = c.cotTranslationTranslate(
+            sessionId,
+            text,
+            config.effectiveTargetLanguage,
+            config.provider,
+        )
         parseCotTranslationValue(raw)
     }
 
@@ -444,7 +466,7 @@ class NativeClientActivity : ComponentActivity() {
 
     /** 读取「繁忙时的发送行为」（ui-conversation.busyEnter：queue / steer）；失败返回 null，由调用方保留已有值。 */
     fun loadBusyEnterMode(): String? = try {
-        val root = JSONObject(rpcRaw("settings/describe", "{}"))
+        val root = JSONObject(settingsDescribe())
         var mode = "queue"
         val namespaces = root.optJSONArray("namespaces") ?: JSONArray()
         for (i in 0 until namespaces.length()) {
