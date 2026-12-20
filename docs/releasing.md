@@ -60,21 +60,25 @@ Dropbear 的 `dbclient` / `dropbearkey` / `dropbearconvert` 二进制、`scripts
 
 ## 依赖升级上限（结论）
 
-工具链：Gradle **9.7.1** + AGP **9.4.0** + AGP **内置 Kotlin**（KGP 2.2.10）+ JDK **17**，
-`compileSdk` **36** / `targetSdk` **35**（2026-09-22 从 34 升上来，见下）/ `minSdk` 26。`org.jetbrains.kotlin.android`
+工具链：Gradle **9.7.1** + AGP **9.4.0** + **KGP 2.4.21**（通过顶级 buildscript classpath 覆盖 AGP 内置的 2.2.10）+ Compose 编译插件 **2.4.21** + **JDK 21**，
+`compileSdk` **37** / `targetSdk` **35**（2026-09-22 从 34 升上来，见下）/ `minSdk` 26。`org.jetbrains.kotlin.android`
 插件已移除：AGP 9 起 `android.builtInKotlin` 默认 true，再应用它会直接构建失败。同理
 `android.kotlinOptions{}` 也没了（内置 Kotlin 的 `jvmTarget` 默认取 `compileOptions.targetCompatibility`，
-写与不写等价）。要换比 AGP 自带的 2.2.10 更高的 KGP，只能走顶级 build 文件的
+本项目仍编译到 Java 17 字节码）。要换比 AGP 自带的 2.2.10 更高的 KGP，只能走顶级 build 文件的
 `buildscript { classpath(...) }` —— **不能**再用 `plugins{}` 块（AGP 9 起 KGP 是 AGP 的运行时依赖，
 在 `plugins{}` 里声明它是非法组合）。
 
+2026-12-20 流式 Markdown 升级已采用该方式：markdown-renderer **0.46.0** 要求 Kotlin 2.4.21、
+`minCompileSdk=37`、Compose 1.12.1 和 Java 21 字节码；因此 KGP/Compose 插件升到 2.4.21、
+JDK 升到 **21**（构建与 JVM 测试运行）、`compileSdk` 升到 37、`buildToolsVersion=37.0.0`，
+Compose BOM 升到 2026.08.00（解析 Compose 1.12.1）；`targetSdk` 仍显式固定 35，未跟随。
+
 依赖升级上限受**两个独立约束**，必须同时满足：① AAR 元数据的 `minCompileSdk` ≤ 当前
-`compileSdk`（36）；② 传递依赖的 `kotlin-stdlib` metadata 版本 ≤ Kotlin 编译器可读上限。
-第②条曾把项目锁死 —— Kotlin 1.9.22 最多读到 metadata 2.0.0，而 `core-ktx` 从 1.16 起引入
-`kotlin-stdlib:2.1.20`（metadata 2.1.0），一升就编译失败（`Module was compiled with an
-incompatible version of Kotlin`）。改用内置 Kotlin（KGP 2.2.10）后**该约束已解除**。
-因此当前可用上限是 **core-ktx 1.18.0**；再往上走 core-ktx 1.19.0 需要
-`compileSdk` 37（并要求 AGP ≥ 9.1.0），是单独一步。
+`compileSdk`（37）；② 传递依赖的 `kotlin-stdlib` metadata 版本 ≤ Kotlin 编译器可读上限
+（当前 KGP 2.4.21）。第②条曾把项目锁死 —— Kotlin 1.9.22 最多读到 metadata 2.0.0，而
+`core-ktx` 从 1.16 起引入 `kotlin-stdlib:2.1.20`（metadata 2.1.0），一升就编译失败
+（`Module was compiled with an incompatible version of Kotlin`）；2.4.21 下限制已解除。
+`core-ktx` 仍 pin 在 **1.18.0**（1.19.0 的 compileSdk 37 门槛现已满足，留作单独变更）。
 
 > **`targetSdk` 为什么不跟着 `compileSdk` 一起升**：`compileSdk` 只决定能调用哪些 API，
 > `targetSdk` 决定系统按哪一版的行为对待 App，后者是运行时行为变更，每一步都要真机回归。

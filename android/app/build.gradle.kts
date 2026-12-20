@@ -25,10 +25,10 @@ val hasReleaseSigning: Boolean = releaseStorePath != null &&
 
 android {
     namespace = "com.dshhandheld.app"
-    // 36 是 androidx.core 1.18.0 的下限（其 AAR 元数据 minCompileSdk=36），也是 AGP 9
-    // 默认 build-tools（36.0.0）对应的平台版本。再往上（37）留给 core-ktx 1.19.0，
-    // 见 README「版本与升级」。
-    compileSdk = 36
+    // compileSdk 37：markdown-renderer 0.46 的 AAR 元数据要求 minCompileSdk=37（Compose 1.12.1
+    // 亦随之上调）；targetSdk 仍显式固定 35，见 docs/releasing.md「依赖升级上限」。
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
 
     signingConfigs {
         getByName("debug") {
@@ -162,7 +162,7 @@ android {
 dependencies {
     // 升级上限受**两个**独立约束，二者都必须满足：
     //
-    // 1) AAR 元数据的 minCompileSdk —— 不得超过当前 compileSdk 36
+    // 1) AAR 元数据的 minCompileSdk —— 不得超过当前 compileSdk 37
     //    core 1.13.1 → 34；1.15.0 → 35；1.17.0/1.18.0 → 36；1.19.0 → 37（并要求 AGP ≥ 9.1.0）
     //    实测方法：解包 AAR 看 META-INF/com/android/build/gradle/aar-metadata.properties
     //
@@ -170,25 +170,26 @@ dependencies {
     //    这条曾把项目锁死：Kotlin 1.9.22 只能读到 metadata 2.0.0，而 core-ktx 1.16 起
     //    引入 kotlin-stdlib 2.1.20（metadata 2.1.0），一升就编译失败：
     //      "Module was compiled with an incompatible version of Kotlin"
-    //    改用 AGP 9 内置 Kotlin（KGP 2.2.10）后这条不再构成限制 —— core-ktx 1.18.0
-    //    只依赖 kotlin-stdlib 2.1.20。
-    //
-    // 因此当前上限是 core-ktx 1.18.0。再往上走 core-ktx 1.19.0 需要
-    // compileSdk 37（连带 build-tools 37 与 `platforms;android-37.0`）—— 单列一步。
+    //    2026-12-20 起 KGP 覆盖为 2.4.21（markdown-renderer 0.46 要求），编译上限已足够；
+    //    core-ktx 暂仍 pin 在 1.18.0（compileSdk 37 已打开 1.19.0 的升级路径，单独变更）。
     implementation("androidx.core:core-ktx:1.18.0")
     // Compose 原生 UI（当前唯一的界面层；WebView 降级壳已移除）。
-    implementation(platform("androidx.compose:compose-bom:2026.06.01"))
+    // BOM 2026.08.00 解析为 Compose 1.12.1（0.46 markdown-renderer 的 Compose 1.12.1 依赖对齐）；
+    // Compose 1.12 + markdown 0.46 的 Android 产物要求 compileSdk 37。
+    implementation(platform("androidx.compose:compose-bom:2026.08.00"))
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // 参考 dsh web 重做原生 UI 所需的开源组件（版本兼容性见 docs）：
-    // - markdown-renderer 0.38.1：最后一个用 Kotlin 2.2.x 编译的稳定版（0.39+ 是 Kotlin 2.3/2.4，
-    //   与 AGP 9 内置 Kotlin 2.2.10 不兼容）；-code 模块内部用 Highlights 做代码高亮。
+    // - markdown-renderer 0.46.0：Kotlin 2.4.21 / compileSdk 37 / Java 21 字节码；m3 模块提供
+    //   Markdown(streamingMarkdownState) 流式重载，只重解析不稳定尾部（rememberStreamingMarkdownState）；
+    //   静态内容仍用 rememberMarkdownState(retainState=true) 避免重解析 Loading 空白。
+    //   -code 模块内部用 Highlights 做代码高亮。
     // - highlights 1.2.0：Kotlin 2.2.0 编译，兼容。
-    implementation("com.mikepenz:multiplatform-markdown-renderer-m3:0.38.1")
-    implementation("com.mikepenz:multiplatform-markdown-renderer-code:0.38.1")
+    implementation("com.mikepenz:multiplatform-markdown-renderer-m3:0.46.0")
+    implementation("com.mikepenz:multiplatform-markdown-renderer-code:0.46.0")
     implementation("dev.snipme:highlights:1.2.0")
     // 终端 VT 状态机（Apache-2.0，Termux terminal-emulator 0.118.1，JitPack）：只用纯 Java 的
     // `TerminalEmulator` / `TerminalBuffer` 解析 ANSI（SGR/光标/清屏/scrollback/备用屏），屏幕由

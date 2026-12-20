@@ -129,17 +129,17 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 ## 版本与依赖
 
-工具链：AGP 9.4（内置 Kotlin 2.2.10）、JDK 17、compileSdk 36、targetSdk 35、minSdk 26。
+工具链：AGP 9.4（内置 Kotlin 默认 2.2.10；通过顶级 `buildscript` classpath 覆盖为 KGP 2.4.21 并配套 Compose 编译插件 2.4.21）、JDK 21、compileSdk 37、targetSdk 35、minSdk 26。
 
-- Compose 原生 UI：Compose BOM 2026.06.01、activity-compose 1.12.4、Material3、coroutines-android 1.10.2。
-- 原生 UI 开源组件（均按当前 AGP 9 内置 Kotlin 2.2.10 选版本，升级前先验证 Kotlin metadata 兼容性）：
-  - `com.mikepenz:multiplatform-markdown-renderer-m3:0.38.1` + `multiplatform-markdown-renderer-code:0.38.1`（Apache-2.0；0.39+ 由 Kotlin 2.3/2.4 编译，当前工具链不可消费）
+- Compose 原生 UI：Compose BOM 2026.08.00（解析 Compose 1.12.1）、activity-compose 1.12.4、Material3、coroutines-android 1.11.0。
+- 原生 UI 开源组件（Java 21 字节码 / Kotlin 2.4.21；升级前先验证 AAR 的 `minCompileSdk` 与 Kotlin metadata 兼容性）：
+  - `com.mikepenz:multiplatform-markdown-renderer-m3:0.46.0` + `multiplatform-markdown-renderer-code:0.46.0`（Apache-2.0；`rememberStreamingMarkdownState()` 增量流式解析，静态内容 `rememberMarkdownState(retainState=true)` 防 Loading 空白闪烁）
   - `dev.snipme:highlights:1.2.0`（Apache-2.0，Markdown 代码块语法高亮）
   - `com.github.termux.termux-app:terminal-emulator:0.118.1`（Apache-2.0，纯 Java VT 状态机；仅用于原生终端渲染，无本地 PTY/JNI，打包时排除其 `libtermux.so`，许可证见 `assets/licenses/Termux-terminal-emulator-Apache-2.0.txt`）
   - 图标：从 `com.composables:icons-lucide-android:2.2.1`（ISC）中只抽取所需 Lucide VectorDrawable 到 `res/drawable/lucide_ic_*.xml`，不引入整包依赖
   - 字体：Montserrat SemiBold/Medium（品牌字）与 JetBrains Mono Regular（代码），SIL OFL 1.1；许可证文本见 `android/app/src/main/assets/licenses/`
 - 原生 UI 回归测试（test 依赖，不进 APK）：Robolectric 4.18.1、Compose `ui-test-junit4`、Roborazzi 1.82.0（Apache-2.0）+ `ui-test-manifest`。JVM 上真实渲染审批/提问卡片并校验点击/回执 JSON（`NativeCardUiTest`）与截图 golden（`NativeCardScreenshotTest`，基线在 `android/app/src/test/screenshots/`）。CI 的 `test` job 运行 `:app:verifyRoborazziDebug`；更新截图基线用 `:app:recordRoborazziDebug`。
-- `androidx.core:core-ktx:1.18.0`（compileSdk 36 下的上限；1.19.0 需要 compileSdk 37，单列一步升级）。
+- `androidx.core:core-ktx:1.18.0`（compileSdk 37 已打开 1.19.0 的升级路径，暂未随本次升级变更）。
 - Rust core：UniFFI 0.33、russh、tokio、reqwest、tokio-tungstenite、serde_json、uuid；JNA AAR 加载 `libdsh_core.so`。
 - `targetSdk`/`compileSdk`/R8 等历史升级记录与限制见 [`docs/known-issues.md`](docs/known-issues.md) 与 [`docs/releasing.md`](docs/releasing.md)。
 
