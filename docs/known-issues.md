@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **Office 缺失字体提示 + HTML 列表图片（2026-12-21，feat/office-fonts-list-images）**：继续补齐文件预览的手机端体验：Office 转 PDF 后提示 Host 缺失字体；HTML 列表项内图片不再只显示 alt。
+  - **Office 缺失字体**：`PreviewState.Pdf` 增加 `missingFonts`；OFFICE 分支捕获 `officeRenderPdf` 返回的 metadata 并 `parseOfficeMissingFonts`（去空、忽略非字符串、保持顺序）；PDF 预览顶部显示提醒条「缺少 N 个字体，版式可能与原文档不同」，点击打开 `OfficeMissingFontsDialog`：列出可选中字体名、数量、说明、复制字体列表与在 Host 安装后重读的提示；普通 PDF 无提醒；对齐 Web Office FontNotice 的告警与详情。
+  - **HTML 列表图片**：`ul`/`ol` 的 `li` 提取后代 `img`，克隆移除图片后渲染条目文字，图片在条目文字下方用 `HtmlBlockImage` 展示；链接图片仍走 `onOpenUrl`，否则 lightbox。
+  - **测试/验证**：`NativeOfficePreviewTest` 新增 `parseOfficeMissingFontMetadataSafely`；新增 `NativeOfficeFontNoticeUiTest`（提醒条数量文案/点击回调、详情弹窗字体列表/数量/复制按钮）；`NativeFilePreviewRenderersTest` 新增 `htmlListKeepsTextAndImagePlaceholders`；全量 Android **210 项**单测、Roborazzi verify、assembleDebug、comments check 通过；既有 golden 无变化。
+  - **限制/后续**：提醒仅在 Office→PDF 结果中出现，普通 PDF 不检测；字体需用户在 Host 手动安装，App 不自动安装；提醒条占用顶部高度；HTML 标题/表格单元格图片仍为 alt 占位；未真机验证。
 - **xlsx 主题色/色调与行高（2026-12-21，feat/xlsx-theme-rowheights）**：继续补齐真实 xlsx 工作簿的视觉保真：主题色（多数 Excel 文件的填充/字体色用 theme 索引）、tint 与自定义行高。
   - **颜色解析**：读取 `xl/theme/theme1.xml` 的 `clrScheme`（lt1/dk1/lt2/dk2/accent1–6/hlink/folHlink 按 Office 主题槽位映射到索引 0–11）；`parseExcelColor` 支持 `rgb`、`theme`+`tint`、常见 `indexed`（0–7）；`tint` 用线性 RGB 近似（负值压暗、正值提亮）；字体色与纯色填充均走同一解析。
   - **行高**：解析 `<row ht="..." customHeight="...">`，`SpreadsheetSheet` 增加 `rowHeights`（与 rows 同长，Excel 点，0=默认）；UI 将点换算为 dp（×1.333，钳制 42–240dp，保留移动端最小触控高度），高行允许 3 行文本。

@@ -553,6 +553,8 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         "ul", "ol" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val ordered = el.tagName().equals("ol", ignoreCase = true)
             el.children().forEachIndexed { index, li ->
+                val images = li.select("img")
+                val withoutImages = if (images.isNotEmpty()) li.clone().also { clone -> clone.select("img").remove() } else li
                 Row(Modifier.fillMaxWidth()) {
                     Text(
                         text = if (ordered) (index + 1).toString() + "." else "•",
@@ -561,7 +563,14 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                         lineHeight = 23.sp,
                         modifier = Modifier.width(22.dp),
                     )
-                    Text(htmlInlineAnnotated(li, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (withoutImages.text().isNotBlank()) {
+                            Text(htmlInlineAnnotated(withoutImages, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
+                        }
+                        images.forEach { image ->
+                            HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
+                        }
+                    }
                 }
             }
         }
