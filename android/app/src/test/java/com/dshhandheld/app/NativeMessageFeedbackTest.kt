@@ -71,4 +71,16 @@ class NativeMessageFeedbackTest {
         assertEquals("反馈保存失败", feedbackErrorMessage("note-too-large "))
         assertEquals("反馈保存失败", feedbackErrorMessage(null))
     }
+
+    @Test
+    fun parsesSessionFeedbackRecordAndNotFound() {
+        assertTrue(parseSessionFeedbackRecord("""{"ok":true,"value":{"recorded":true}}""").ok)
+        assertTrue(parseSessionFeedbackRecord("""{"ok":true,"value":{"ok":true,"value":{"recorded":true}}}""").ok)
+        val notFound = parseSessionFeedbackRecord("""{"ok":false,"error":{"code":"session-not-found","sessionId":"s1"}}""")
+        assertFalse(notFound.ok)
+        assertEquals("session-not-found", notFound.errorCode)
+        assertNull(notFound.current)
+        assertEquals("会话已不可用，无法记录反馈", feedbackErrorMessage("session-not-found"))
+        assertEquals("invalid", parseSessionFeedbackRecord("not-json").errorCode)
+    }
 }

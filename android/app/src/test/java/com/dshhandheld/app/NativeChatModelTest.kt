@@ -204,6 +204,11 @@ class NativeChatModelTest {
         assertEquals("/goal 完成界面", chatCommandInvocation("/goal 完成界面", cmds)?.canonicalLine)
         assertEquals("/plan off", chatCommandInvocation("/计划 off", cmds)?.canonicalLine)
         assertEquals("/feedback 做得不错", chatCommandInvocation("/反馈 做得不错", cmds)?.canonicalLine)
+        // 裸 /feedback 打开会话级反馈弹窗；带参数仍走 Host 指令。
+        assertTrue(shouldOpenSessionFeedback(chatCommandInvocation("/feedback", cmds)!!))
+        assertTrue(shouldOpenSessionFeedback(chatCommandInvocation("/反馈", cmds)!!))
+        assertFalse(shouldOpenSessionFeedback(chatCommandInvocation("/feedback 做得不错", cmds)!!))
+        assertFalse(shouldOpenSessionFeedback(chatCommandInvocation("/compact", cmds)!!))
         assertEquals("/compact", chatCommandInvocation("/压缩", cmds)?.canonicalLine)
         assertEquals("/permission danger-full-access", chatCommandInvocation("/权限 danger-full-access", cmds)?.canonicalLine)
         assertEquals("/export", chatCommandInvocation("/导出", cmds)?.canonicalLine)

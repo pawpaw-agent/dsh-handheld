@@ -764,6 +764,10 @@ internal fun chatCommandInvocation(input: String, commands: List<NativeCommandDe
     return ChatCommandInvocation("/${descriptor.name}$canonicalRest", descriptor)
 }
 
+/** Web 的 /feedback 装饰：裸 /feedback（菜单或发送）打开会话级反馈弹窗；带参数仍走 Host command。 */
+internal fun shouldOpenSessionFeedback(invocation: ChatCommandInvocation): Boolean =
+    invocation.descriptor.name == "feedback" && invocation.canonicalLine.trim() == "/feedback"
+
 /** 把 snapshot 记录与 projections 折叠成状态；支持增量 applyLive。 */
 internal class ChatAccumulator {
     private val rows = ArrayList<ChatRow>()
