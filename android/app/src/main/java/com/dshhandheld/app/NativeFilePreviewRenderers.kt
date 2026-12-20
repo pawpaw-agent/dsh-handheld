@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,8 +58,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -108,22 +112,19 @@ private fun PreviewLoadMoreFooter(
     }
 }
 
-private fun codeWithLineNumbers(highlighted: AnnotatedString, numberColor: Color): AnnotatedString {
+private fun splitHighlightedLines(highlighted: AnnotatedString): List<AnnotatedString> {
     val text = highlighted.text
-    if (text.isEmpty()) return highlighted
-    val lines = text.split('\n')
-    val width = lines.size.toString().length
-    val out = AnnotatedString.Builder()
-    var offset = 0
-    lines.forEachIndexed { index, line ->
-        out.pushStyle(SpanStyle(color = numberColor))
-        out.append((index + 1).toString().padStart(width) + "  ")
-        out.pop()
-        out.append(highlighted.subSequence(offset, offset + line.length))
-        if (index != lines.lastIndex) out.append("\n")
-        offset += line.length + (if (index != lines.lastIndex) 1 else 0)
+    if (text.isEmpty()) return emptyList()
+    val result = ArrayList<AnnotatedString>()
+    var start = 0
+    while (start <= text.length) {
+        val next = text.indexOf('\n', start)
+        val end = if (next < 0) text.length else next
+        result += highlighted.subSequence(start, end)
+        if (next < 0) break
+        start = next + 1
     }
-    return out.toAnnotatedString()
+    return result
 }
 
 @Composable
@@ -140,26 +141,102 @@ internal fun CodePreviewBody(
 ) {
     val p = LocalDshPalette.current
     val highlighted = rememberCodeHighlights(text, syntax, p.dark)
-    val numbered = remember(highlighted, p.textTertiary) { codeWithLineNumbers(highlighted, p.textTertiary) }
-    val vertical = rememberScrollState()
-    val horizontal = rememberScrollState()
-    Column(modifier.fillMaxSize().verticalScroll(vertical).padding(horizontal = 12.dp, vertical = 10.dp)) {
-        if (text.isEmpty()) {
+    val lines = remember(highlighted) { splitHighlightedLines(highlighted) }
+    val digits = lines.size.toString().length.coerceAtLeast(1)
+    val gutterWidth = (digits * 8 + 16).dp
+    val codeStyle = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 20.sp, color = p.textPrimary)
+    if (text.isEmpty()) {
+        Column(modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text("空文件", color = p.textTertiary, fontSize = 13.sp)
-        } else {
-            if (languageName.isNotBlank()) {
-                Text(languageName, color = p.textTertiary, fontSize = 11.sp, lineHeight = 18.sp, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
-            }
-            val style = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 20.sp, color = p.textPrimary)
+            PreviewLoadMoreFooter(eof, loadingMore, moreError, onLoadMore)
+        }
+        return
+    }
+    Column(modifier.fillMaxSize()) {
+        if (languageName.isNotBlank()) {
+            Text(
+                text = languageName,
+                color = p.textTertiary,
+                fontSize = 11.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(start = 14.dp, top = 8.dp, end = 12.dp, bottom = 2.dp),
+            )
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             if (wrap) {
-                SelectionContainer { Text(numbered, style = style, modifier = Modifier.fillMaxWidth()) }
+                CodeLinesList(
+                    lines = lines,
+                    digits = digits,
+                    gutterWidth = gutterWidth,
+                    codeStyle = codeStyle,
+                    wrap = true,
+                    eof = eof,
+                    loadingMore = loadingMore,
+                    moreError = moreError,
+                    onLoadMore = onLoadMore,
+                    modifier = Modifier.fillMaxSize(),
+                )
             } else {
-                Box(Modifier.horizontalScroll(horizontal)) {
-                    SelectionContainer { Text(numbered, style = style, softWrap = false) }
+                val horizontal = rememberScrollState()
+                val maxChars = lines.maxOfOrNull { it.text.length } ?: 1
+                val neededWidth = (digits * 8 + 26).dp + (maxChars * 7.7f).dp
+                val contentWidth = if (neededWidth > maxWidth) neededWidth else maxWidth
+                Box(Modifier.fillMaxSize().horizontalScroll(horizontal)) {
+                    CodeLinesList(
+                        lines = lines,
+                        digits = digits,
+                        gutterWidth = gutterWidth,
+                        codeStyle = codeStyle,
+                        wrap = false,
+                        eof = eof,
+                        loadingMore = loadingMore,
+                        moreError = moreError,
+                        onLoadMore = onLoadMore,
+                        modifier = Modifier.width(contentWidth).fillMaxHeight(),
+                    )
                 }
             }
         }
-        PreviewLoadMoreFooter(eof, loadingMore, moreError, onLoadMore)
+    }
+}
+
+@Composable
+private fun CodeLinesList(
+    lines: List<AnnotatedString>,
+    digits: Int,
+    gutterWidth: Dp,
+    codeStyle: TextStyle,
+    wrap: Boolean,
+    eof: Boolean,
+    loadingMore: Boolean,
+    moreError: String?,
+    onLoadMore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalDshPalette.current
+    LazyColumn(modifier = modifier, contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp)) {
+        itemsIndexed(lines) { index, line ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    text = (index + 1).toString().padStart(digits),
+                    color = p.textTertiary,
+                    fontFamily = DshCodeFontFamily,
+                    fontSize = 12.5.sp,
+                    lineHeight = 20.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    modifier = Modifier.width(gutterWidth).padding(end = 8.dp),
+                )
+                SelectionContainer(Modifier.weight(1f)) {
+                    Text(line, style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+        item {
+            PreviewLoadMoreFooter(eof, loadingMore, moreError, onLoadMore)
+        }
     }
 }
 
@@ -175,10 +252,65 @@ internal fun MarkdownPreviewBody(
 ) {
     val p = LocalDshPalette.current
     val vertical = rememberScrollState()
+    val split = remember(text) { splitFrontmatter(text) }
+    val fields = remember(split?.source) { split?.source?.let(::parseFrontmatterFields) }
+    val bodyText = split?.body ?: text
     Column(modifier.fillMaxSize().verticalScroll(vertical).padding(horizontal = 16.dp, vertical = 12.dp)) {
-        if (text.isBlank()) Text("空文件", color = p.textTertiary, fontSize = 13.sp)
-        else MobileMarkdown(text, imageContext = imageContext)
+        if (split != null && (fields == null || fields.isNotEmpty())) {
+            FrontmatterBox(fields = fields, source = split.source)
+        }
+        when {
+            bodyText.isNotBlank() -> MobileMarkdown(bodyText, imageContext = imageContext)
+            split == null -> Text("空文件", color = p.textTertiary, fontSize = 13.sp)
+        }
         PreviewLoadMoreFooter(eof, loadingMore, moreError, onLoadMore)
+    }
+}
+
+/** Web 的 frontmatter 元数据盒：有效映射展示键值网格，非法/非映射回退 verbatim 源码。 */
+@Composable
+private fun FrontmatterBox(fields: List<FrontmatterField>?, source: String) {
+    val p = LocalDshPalette.current
+    val boxModifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+        .clip(RoundedCornerShape(8.dp)).background(p.layer1)
+        .border(0.5.dp, p.borderL2, RoundedCornerShape(8.dp))
+        .padding(horizontal = 12.dp, vertical = 10.dp)
+    if (fields == null) {
+        SelectionContainer {
+            Box(boxModifier) {
+                Text(
+                    text = source,
+                    color = p.textPrimary,
+                    fontFamily = DshCodeFontFamily,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
+        return
+    }
+    Column(boxModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        fields.forEach { field ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Text(
+                    text = field.key,
+                    color = p.textSecondary,
+                    fontFamily = DshCodeFontFamily,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.widthIn(max = 120.dp).padding(end = 16.dp),
+                )
+                SelectionContainer(Modifier.weight(1f)) {
+                    Text(
+                        text = field.value,
+                        color = p.textPrimary,
+                        fontFamily = if (field.block) DshCodeFontFamily else null,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -195,32 +327,70 @@ internal fun CsvPreviewBody(
     val p = LocalDshPalette.current
     val rows = remember(text, delimiter) { parseCsvRows(text, delimiter) }
     val maxCols = remember(rows) { rows.maxOfOrNull { it.size } ?: 0 }
+    var sortColumn by remember(text, delimiter) { mutableStateOf<Int?>(null) }
+    var sortAscending by remember(text, delimiter) { mutableStateOf(true) }
+    val displayRows = remember(rows, sortColumn, sortAscending) {
+        val column = sortColumn
+        if (column != null) sortCsvRows(rows, column, sortAscending) else rows
+    }
     val vertical = rememberScrollState()
     val horizontal = rememberScrollState()
     Column(modifier.fillMaxSize().verticalScroll(vertical).padding(horizontal = 12.dp, vertical = 10.dp)) {
         if (rows.isEmpty() || maxCols == 0) {
             Text("空文件", color = p.textTertiary, fontSize = 13.sp)
         } else {
-            Box(Modifier.horizontalScroll(horizontal)) {
-                Column(Modifier.clip(RoundedCornerShape(10.dp)).border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp))) {
-                    rows.forEachIndexed { rIndex, row ->
-                        val isHeader = rIndex == 0
-                        Row(Modifier.background(if (isHeader) p.bgSidebar else Color.Transparent)) {
-                            for (cIndex in 0 until maxCols) {
-                                val cell = row.getOrNull(cIndex).orEmpty()
-                                Box(
-                                    Modifier.width(136.dp).border(0.5.dp, p.borderL1)
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = cell,
-                                        color = if (isHeader) p.textPrimary else p.textSecondary,
-                                        fontSize = 13.sp,
-                                        lineHeight = 19.sp,
-                                        fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 6,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+            Text(
+                text = "点表头排序 · 长按选择单元格复制 · 左右滑动查看更多列",
+                color = p.textTertiary,
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
+            )
+            SelectionContainer {
+                Box(Modifier.horizontalScroll(horizontal)) {
+                    Column(Modifier.clip(RoundedCornerShape(10.dp)).border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp))) {
+                        displayRows.forEachIndexed { rIndex, row ->
+                            val isHeader = rIndex == 0
+                            Row(Modifier.background(if (isHeader) p.bgSidebar else Color.Transparent)) {
+                                for (cIndex in 0 until maxCols) {
+                                    val rawCell = row.getOrNull(cIndex).orEmpty()
+                                    val arrow = if (isHeader && sortColumn == cIndex) {
+                                        if (sortAscending) " ↑" else " ↓"
+                                    } else ""
+                                    val cellModifier = Modifier.width(136.dp).border(0.5.dp, p.borderL1)
+                                    if (isHeader) {
+                                        Box(
+                                            cellModifier.clickable {
+                                                if (sortColumn == cIndex) {
+                                                    sortAscending = !sortAscending
+                                                } else {
+                                                    sortColumn = cIndex
+                                                    sortAscending = true
+                                                }
+                                            }.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                text = rawCell + arrow,
+                                                color = p.textPrimary,
+                                                fontSize = 13.sp,
+                                                lineHeight = 19.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 6,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    } else {
+                                        Box(cellModifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                            Text(
+                                                text = rawCell,
+                                                color = p.textSecondary,
+                                                fontSize = 13.sp,
+                                                lineHeight = 19.sp,
+                                                maxLines = 6,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -236,8 +406,10 @@ internal fun CsvPreviewBody(
 
 private fun htmlSafelist(): Safelist = Safelist()
     .addTags("h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "strong", "b", "em", "i", "u", "s",
-        "code", "pre", "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "div", "span")
+        "code", "pre", "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "div", "span", "img")
+    // 仅保留链接 href 与图片 alt：不加载外部图片/CSS/JS，图片以 alt 文本占位。
     .addAttributes("a", "href")
+    .addAttributes("img", "alt")
     .addProtocols("a", "href", "http", "https", "mailto")
 
 @Composable
@@ -250,6 +422,8 @@ internal fun HtmlPreviewBody(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
+    val uriHandler = LocalUriHandler.current
+    val onOpenUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
     val body = remember(html) {
         runCatching {
             val clean = Jsoup.clean(html, htmlSafelist())
@@ -263,52 +437,75 @@ internal fun HtmlPreviewBody(
         } else if (body.childNodes().isEmpty() || body.text().isBlank()) {
             Text("空页面", color = p.textTertiary, fontSize = 13.sp)
         } else {
-            HtmlBlockChildren(body.childNodes())
+            HtmlBlockChildren(body.childNodes(), onOpenUrl = onOpenUrl)
         }
         PreviewLoadMoreFooter(eof, loadingMore, moreError, onLoadMore)
     }
 }
 
 @Composable
-private fun HtmlBlockChildren(nodes: List<Node>, modifier: Modifier = Modifier) {
+private fun HtmlBlockChildren(nodes: List<Node>, onOpenUrl: (String) -> Unit, modifier: Modifier = Modifier) {
     val p = LocalDshPalette.current
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         nodes.forEach { node ->
             when (node) {
-                is Element -> HtmlBlock(node)
+                is Element -> HtmlBlock(node, onOpenUrl)
                 is TextNode -> if (node.text().isNotBlank()) Text(node.text().trim(), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp)
             }
         }
     }
 }
 
-private fun htmlInline(node: Node, p: DshPalette, out: AnnotatedString.Builder) {
+private fun htmlInline(node: Node, p: DshPalette, out: AnnotatedString.Builder, onOpenUrl: (String) -> Unit) {
     when (node) {
         is TextNode -> out.append(node.text().replace(Regex("\\s+"), " "))
         is Element -> when (node.tagName().lowercase()) {
             "br" -> out.append("\n")
             "strong", "b" -> {
-                out.pushStyle(SpanStyle(fontWeight = FontWeight.Bold)); node.childNodes().forEach { htmlInline(it, p, out) }; out.pop()
+                out.pushStyle(SpanStyle(fontWeight = FontWeight.Bold)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }; out.pop()
             }
             "em", "i" -> {
-                out.pushStyle(SpanStyle(fontStyle = FontStyle.Italic)); node.childNodes().forEach { htmlInline(it, p, out) }; out.pop()
+                out.pushStyle(SpanStyle(fontStyle = FontStyle.Italic)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }; out.pop()
             }
             "code" -> {
-                out.pushStyle(SpanStyle(fontFamily = DshCodeFontFamily, background = p.inlineCodeBg)); node.childNodes().forEach { htmlInline(it, p, out) }; out.pop()
+                out.pushStyle(SpanStyle(fontFamily = DshCodeFontFamily, background = p.inlineCodeBg)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }; out.pop()
             }
             "a" -> {
-                out.pushStyle(SpanStyle(color = p.link, textDecoration = TextDecoration.Underline)); node.childNodes().forEach { htmlInline(it, p, out) }; out.pop()
+                val href = node.attr("href").trim()
+                val linkStyle = SpanStyle(color = p.link, textDecoration = TextDecoration.Underline)
+                if (href.isNotEmpty()) {
+                    val link = LinkAnnotation.Url(
+                        url = href,
+                        styles = TextLinkStyles(style = linkStyle),
+                        linkInteractionListener = { onOpenUrl(href) },
+                    )
+                    out.pushLink(link)
+                    node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }
+                    out.pop()
+                } else {
+                    out.pushStyle(linkStyle)
+                    node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }
+                    out.pop()
+                }
             }
-            else -> node.childNodes().forEach { htmlInline(it, p, out) }
+            "img" -> {
+                val alt = node.attr("alt").trim()
+                if (alt.isNotEmpty()) {
+                    out.pushStyle(SpanStyle(color = p.textTertiary, fontStyle = FontStyle.Italic))
+                    out.append("[图片: " + alt + "]")
+                    out.pop()
+                }
+            }
+            else -> node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }
         }
     }
 }
 
-private fun htmlInlineAnnotated(el: Element, p: DshPalette): AnnotatedString =
-    buildAnnotatedString { el.childNodes().forEach { node -> htmlInline(node, p, this) } }
+private fun htmlInlineAnnotated(el: Element, p: DshPalette, onOpenUrl: (String) -> Unit): AnnotatedString =
+    buildAnnotatedString { el.childNodes().forEach { node -> htmlInline(node, p, this, onOpenUrl) } }
 
 @Composable
-private fun HtmlBlock(el: Element) {
+private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit) {
     val p = LocalDshPalette.current
     when (el.tagName().lowercase()) {
         "h1" -> HtmlHeading(el.text(), 22.sp, 30.sp, p)
@@ -317,7 +514,7 @@ private fun HtmlBlock(el: Element) {
         "h4" -> HtmlHeading(el.text(), 15.sp, 23.sp, p)
         "h5" -> HtmlHeading(el.text(), 14.sp, 22.sp, p)
         "h6" -> HtmlHeading(el.text(), 13.sp, 20.sp, p)
-        "p" -> Text(htmlInlineAnnotated(el, p), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
+        "p" -> Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         "pre" -> SelectionContainer {
             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.codeBg).padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Text(el.wholeText(), color = p.textPrimary, fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 19.sp)
@@ -325,7 +522,7 @@ private fun HtmlBlock(el: Element) {
         }
         "blockquote" -> Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
             Box(Modifier.width(2.dp).fillMaxHeight().background(p.borderL3))
-            Box(Modifier.padding(start = 10.dp).weight(1f)) { HtmlBlockChildren(el.childNodes()) }
+            Box(Modifier.padding(start = 10.dp).weight(1f)) { HtmlBlockChildren(el.childNodes(), onOpenUrl) }
         }
         "ul", "ol" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val ordered = el.tagName().equals("ol", ignoreCase = true)
@@ -338,17 +535,19 @@ private fun HtmlBlock(el: Element) {
                         lineHeight = 23.sp,
                         modifier = Modifier.width(22.dp),
                     )
-                    Text(htmlInlineAnnotated(li, p), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.weight(1f))
+                    Text(htmlInlineAnnotated(li, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.weight(1f))
                 }
             }
         }
-        "table" -> HtmlTable(el)
+        "table" -> HtmlTable(el, onOpenUrl)
         "hr" -> Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
-        "div", "section", "article", "main", "header", "footer" -> HtmlBlockChildren(el.childNodes())
+        "div", "section", "article", "main", "header", "footer" -> HtmlBlockChildren(el.childNodes(), onOpenUrl)
+        "img", "a", "span", "strong", "b", "em", "i", "u", "s", "code" ->
+            Text(buildAnnotatedString { htmlInline(el, p, this, onOpenUrl) }, color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         else -> if (el.children().isEmpty()) {
-            Text(htmlInlineAnnotated(el, p), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
+            Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         } else {
-            HtmlBlockChildren(el.childNodes())
+            HtmlBlockChildren(el.childNodes(), onOpenUrl)
         }
     }
 }
@@ -359,7 +558,7 @@ private fun HtmlHeading(text: String, fontSize: androidx.compose.ui.unit.TextUni
 }
 
 @Composable
-private fun HtmlTable(el: Element) {
+private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit) {
     val p = LocalDshPalette.current
     val rows = el.select("tr")
     val maxCols = rows.maxOfOrNull { it.children().size } ?: 0
@@ -376,7 +575,7 @@ private fun HtmlTable(el: Element) {
                         Box(Modifier.width(150.dp).border(0.5.dp, p.borderL1).padding(horizontal = 8.dp, vertical = 6.dp)) {
                             if (cell != null) {
                                 Text(
-                                    text = htmlInlineAnnotated(cell, p),
+                                    text = htmlInlineAnnotated(cell, p, onOpenUrl),
                                     color = if (header) p.textPrimary else p.textSecondary,
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp,
@@ -596,7 +795,14 @@ internal fun PdfPreviewBody(
                 val bitmap by produceState<Bitmap?>(null, loader, index, renderWidth) {
                     value = loader.renderPage(index, renderWidth)
                 }
-                Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.fillMaxWidth().pointerInput(loader, index) {
+                        detectTapGestures(onDoubleTap = {
+                            zoom = if (zoom > 1.01f) 1f else 2f
+                        })
+                    }.horizontalScroll(rememberScrollState()),
+                    contentAlignment = Alignment.Center,
+                ) {
                     val page = bitmap
                     if (page == null) {
                         Box(Modifier.width(displayWidth).height(180.dp), contentAlignment = Alignment.Center) {

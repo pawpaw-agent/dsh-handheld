@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -50,5 +51,50 @@ class NativeFilePreviewModelTest {
         assertEquals(dev.snipme.highlights.model.SyntaxLanguage.SHELL, previewSyntaxLanguage("run.sh"))
         assertNull(previewSyntaxLanguage("notes.txt"))
         assertEquals("kt", previewLanguageLabel("src/Main.kt"))
+    }
+
+    @Test
+    fun splitsLeadingFrontmatterLikeWeb() {
+        val split = splitFrontmatter("---\ntitle: Hello\n---\n# Body\n")!!
+        assertEquals("title: Hello", split.source)
+        assertEquals("# Body\n", split.body)
+        assertEquals("title: Hello", splitFrontmatter("\uFEFF---\ntitle: Hello\n...\nbody")!!.source)
+        val empty = splitFrontmatter("---\n---\nbody")!!
+        assertEquals("", empty.source)
+        assertEquals("body", empty.body)
+        assertNull(splitFrontmatter("body\n---\ntitle: x\n---"))
+        assertNull(splitFrontmatter("---\ntitle: x\nbody"))
+        assertNull(splitFrontmatter("plain body"))
+    }
+
+    @Test
+    fun parsesFrontmatterMappingFields() {
+        val source = "title: \"Hello\"\ncount: 3 # comment\ntags:\n  - a\n  - b\ndesc: |\n  line1\n  line2\nfold: >\n  a\n  b\nflow: [a, b] # c\nquoted: 'it''s'"
+        val fields = parseFrontmatterFields(source)!!
+        assertEquals(listOf("title", "count", "tags", "desc", "fold", "flow", "quoted"), fields.map { it.key })
+        assertEquals("Hello", fields[0].value)
+        assertEquals("3", fields[1].value)
+        assertEquals("- a\n- b", fields[2].value)
+        assertTrue(fields[2].block)
+        assertEquals("line1\nline2", fields[3].value)
+        assertFalse(fields[3].block)
+        assertEquals("a b", fields[4].value)
+        assertEquals("[a, b]", fields[5].value)
+        assertTrue(fields[5].block)
+        assertEquals("it's", fields[6].value)
+        assertEquals(true, parseFrontmatterFields("")?.isEmpty())
+        assertNull(parseFrontmatterFields("- a\n- b"))
+        assertNull(parseFrontmatterFields("title: \"unterminated"))
+        assertNull(parseFrontmatterFields("not a mapping"))
+    }
+
+    @Test
+    fun sortsCsvRowsByHeaderColumn() {
+        val rows = listOf(listOf("name", "age"), listOf("Alice", "30"), listOf("Bob", "5"), listOf("Carol", "20"))
+        val asc = sortCsvRows(rows, 1, true)
+        assertEquals(listOf("Bob", "Carol", "Alice"), asc.drop(1).map { it[0] })
+        val desc = sortCsvRows(rows, 0, false)
+        assertEquals(listOf("Carol", "Bob", "Alice"), desc.drop(1).map { it[0] })
+        assertEquals(listOf("name", "age"), asc.first())
     }
 }

@@ -158,3 +158,218 @@ internal fun parseCsvRows(text: String, delimiter: Char): List<List<String>> {
     }
     return rows
 }
+
+/** 按列排序 CSV（保留首行表头）；数字列按数值比较，其余按小写文本比较；Kotlin sortedWith 稳定。 */
+internal fun sortCsvRows(rows: List<List<String>>, column: Int, ascending: Boolean): List<List<String>> {
+    if (rows.size <= 2) return rows
+    val header = rows.first()
+    val body = rows.drop(1).sortedWith { a, b ->
+        val av = a.getOrNull(column).orEmpty()
+        val bv = b.getOrNull(column).orEmpty()
+        val an = av.trim().toDoubleOrNull()
+        val bn = bv.trim().toDoubleOrNull()
+        val cmp = if (an != null && bn != null) an.compareTo(bn)
+        else av.lowercase(Locale.ROOT).compareTo(bv.lowercase(Locale.ROOT))
+        if (ascending) cmp else -cmp
+    }
+    return listOf(header) + body
+}
+
+// ── Markdown frontmatter（对应 Web markdown/frontmatter.ts + frontmatter-fields.tsx）──────
+
+internal data class FrontmatterSplit(val source: String, val body: String)
+
+/** 一个顶层 YAML 条目；block=true 表示集合/别名等非标量值（用等宽字体展示 authored 文本）。 */
+internal data class FrontmatterField(val key: String, val value: String, val block: Boolean)
+
+private val FRONTMATTER_REGEX = Regex(
+    "^\uFEFF?---[ \\t]*\\r?\\n(?:([\\s\\S]*?)\\r?\\n)??(?:---|\\.\\.\\.)[ \\t]*(?:\\r?\\n|$)",
+)
+
+/**
+ * 从 Markdown 开头切出 YAML frontmatter：仅第一行（可带 BOM）的 --- 开头有效；
+ * 结束于首个 --- 或 ... 行；未闭合不算 frontmatter（对齐 Web splitFrontmatter）。
+ */
+internal fun splitFrontmatter(text: String): FrontmatterSplit? {
+    val match = FRONTMATTER_REGEX.find(text) ?: return null
+    val source = if (match.groups.size > 1) match.groups[1]?.value.orEmpty() else ""
+    return FrontmatterSplit(source = source, body = text.substring(match.range.last + 1))
+}
+
+/**
+ * 解析顶层 YAML 映射（轻量实现：单行标量/引号/|、> 块标量/块集合/flow 集合/别名）。
+ * 返回 null 表示非法 YAML 或非映射（调用方按 Web 回退显示 verbatim source）；
+ * 无内容返回空列表（Web 的 frontmatter box 为空时折叠）。
+ */
+internal fun parseFrontmatterFields(source: String): List<FrontmatterField>? {
+    if (source.isBlank()) return emptyList()
+    val lines = source.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+    val fields = ArrayList<FrontmatterField>()
+    var i = 0
+    while (i < lines.size) {
+        val raw = lines[i]
+        val line = raw.trimEnd()
+        if (line.isBlank() || line.trimStart().startsWith("#")) {
+            i++
+            continue
+        }
+        if (line.first() == ' ' || line.first() == '\t' || line.startsWith("-")) return null
+        val colon = mappingColon(line) ?: return null
+        val key = parseYamlScalar(line.substring(0, colon).trim()) ?: return null
+        if (key.isEmpty()) return null
+        val rest = line.substring(colon + 1).trim()
+        i++
+
+        if (rest.isEmpty() || rest.startsWith("#")) {
+            val blockLines = collectIndentedBlock(lines, i)
+            i = blockLines.nextIndex
+            val dedented = dedentYamlBlock(blockLines.lines)
+            if (dedented.isEmpty()) fields += FrontmatterField(key, "", false)
+            else fields += FrontmatterField(key, dedented, true)
+            continue
+        }
+
+        val blockScalar = when {
+            rest.startsWith("|") -> false
+            rest.startsWith(">") -> true
+            else -> null
+        }
+        if (blockScalar != null) {
+            val blockLines = collectIndentedBlock(lines, i)
+            i = blockLines.nextIndex
+            val dedented = dedentYamlBlock(blockLines.lines)
+            val value = if (blockScalar) {
+                dedented.split('\n').filter { it.isNotBlank() }.joinToString(" ")
+            } else {
+                dedented
+            }
+            fields += FrontmatterField(key, value, false)
+            continue
+        }
+
+        if (rest.startsWith("[") || rest.startsWith("{") || rest.startsWith("&") || rest.startsWith("*") || rest.startsWith("!")) {
+            val flow = stripYamlComment(rest).trimEnd()
+            if ((flow.startsWith("[") && !flow.endsWith("]")) || (flow.startsWith("{") && !flow.endsWith("}"))) return null
+            fields += FrontmatterField(key, flow, true)
+            continue
+        }
+
+        val scalar = parseYamlScalar(rest) ?: return null
+        fields += FrontmatterField(key, scalar, false)
+    }
+    return fields
+}
+
+private fun mappingColon(line: String): Int? {
+    var quote: Char? = null
+    var i = 0
+    while (i < line.length) {
+        val ch = line[i]
+        if (quote != null) {
+            if (ch == quote) {
+                if (quote == '\'' && i + 1 < line.length && line[i + 1] == '\'') {
+                    i += 2
+                    continue
+                }
+                quote = null
+            }
+        } else if (ch == '\'' || ch == '"') {
+            quote = ch
+        } else if (ch == ':') {
+            return i
+        }
+        i++
+    }
+    return null
+}
+
+private fun parseYamlScalar(raw: String): String? {
+    val s = raw.trim()
+    if (s.isEmpty()) return ""
+    if (s.startsWith("'") || s.startsWith("\"")) {
+        val quote = s[0]
+        if (s.length < 2 || s.last() != quote) return null
+        val inner = s.substring(1, s.length - 1)
+        return if (quote == '\'') inner.replace("''", "'") else unescapeYamlDouble(inner)
+    }
+    return stripYamlComment(s).trimEnd()
+}
+
+private fun unescapeYamlDouble(s: String): String {
+    val out = StringBuilder()
+    var i = 0
+    while (i < s.length) {
+        val ch = s[i]
+        if (ch != '\\' || i + 1 >= s.length) {
+            out.append(ch)
+            i++
+            continue
+        }
+        when (val next = s[i + 1]) {
+            'n' -> out.append('\n')
+            't' -> out.append('\t')
+            'r' -> out.append('\r')
+            '"' -> out.append('"')
+            '\\' -> out.append('\\')
+            '/' -> out.append('/')
+            else -> {
+                out.append('\\')
+                out.append(next)
+            }
+        }
+        i += 2
+    }
+    return out.toString()
+}
+
+private fun stripYamlComment(s: String): String {
+    var quote: Char? = null
+    var i = 0
+    while (i < s.length) {
+        val ch = s[i]
+        if (quote != null) {
+            if (ch == quote) {
+                if (quote == '\'' && i + 1 < s.length && s[i + 1] == '\'') {
+                    i += 2
+                    continue
+                }
+                quote = null
+            }
+        } else if (ch == '\'' || ch == '"') {
+            quote = ch
+        } else if (ch == '#' && (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t')) {
+            return s.substring(0, i)
+        }
+        i++
+    }
+    return s
+}
+
+private data class YamlBlock(val lines: List<String>, val nextIndex: Int)
+
+private fun collectIndentedBlock(lines: List<String>, start: Int): YamlBlock {
+    val block = ArrayList<String>()
+    var i = start
+    while (i < lines.size) {
+        val line = lines[i]
+        if (line.isBlank()) {
+            block += ""
+            i++
+            continue
+        }
+        if (line.first() != ' ' && line.first() != '\t') break
+        block += line
+        i++
+    }
+    while (block.isNotEmpty() && block.last().isBlank()) block.removeAt(block.lastIndex)
+    return YamlBlock(block, i)
+}
+
+private fun dedentYamlBlock(lines: List<String>): String {
+    if (lines.isEmpty()) return ""
+    val indents = lines.filter { it.isNotBlank() }.map { line -> line.takeWhile { it == ' ' }.length }
+    val minIndent = indents.minOrNull() ?: 0
+    return lines.joinToString("\n") { line ->
+        if (line.length >= minIndent) line.substring(minIndent) else ""
+    }.replace("\r\n", "\n")
+}
