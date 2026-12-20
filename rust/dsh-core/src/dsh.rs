@@ -68,6 +68,76 @@ fn http_error(status: StatusCode, message: impl Into<String>) -> DshError {
     }
 }
 
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+fn extract_multipart_boundary(content_type: &str) -> Option<String> {
+    content_type.split(';').skip(1).find_map(|part| {
+        let part = part.trim();
+        let (key, value) = part.split_once('=')?;
+        if !key.trim().eq_ignore_ascii_case("boundary") {
+            return None;
+        }
+        let boundary = value.trim().trim_matches('"').to_string();
+        if boundary.is_empty() { None } else { Some(boundary) }
+    })
+}
+
+fn multipart_part_name(headers: &str) -> String {
+    for line in headers.lines() {
+        if !line.to_ascii_lowercase().starts_with("content-disposition:") {
+            continue;
+        }
+        for segment in line.split(';') {
+            let segment = segment.trim();
+            if let Some(rest) = segment.strip_prefix("name=") {
+                return rest.trim_matches('"').to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// Parse a form-data response into (name, bytes) parts. The metadata part is JSON text;
+/// byte attachments arrive as raw binary parts with generated names such as bytes-0.
+fn parse_multipart_parts(body: &[u8], boundary: &str) -> Result<Vec<(String, Vec<u8>)>, DshError> {
+    let delimiter = format!("--{boundary}").into_bytes();
+    let next_marker = [b"\r\n".as_slice(), delimiter.as_slice()].concat();
+    let mut parts = Vec::new();
+    let mut pos = find_bytes(body, &delimiter)
+        .ok_or_else(|| protocol_error("multipart response missing opening boundary"))?
+        + delimiter.len();
+    loop {
+        if body.get(pos..pos + 2) == Some(b"--") {
+            break;
+        }
+        if body.get(pos..pos + 2) == Some(b"\r\n") {
+            pos += 2;
+        } else if body.get(pos) == Some(&b'\n') {
+            pos += 1;
+        } else {
+            return Err(protocol_error("multipart response has malformed boundary separator"));
+        }
+        let header_end = find_bytes(&body[pos..], b"\r\n\r\n")
+            .ok_or_else(|| protocol_error("multipart response part missing header terminator"))?;
+        let headers = String::from_utf8_lossy(&body[pos..pos + header_end]).to_string();
+        let data_start = pos + header_end + 4;
+        let next = find_bytes(&body[data_start..], &next_marker)
+            .map(|offset| data_start + offset)
+            .unwrap_or(body.len());
+        parts.push((multipart_part_name(&headers), body[data_start..next].to_vec()));
+        if next >= body.len() {
+            break;
+        }
+        pos = next + next_marker.len();
+    }
+    Ok(parts)
+}
+
 fn transport_error(context: &str, error: reqwest::Error) -> DshError {
     let detail = format!("{context}: {error}");
     if error.is_timeout() {
@@ -795,6 +865,119 @@ impl DshClient {
         Ok(body)
     }
 
+    /// Call a unary Remote method and decode optional binary response attachments (multipart/form-data).
+    fn call_rpc_binary(&self, method: String, args_json: String) -> Result<(Value, Option<Vec<u8>>), DshError> {
+        self.ensure_open()?;
+        let method = method.trim().trim_start_matches('/').to_string();
+        if method.is_empty() || method.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+            return Err(fail(format!("invalid Remote method: {method}")));
+        }
+        let args: Value = serde_json::from_str(&args_json)
+            .map_err(|e| fail(format!("invalid args JSON: {e}")))?;
+        if !args.is_object() {
+            return Err(fail("Remote args must be a JSON object"));
+        }
+        let (base, cookie, client, runtime) = self.connection();
+        let rpc_id = uuid::Uuid::new_v4().to_string();
+        let message = json!({
+            "type": "client-request",
+            "rpcId": rpc_id,
+            "method": method,
+            "payload": { "args": args },
+        });
+        let endpoint = format!("{base}/api/{method}");
+        let (status, content_type, body_bytes) = runtime
+            .block_on(async {
+                let response = client
+                    .post(&endpoint)
+                    .header(CONTENT_TYPE, "application/json")
+                    .header(COOKIE, &cookie)
+                    .json(&message)
+                    .send()
+                    .await
+                    .map_err(|e| transport_error("RPC transport failed", e))?;
+                let status = response.status();
+                let content_type = response
+                    .headers()
+                    .get(CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let bytes = response
+                    .bytes()
+                    .await
+                    .map_err(|e| transport_error("RPC response read failed", e))?;
+                Ok::<_, DshError>((status, content_type, bytes))
+            })?;
+        if !status.is_success() {
+            return Err(http_error(status, format!("RPC HTTP {}", status.as_u16())));
+        }
+        let mut attachment: Option<Vec<u8>> = None;
+        let envelope: Value = if content_type.to_ascii_lowercase().starts_with("multipart/form-data") {
+            let boundary = extract_multipart_boundary(&content_type)
+                .ok_or_else(|| protocol_error("multipart response missing boundary"))?;
+            let parts = parse_multipart_parts(&body_bytes, &boundary)?;
+            let metadata_bytes = parts
+                .iter()
+                .find(|(name, _)| name == "metadata")
+                .map(|(_, bytes)| bytes.clone())
+                .ok_or_else(|| protocol_error("multipart response missing metadata part"))?;
+            let envelope: Value = serde_json::from_slice(&metadata_bytes)
+                .map_err(|e| protocol_error(format!("invalid multipart metadata JSON: {e}")))?;
+            let attachment_items = envelope
+                .get("attachments")
+                .and_then(Value::as_array)
+                .or_else(|| envelope.get("result").and_then(|result| result.get("attachments")).and_then(Value::as_array));
+            if let Some(attachments) = attachment_items {
+                for item in attachments {
+                    let wants_data = item
+                        .get("path")
+                        .and_then(Value::as_array)
+                        .map(|path| path.last().and_then(Value::as_str) == Some("data"))
+                        .unwrap_or(false);
+                    let part = item.get("part").and_then(Value::as_str);
+                    if wants_data && part.is_some() {
+                        if let Some((_, bytes)) = parts.iter().find(|(name, _)| name == part.unwrap_or("")) {
+                            attachment = Some(bytes.clone());
+                            break;
+                        }
+                    }
+                }
+            }
+            if attachment.is_none() {
+                if let Some((_, bytes)) = parts.iter().find(|(name, _)| name != "metadata") {
+                    attachment = Some(bytes.clone());
+                }
+            }
+            envelope
+        } else {
+            serde_json::from_slice(&body_bytes)
+                .map_err(|e| protocol_error(format!("invalid RPC response JSON: {e}")))?
+        };
+        let envelope_type = envelope.get("type").and_then(Value::as_str);
+        let returned_id = envelope.get("rpcId").and_then(Value::as_str);
+        if envelope_type != Some("server-response") || returned_id != Some(rpc_id.as_str()) {
+            return Err(protocol_error("invalid server-response envelope"));
+        }
+        let result = envelope
+            .get("result")
+            .cloned()
+            .ok_or_else(|| protocol_error("server-response missing result"))?;
+        if result.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok((result.get("value").cloned().unwrap_or(Value::Null), attachment))
+        } else {
+            let error = result.get("error").cloned().unwrap_or(Value::Null);
+            let code = error.get("code").and_then(Value::as_str).unwrap_or("unknown").to_string();
+            let message = error.get("message").and_then(Value::as_str).unwrap_or("RPC failed").to_string();
+            let reason = error.get("details").and_then(|details| details.get("reason")).and_then(Value::as_str);
+            let detail = match reason {
+                Some(reason) if !reason.is_empty() => format!("{message} [{reason}]"),
+                _ => message,
+            };
+            Err(DshError::Remote { code, detail })
+        }
+    }
+
     /// Shared unary RPC transport. Returns the server `result` object (`{ok,value}` or `{ok:false,error}`).
     fn call_rpc_result(&self, method: String, args_json: String) -> Result<Value, DshError> {
         self.ensure_open()?;
@@ -1512,6 +1695,51 @@ impl DshClient {
                 ("index", index.to_string()),
             ],
         )
+    }
+
+    /// Convert an Office document (doc/docx/ppt/pptx) through Host officeKit/render and save the PDF bytes.
+    /// Returns the Host metadata JSON; writes the PDF atomically to dest_path.
+    pub fn office_render(
+        &self,
+        session_id: String,
+        path: String,
+        priority: String,
+        dest_path: String,
+    ) -> Result<String, DshError> {
+        let session_id = Self::require_non_empty(&session_id, "sessionId")?;
+        let path = Self::require_non_empty(&path, "path")?;
+        if priority != "foreground" && priority != "background" {
+            return Err(fail(format!("invalid Office priority: {priority}")));
+        }
+        if dest_path.trim().is_empty() || dest_path.contains('\0') {
+            return Err(fail("invalid destination path"));
+        }
+        let args = json!({
+            "workspaceFileScopeId": session_id,
+            "path": path,
+            "priority": priority,
+        });
+        let (value, attachment) = self.call_rpc_binary("officeKit/render".into(), args.to_string())?;
+        let bytes = attachment.ok_or_else(|| protocol_error("officeKit/render returned no PDF attachment"))?;
+        if bytes.is_empty() {
+            return Err(protocol_error("officeKit/render returned an empty PDF"));
+        }
+        if bytes.len() > 64 * 1024 * 1024 {
+            return Err(fail("office preview PDF exceeds 64 MiB"));
+        }
+        let dest = PathBuf::from(&dest_path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| fail(format!("create office preview dir failed: {e}")))?;
+        }
+        let tmp = download_temp_path(&dest);
+        std::fs::write(&tmp, &bytes)
+            .map_err(|e| fail(format!("write office preview failed: {e}")))?;
+        std::fs::rename(&tmp, &dest).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            fail(format!("rename office preview failed: {e}"))
+        })?;
+        Ok(serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string()))
     }
 
     /// List a workspace directory (workspaceFiles/list).
@@ -2316,6 +2544,97 @@ mod tests {
         assert!(client.changes_summary(" ".into(), 1).is_err());
         assert!(client.changes_diff("s1".into(), -1, 0).is_err());
         assert!(client.changes_diff("s1".into(), 1, -1).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn office_render_reads_multipart_binary_and_errors() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            // First request: multipart response with a binary PDF attachment.
+            let (mut stream, _) = listener.accept().unwrap();
+            let (headers, body) = read_request(&mut stream);
+            assert!(headers.starts_with("POST /api/officeKit/render HTTP/1.1"), "{headers}");
+            assert!(headers.to_lowercase().contains("cookie: dsh-auth-test=abc"), "{headers}");
+            let request: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(request["type"], "client-request");
+            assert_eq!(request["method"], "officeKit/render");
+            assert_eq!(request["payload"]["args"]["workspaceFileScopeId"], "s1");
+            assert_eq!(request["payload"]["args"]["path"], "docs/a.docx");
+            assert_eq!(request["payload"]["args"]["priority"], "foreground");
+            let rpc_id = request["rpcId"].as_str().unwrap();
+            let pdf = b"%PDF-1.4\nhello-pdf-bytes\n";
+            let boundary = "test-boundary-7f3a";
+            let metadata = json!({
+                "type": "server-response",
+                "rpcId": rpc_id,
+                "result": {
+                    "ok": true,
+                    "value": {
+                        "missingFonts": ["F"],
+                        "generation": "g1",
+                        "offset": 0,
+                        "data": null,
+                        "eof": true,
+                        "absolutePath": "/tmp/a.pdf",
+                        "version": "v1",
+                        "bytes": pdf.len()
+                    }
+                },
+                "attachments": [{"path": ["data"], "codec": "bytes", "part": "bytes-0"}]
+            });
+            let mut multipart_body = Vec::new();
+            multipart_body.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"bytes-0\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes(),
+            );
+            multipart_body.extend_from_slice(pdf);
+            multipart_body.extend_from_slice(
+                format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n{metadata}\r\n--{boundary}--\r\n").as_bytes(),
+            );
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                multipart_body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&multipart_body).unwrap();
+
+            // Second request: Remote error envelope.
+            let (mut stream, _) = listener.accept().unwrap();
+            let (headers, body) = read_request(&mut stream);
+            assert!(headers.starts_with("POST /api/officeKit/render HTTP/1.1"), "{headers}");
+            let request: Value = serde_json::from_str(&body).unwrap();
+            let rpc_id = request["rpcId"].as_str().unwrap();
+            let envelope = json!({
+                "type": "server-response",
+                "rpcId": rpc_id,
+                "result": {
+                    "ok": false,
+                    "error": {"code": "document-render/failed", "message": "convert failed", "details": {"reason": "unavailable"}}
+                }
+            });
+            respond(&mut stream, 200, "Content-Type: application/json\r\n", &envelope.to_string());
+        });
+        let client = raw_client(format!("http://127.0.0.1:{port}"));
+        let dir = std::env::temp_dir().join(format!("dsh-office-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("preview.pdf");
+        let value = client
+            .office_render("s1".into(), "docs/a.docx".into(), "foreground".into(), dest.to_string_lossy().to_string())
+            .unwrap();
+        let value: Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(value["missingFonts"][0], "F");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"%PDF-1.4\nhello-pdf-bytes\n");
+        let missing_dest = dir.join("failed.pdf");
+        let error = client
+            .office_render("s1".into(), "docs/a.docx".into(), "foreground".into(), missing_dest.to_string_lossy().to_string())
+            .unwrap_err();
+        assert!(error.to_string().contains("document-render/failed"), "{error}");
+        assert!(!missing_dest.exists());
+        assert!(client
+            .office_render("s1".into(), "docs/a.docx".into(), "fast".into(), dir.join("x.pdf").to_string_lossy().to_string())
+            .is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
         server.join().unwrap();
     }
 

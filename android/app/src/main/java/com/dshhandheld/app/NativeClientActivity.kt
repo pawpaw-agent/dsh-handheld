@@ -336,6 +336,10 @@ class NativeClientActivity : ComponentActivity() {
     fun changesDiff(sessionId: String, seq: Long, index: Long): String =
         authed { c -> c.changesDiff(sessionId, seq, index) }
 
+    /** 通过 Host officeKit/render 把 Office 文件转成 PDF 写入 destPath（multipart 二进制响应由 Rust 解析）。 */
+    fun officeRenderPdf(sessionId: String, path: String, destPath: String): String =
+        authed { c -> c.officeRender(sessionId, path, "foreground", destPath) }
+
     /** 订阅一个目录的 workspaceFiles/changes 流（ready / change；不递归）。 */
     fun openWorkspaceFilesChanges(sessionId: String, path: String): DshStream =
         authed { c ->
