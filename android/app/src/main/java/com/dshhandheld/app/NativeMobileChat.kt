@@ -157,6 +157,13 @@ internal fun NativeMobileChatScreen(
     var error by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var status by remember(session.sessionId) { mutableStateOf("正在连接会话流…") }
     var running by remember(session.sessionId) { mutableStateOf(session.running) }
+    var goal by remember(session.sessionId) { mutableStateOf<NativeGoalView?>(null) }
+    var goalError by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    var goalActionBusy by remember(session.sessionId) { mutableStateOf(false) }
+    var goalEditOpen by remember(session.sessionId) { mutableStateOf(false) }
+    var goalDraft by remember(session.sessionId) { mutableStateOf("") }
+    var goalEditError by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    var goalReloadKey by remember(session.sessionId) { mutableIntStateOf(0) }
     // 与 Web 端一致：除 follow 流内的 turn/start|end 外，也消费 App 级 api-session/status，
     // 这样即使当前 follow 流重连/漏事件，手机上的运行中指示也能跟 Host/Web 对齐。
     LaunchedEffect(session.sessionId, activity, feedbackReloadKey) {
@@ -171,12 +178,109 @@ internal fun NativeMobileChatScreen(
     LaunchedEffect(hostSessionEvents, session.sessionId) {
         hostSessionEvents?.collect { event ->
             if (event.name == "api-session/status" && event.args.length() >= 2 && event.args.optString(0) == session.sessionId) {
-                running = event.args.optBoolean(1, running)
+                val nextRunning = event.args.optBoolean(1, running)
+                if (nextRunning != running) {
+                    running = nextRunning
+                    // 运行中状态切换时刷新目标（对齐 Web：running-state reset 时重读 goals/get）。
+                    goalReloadKey++
+                }
             }
-            // 事件流重连（events/ready）后重新读取反馈列表，对齐 Web 的 connection/reset resync。
-            if (event.name == "events/ready") feedbackReloadKey++
+            // 事件流重连（events/ready）后重新读取反馈列表与目标，对齐 Web 的 connection/reset resync。
+            if (event.name == "events/ready") {
+                feedbackReloadKey++
+                goalReloadKey++
+            }
         }
     }
+
+    // 读取当前会话目标（goals/get 同时带回进程本地 activation）；命令/工具轮次切换、重连与操作后刷新。
+    LaunchedEffect(session.sessionId, running, goalReloadKey, activity.clientGeneration) {
+        val raw = withContext(Dispatchers.IO) {
+            runCatching { activity.goalGet(session.sessionId) }.getOrNull()
+        }
+        val outcome = raw?.let(::parseGoalGetEnvelope)
+        if (outcome?.ok == true) {
+            goal = outcome.goal
+            if (outcome.goal == null) goalError = null
+        }
+    }
+
+    LaunchedEffect(goal?.id) {
+        goalEditOpen = false
+        goalEditError = null
+        goalError = null
+    }
+    fun submitGoalEdit() {
+        val current = goal ?: return
+        val objective = goalDraft.trim()
+        if (objective.isEmpty() || goalActionBusy) return
+        goalActionBusy = true
+        goalEditError = null
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    activity.goalEdit(session.sessionId, current.id, current.revision, objective)
+                }
+                val outcome = parseGoalMutationEnvelope(raw)
+                if (outcome.ok) {
+                    outcome.goal?.let { goal = it }
+                    goalEditOpen = false
+                    goalEditError = null
+                    goalReloadKey++
+                } else {
+                    goalEditError = goalErrorMessage(outcome.errorCode, outcome.errorMessage)
+                    if (outcome.errorCode.orEmpty().uppercase().contains("STALE") ||
+                        outcome.errorCode.orEmpty().uppercase().contains("NOT_FOUND") ||
+                        outcome.errorMessage.orEmpty().contains("no current goal")
+                    ) goalReloadKey++
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                goalEditError = goalErrorMessage(null, t.message)
+            } finally {
+                goalActionBusy = false
+            }
+        }
+    }
+
+    fun performGoalAction(action: String) {
+        val current = goal ?: return
+        if (goalActionBusy) return
+        goalActionBusy = true
+        goalError = null
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    when (action) {
+                        "pause" -> activity.goalPause(session.sessionId, current.id, current.revision)
+                        "resume" -> activity.goalResume(session.sessionId, current.id, current.revision)
+                        "clear" -> activity.goalClear(session.sessionId, current.id, current.revision)
+                        else -> ""
+                    }
+                }
+                val outcome = parseGoalMutationEnvelope(raw)
+                if (outcome.ok) {
+                    if (action == "clear") goal = null else outcome.goal?.let { goal = it }
+                    goalEditOpen = false
+                    goalReloadKey++
+                } else {
+                    goalError = goalErrorMessage(outcome.errorCode, outcome.errorMessage)
+                    if (outcome.errorCode.orEmpty().uppercase().contains("STALE") ||
+                        outcome.errorCode.orEmpty().uppercase().contains("NOT_FOUND") ||
+                        outcome.errorMessage.orEmpty().contains("no current goal")
+                    ) goalReloadKey++
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                goalError = goalErrorMessage(null, t.message)
+            } finally {
+                goalActionBusy = false
+            }
+        }
+    }
+
     var eventsClientId by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var pending by remember(session.sessionId) { mutableStateOf<List<NativeInteraction>>(emptyList()) }
     // 与 Web 一致：点击已记录的同一评级即撤回；其他情况打开反馈弹窗（切换评级会替换当前项）。
@@ -783,6 +887,7 @@ internal fun NativeMobileChatScreen(
                         pickedImage = null
                         pickedFile = null
                         if (clearDraft) input = ""
+                        if (cmd.name == "goal") goalReloadKey++
                     }
                 }
             } catch (ce: CancellationException) {
@@ -852,6 +957,7 @@ internal fun NativeMobileChatScreen(
                             input = ""
                             pickedImage = null
                             pickedFile = null
+                            if (commandName == "goal") goalReloadKey++
                         }
                     }
                 } else {
@@ -1175,6 +1281,23 @@ internal fun NativeMobileChatScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 4.dp),
                 )
             }
+            goal?.takeIf { goalPhaseLabel(it) != null }?.let { currentGoal ->
+                GoalDock(
+                    goal = currentGoal,
+                    busy = goalActionBusy,
+                    error = goalError,
+                    onEdit = {
+                        goalDraft = currentGoal.objective
+                        goalEditError = null
+                        goalError = null
+                        goalEditOpen = true
+                    },
+                    onClear = { performGoalAction("clear") },
+                    onPause = { performGoalAction("pause") },
+                    onResume = { performGoalAction("resume") },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 6.dp),
+                )
+            }
             if (chatState.queuedInputs.isNotEmpty()) {
                 ChatQueueDock(
                     items = chatState.queuedInputs,
@@ -1326,6 +1449,15 @@ internal fun NativeMobileChatScreen(
             onToast = onToast,
         )
     }
+    GoalEditDialog(
+        visible = goalEditOpen,
+        draft = goalDraft,
+        onDraftChange = { goalDraft = it; goalEditError = null },
+        busy = goalActionBusy,
+        error = goalEditError,
+        onDismiss = { if (!goalActionBusy) { goalEditOpen = false; goalEditError = null } },
+        onSave = { submitGoalEdit() },
+    )
 }
 
 private fun ChatRow.turnClosedOr(closedTurns: Set<Int>): Boolean = turn in closedTurns
