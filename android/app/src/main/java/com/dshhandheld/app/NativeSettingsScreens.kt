@@ -5271,6 +5271,7 @@ private fun CatalogProviderAddOverlay(
     val selected = available.firstOrNull { it.provider == selectedId }
     var apiKey by remember { mutableStateOf("") }
     var revealKey by remember { mutableStateOf(false) }
+    var clearKey by remember { mutableStateOf(false) }
     var keyError by remember { mutableStateOf<String?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -5289,6 +5290,27 @@ private fun CatalogProviderAddOverlay(
             try {
                 val key = apiKey.trim()
                 val keyRef = row.apiKeyEnv?.takeIf { it.isNotBlank() } ?: row.derivedKeyRef
+                if (editing && clearKey) {
+                    val existing = profileOf(row)
+                    val profile = catalogProviderProfileClearingKey(existing)
+                    val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
+                    if (written != null) {
+                        failure = "保存失败：" + written
+                        busy = false
+                        return@launch
+                    }
+                    val removed = rpcIo(activity, "credentials/unset", JSONObject().put("ref", keyRef))
+                    busy = false
+                    if (removed.isFailure) {
+                        onSaved(
+                            keyRef,
+                            "提供商配置已保存，但删除 API 密钥失败：" + errorText(removed.exceptionOrNull()) + "；请稍后重试。",
+                        )
+                    } else {
+                        onSaved(keyRef, "已清除 API 密钥并切回环境认证：" + row.displayName)
+                    }
+                    return@launch
+                }
                 if (editing && key.isEmpty()) {
                     busy = false
                     onSaved(keyRef, "未填写新的 API 密钥，配置未修改")
@@ -5432,11 +5454,11 @@ private fun CatalogProviderAddOverlay(
                             ProviderFormInput(
                                 value = apiKey,
                                 onValueChange = { apiKey = it; keyError = null; failure = null },
-                                placeholder = if (editing) "留空保持现有密钥；填写则替换" else "留空使用环境认证（如已配置环境变量）",
-                                enabled = !busy,
+                                placeholder = if (editing) (if (clearKey) "将清除已保存的密钥" else "留空保持现有密钥；填写则替换") else "留空使用环境认证（如已配置环境变量）",
+                                enabled = !busy && !(editing && clearKey),
                                 hasError = keyError != null,
                                 visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailing = if (apiKey.isNotEmpty()) {
+                                trailing = if (apiKey.isNotEmpty() && !(editing && clearKey)) {
                                     {
                                         SettingsIconButton(
                                             iconRes = if (revealKey) R.drawable.lucide_ic_eye_off else R.drawable.lucide_ic_eye,
@@ -5454,7 +5476,11 @@ private fun CatalogProviderAddOverlay(
                             Spacer(Modifier.height(3.dp))
                             Text(
                                 if (editing) {
-                                    "填写后会将密钥写入受管凭据 " + (row.apiKeyEnv ?: row.derivedKeyRef) + "，并确保 profile 的 apiKeyEnv 指向该凭据；留空保留现有配置。关闭后可再次编辑。"
+                                    if (clearKey) {
+                                        "保存后会从 profile 移除 apiKeyEnv，并删除受管凭据 " + (row.apiKeyEnv ?: row.derivedKeyRef) + "；若环境未配置对应变量，该提供商可能无法调用模型。"
+                                    } else {
+                                        "填写后会将密钥写入受管凭据 " + (row.apiKeyEnv ?: row.derivedKeyRef) + "，并确保 profile 的 apiKeyEnv 指向该凭据；留空保留现有配置。关闭后可再次编辑。"
+                                    }
                                 } else {
                                     "密钥将写入受管凭据 " + (row.apiKeyEnv ?: row.derivedKeyRef) + "；留空则只创建提供商配置并依赖环境认证。"
                                 },
@@ -5462,6 +5488,42 @@ private fun CatalogProviderAddOverlay(
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp,
                             )
+                            if (editing) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !busy) {
+                                            clearKey = !clearKey
+                                            apiKey = ""
+                                            keyError = null
+                                            failure = null
+                                        }.padding(horizontal = 4.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(18.dp).clip(RoundedCornerShape(5.dp))
+                                            .background(if (clearKey) p.error else Color.Transparent)
+                                            .border(1.dp, if (clearKey) p.error else p.borderL3, RoundedCornerShape(5.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (clearKey) {
+                                            Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.primaryButtonText, modifier = Modifier.size(12.dp))
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "清除已保存的 API 密钥（切回环境认证）",
+                                            color = if (clearKey) p.error else p.textSecondary,
+                                            fontSize = 13.sp,
+                                            lineHeight = 20.sp,
+                                            fontWeight = if (clearKey) FontWeight.Medium else FontWeight.Normal,
+                                        )
+                                        Spacer(Modifier.height(1.dp))
+                                        Text("保存后会移除 profile 的 apiKeyEnv 并删除受管凭据。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                                    }
+                                }
+                            }
                             failure?.takeIf { it.isNotBlank() }?.let { message ->
                                 Spacer(Modifier.height(10.dp))
                                 Text(message, color = p.error, fontSize = 13.sp, lineHeight = 20.sp)

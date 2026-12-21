@@ -107,6 +107,13 @@ internal fun validateCustomProvider(
 
 
 
+/** 清除目录 Provider 的存储密钥引用：移除 apiKeyEnv，保留其它 profile 字段（含高级字段）。 */
+internal fun catalogProviderProfileClearingKey(existing: JSONObject?): JSONObject {
+    val profile = existing?.let { JSONObject(it.toString()) } ?: JSONObject()
+    profile.remove("apiKeyEnv")
+    return profile
+}
+
 /** 内置目录 Provider 的最小 profile：保留已有高级字段；填写密钥时设置 apiKeyEnv，留空则仅物化空 profile。 */
 internal fun catalogProviderProfile(existing: JSONObject?, keyValue: String, keyRef: String): JSONObject {
     val profile = existing?.let { JSONObject(it.toString()) } ?: JSONObject()
