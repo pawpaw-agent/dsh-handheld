@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import com.termux.terminal.WcWidth
+import java.net.URI
 
 /**
  * 终端文本选区（Termux 式长按选词/拖动/复制）：纯函数，便于 JVM 单测。
@@ -129,6 +130,20 @@ internal fun TerminalRenderSnapshot.wordSelectionAt(row: Int, col: Int): Termina
     // 宽字符：把续列也纳入选区
     if (right + 1 < cols && cells.getOrNull(right + 1).isNullOrEmpty() && !cells.getOrNull(right).isNullOrEmpty()) right++
     return TerminalSelection(TerminalCellPos(r, left), TerminalCellPos(r, right)).normalized()
+}
+
+
+/** 从终端选区文本中提取一个可打开的 http(s) URL；去掉常见尾随标点/不成对括号，拒绝无 host 的地址。 */
+internal fun terminalUrlFromSelection(text: String): String? {
+    val match = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE).find(text.trim()) ?: return null
+    var url = match.value
+    while (url.isNotEmpty() && url.last() in ".,;:!?") url = url.dropLast(1)
+    while (url.endsWith(")") && url.count { it == '(' } < url.count { it == ')' }) url = url.dropLast(1)
+    while (url.endsWith("]") && url.count { it == '[' } < url.count { it == ']' }) url = url.dropLast(1)
+    if (url.isEmpty()) return null
+    val uri = runCatching { URI(url) }.getOrNull() ?: return null
+    if (uri.host.isNullOrBlank()) return null
+    return url
 }
 
 /** 全选当前视口（含 scrollback 当前可见行）。 */

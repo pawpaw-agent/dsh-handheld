@@ -95,4 +95,18 @@ class NativeTerminalSelectionTest {
         assertEquals(TerminalCellPos(0, 3), blank.focus)
         assertEquals("", snap.selectedText(blank))
     }
+
+    @Test
+    fun extractsHttpUrlFromSelectionText() {
+        assertEquals("https://example.com/a?b=1#c", terminalUrlFromSelection("https://example.com/a?b=1#c"))
+        assertEquals("https://example.com/a", terminalUrlFromSelection("see https://example.com/a."))
+        assertEquals("https://example.com/a", terminalUrlFromSelection("https://example.com/a)"))
+        assertEquals("https://example.com/a_(b)", terminalUrlFromSelection("https://example.com/a_(b)"))
+        assertEquals("HTTP://Example.com", terminalUrlFromSelection("HTTP://Example.com"))
+        assertNull(terminalUrlFromSelection("not-a-url"))
+        assertNull(terminalUrlFromSelection("ftp://example.com/a"))
+        assertNull(terminalUrlFromSelection("http://"))
+        assertNull(terminalUrlFromSelection("https://"))
+        assertNull(terminalUrlFromSelection(""))
+    }
 }
