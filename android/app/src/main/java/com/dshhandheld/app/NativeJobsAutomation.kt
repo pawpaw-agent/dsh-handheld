@@ -2466,6 +2466,7 @@ private fun AutoTaskDetail(
     var showDeleteConfirm by remember(taskKey) { mutableStateOf(false) }
     var showMoreMenu by remember(taskKey) { mutableStateOf(false) }
     var picker by remember(taskKey) { mutableStateOf<AutoPicker?>(null) }
+    var cwdPickerOpen by remember(taskKey) { mutableStateOf(false) }
     var clockNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var historyLoading by remember(taskKey) { mutableStateOf(false) }
     var historyError by remember(taskKey) { mutableStateOf<String?>(null) }
@@ -3059,14 +3060,29 @@ private fun AutoTaskDetail(
                         modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
                     )
                     if (draft.targetKind != "session") {
-                        Text(
-                            "工作目录（可选）",
-                            color = p.textSecondary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 2.dp, top = 4.dp, bottom = 4.dp),
-                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 2.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "工作目录（可选）",
+                                color = p.textSecondary,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "选择目录",
+                                color = p.accent,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !busy) { cwdPickerOpen = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
                         AutoTextField(
                             value = draft.targetCwd,
                             onValueChange = { draft = draft.copy(targetCwd = it); clearError() },
@@ -3463,6 +3479,17 @@ private fun AutoTaskDetail(
         }
     }
 
+    HostDirectoryPickerDialog(
+        visible = cwdPickerOpen,
+        activity = activity,
+        initialPath = draft.targetCwd,
+        onDismiss = { cwdPickerOpen = false },
+        onPick = { path ->
+            draft = draft.copy(targetCwd = path)
+            clearError()
+            cwdPickerOpen = false
+        },
+    )
     if (showDeleteConfirm && base != null) {
         val task = base!!
         MobConfirmDialog(

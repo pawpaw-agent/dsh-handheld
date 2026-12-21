@@ -49,4 +49,12 @@ class NativeWorkspaceDirectoryTest {
         assertEquals("目录操作失败：Host offline", directoryPickerErrorMessage("gateway/internal", "Host offline"))
         assertEquals("目录操作失败，请稍后重试。", directoryPickerErrorMessage(null, null))
     }
+
+    @Test
+    fun normalizesDirectoryPickerInitialPath() {
+        assertEquals("/tmp/project", hostDirectoryPickerInitialPath(" /tmp/project "))
+        assertNull(hostDirectoryPickerInitialPath("relative/path"))
+        assertNull(hostDirectoryPickerInitialPath("   "))
+        assertNull(hostDirectoryPickerInitialPath(null))
+    }
 }
