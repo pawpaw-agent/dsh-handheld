@@ -353,6 +353,10 @@ internal fun mergeCustomProviderProfile(
     return profile
 }
 
+/** 自定义 provider 编辑时清除密钥：仅移除 apiKeyEnv，保留其余高级字段（含未展示键）。 */
+internal fun customProviderProfileClearingKey(existing: JSONObject?): JSONObject =
+    existing?.let { JSONObject(it.toString()) }?.apply { remove("apiKeyEnv") } ?: JSONObject()
+
 /** 从现有 provider profile 生成编辑表单初值（API 密钥不在 profile 中，保持为空由用户决定是否更换）。 */
 internal fun customProviderInputFromProfile(route: String, profile: JSONObject?): CustomProviderInput {
     val models = ArrayList<String>()

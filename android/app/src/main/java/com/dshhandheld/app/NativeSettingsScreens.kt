@@ -4447,6 +4447,7 @@ private fun CustomProviderAddOverlay(
     var baseUrl by remember(editingRow?.provider) { mutableStateOf(initialInput.baseUrl) }
     var apiKey by remember(editingRow?.provider) { mutableStateOf("") }
     var revealKey by remember(editingRow?.provider) { mutableStateOf(false) }
+    var clearKey by remember(editingRow?.provider) { mutableStateOf(false) }
     var modelsText by remember(editingRow?.provider) { mutableStateOf(initialInput.modelsText) }
     var errors by remember(editingRow?.provider) { mutableStateOf(CustomProviderErrors()) }
     var failure by remember(editingRow?.provider) { mutableStateOf<String?>(null) }
@@ -4460,6 +4461,8 @@ private fun CustomProviderAddOverlay(
     var modelEdits by remember(editingRow?.provider) { mutableStateOf<Map<String, ModelAdvancedFields>>(emptyMap()) }
     var modelEditorOpen by remember(editingRow?.provider) { mutableStateOf(false) }
     var modelEditorInitial by remember(editingRow?.provider) { mutableStateOf<Map<String, ModelAdvancedFields>>(emptyMap()) }
+    val shownKeyRef = editingRow?.apiKeyEnv?.takeIf { it.isNotBlank() }
+        ?: deriveCustomProviderKeyRef(editingRow?.provider ?: route.trim().ifEmpty { "provider" })
 
     BackHandler(onBack = { if (!busy) onDismiss() })
 
@@ -4490,6 +4493,28 @@ private fun CustomProviderAddOverlay(
             try {
                 val key = input.apiKey.trim()
                 val keyRef = row?.apiKeyEnv?.takeIf { it.isNotBlank() } ?: deriveCustomProviderKeyRef(normalizedRoute)
+                val label = input.displayName.trim().ifBlank { normalizedRoute }
+                if (row != null && clearKey) {
+                    val existing = jsonAt(state.value(row.settingsNs), row.settingsPath) as? JSONObject
+                    val profile = customProviderProfileClearingKey(existing)
+                    val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
+                    if (written != null) {
+                        failure = "保存失败：" + written
+                        busy = false
+                        return@launch
+                    }
+                    val removed = rpcIo(activity, "credentials/unset", JSONObject().put("ref", keyRef))
+                    busy = false
+                    if (removed.isFailure) {
+                        onSaved(
+                            keyRef,
+                            "提供商配置已保存，但删除 API 密钥失败：" + errorText(removed.exceptionOrNull()) + "；请稍后重试。",
+                        )
+                    } else {
+                        onSaved(keyRef, "已清除 API 密钥：" + label)
+                    }
+                    return@launch
+                }
                 val profile = if (row != null) {
                     val existing = jsonAt(state.value(row.settingsNs), row.settingsPath) as? JSONObject
                     mergeCustomProviderProfile(existing, input, keyRef, discoveredMeta, modelEdits)
@@ -4504,7 +4529,6 @@ private fun CustomProviderAddOverlay(
                     busy = false
                     return@launch
                 }
-                val label = input.displayName.trim().ifBlank { normalizedRoute }
                 if (key.isNotEmpty()) {
                     val stored = rpcIo(activity, "credentials/set", JSONObject().put("ref", keyRef).put("value", key))
                     busy = false
@@ -4695,7 +4719,7 @@ private fun CustomProviderAddOverlay(
 
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            if (editing) "API 密钥（留空保持现有）" else "API 密钥",
+                            if (!editing) "API 密钥" else if (clearKey) "API 密钥（将清除已保存密钥）" else "API 密钥（留空保持现有）",
                             color = p.textPrimary,
                             fontSize = 13.sp,
                             lineHeight = 20.sp,
@@ -4706,16 +4730,16 @@ private fun CustomProviderAddOverlay(
                             value = apiKey,
                             onValueChange = { apiKey = it; errors = errors.copy(apiKey = null); failure = null },
                             placeholder = if (editing) {
-                                "留空保持现有密钥；填写则替换"
+                                if (clearKey) "将清除已保存的密钥" else "留空保持现有密钥；填写则替换"
                             } else if (protocol == "google-generative-ai") {
                                 "Google Gemini 协议必填"
                             } else {
                                 "可留空，稍后在提供商卡片补填"
                             },
-                            enabled = !busy,
+                            enabled = !busy && !(editing && clearKey),
                             hasError = errors.apiKey != null,
                             visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailing = if (apiKey.isNotEmpty()) {
+                            trailing = if (apiKey.isNotEmpty() && !(editing && clearKey)) {
                                 {
                                     SettingsIconButton(
                                         iconRes = if (revealKey) R.drawable.lucide_ic_eye_off else R.drawable.lucide_ic_eye,
@@ -4732,15 +4756,54 @@ private fun CustomProviderAddOverlay(
                         errors.apiKey?.let { FieldErrorText(it) }
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            if (editing) {
-                                "填写后会更新受管凭据并确保 apiKeyEnv 指向该凭据；留空保留现有 apiKeyEnv/密钥。Google Gemini 协议若尚未配置密钥需填写。"
-                            } else {
-                                "填写后会派生 apiKeyEnv 并写入 DSH 受管凭据，不回显；Google Gemini 协议必填。"
+                            when {
+                                editing && clearKey ->
+                                    "保存后会从 profile 移除 apiKeyEnv，并删除受管凭据 " + shownKeyRef + "；若环境未配置对应变量，该提供商可能无法调用模型。"
+                                editing ->
+                                    "填写后会更新受管凭据并确保 apiKeyEnv 指向该凭据；留空保留现有 apiKeyEnv/密钥。Google Gemini 协议若尚未配置密钥需填写。"
+                                else ->
+                                    "填写后会派生 apiKeyEnv 并写入 DSH 受管凭据，不回显；Google Gemini 协议必填。"
                             },
                             color = p.textTertiary,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                         )
+                        if (editing) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !busy) {
+                                        clearKey = !clearKey
+                                        apiKey = ""
+                                        errors = errors.copy(apiKey = null)
+                                        failure = null
+                                    }.padding(horizontal = 4.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(18.dp).clip(RoundedCornerShape(5.dp))
+                                        .background(if (clearKey) p.error else Color.Transparent)
+                                        .border(1.dp, if (clearKey) p.error else p.borderL3, RoundedCornerShape(5.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (clearKey) {
+                                        Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.primaryButtonText, modifier = Modifier.size(12.dp))
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "清除已保存的 API 密钥（切回环境认证）",
+                                        color = if (clearKey) p.error else p.textSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = if (clearKey) FontWeight.Medium else FontWeight.Normal,
+                                    )
+                                    Spacer(Modifier.height(1.dp))
+                                    Text("保存后会移除 profile 的 apiKeyEnv 并删除受管凭据。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                                }
+                            }
+                        }
 
                         Spacer(Modifier.height(12.dp))
                         Row(

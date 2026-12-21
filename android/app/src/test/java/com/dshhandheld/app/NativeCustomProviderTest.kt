@@ -369,4 +369,24 @@ class NativeCustomProviderTest {
         assertEquals("high", models.getJSONObject(1).getJSONObject("reasoningEfforts").getString("high"))
         assertEquals(1, models.getJSONObject(1).getJSONObject("reasoningEfforts").length())
     }
+
+    @Test
+    fun clearingCustomProviderKeyRemovesOnlyApiKeyEnv() {
+        val existing = org.json.JSONObject(
+            """{"apiKeyEnv":"ACME_KEY","displayName":"Acme","api":"openai-completions","baseURL":"https://x.example/v1","compat":{"supportsStore":false},"retryPolicy":{"maxAttempts":2},"defaultContextWindow":32000,"models":[{"id":"m1","contextWindow":16000}]}""",
+        )
+        val cleared = customProviderProfileClearingKey(existing)
+        assertFalse(cleared.has("apiKeyEnv"))
+        assertEquals("Acme", cleared.optString("displayName"))
+        assertEquals("openai-completions", cleared.optString("api"))
+        assertEquals("https://x.example/v1", cleared.optString("baseURL"))
+        assertFalse(cleared.getJSONObject("compat").optBoolean("supportsStore", true))
+        assertEquals(2, cleared.getJSONObject("retryPolicy").optInt("maxAttempts"))
+        assertEquals(32000, cleared.optInt("defaultContextWindow"))
+        assertEquals(16000, cleared.getJSONArray("models").getJSONObject(0).optInt("contextWindow"))
+        assertEquals("ACME_KEY", existing.optString("apiKeyEnv"))
+        assertTrue(customProviderProfileClearingKey(null).length() == 0)
+        val onlyKey = org.json.JSONObject().put("apiKeyEnv", "K")
+        assertTrue(customProviderProfileClearingKey(onlyKey).length() == 0)
+    }
 }
