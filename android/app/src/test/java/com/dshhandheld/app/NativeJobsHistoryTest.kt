@@ -50,4 +50,18 @@ class NativeJobsHistoryTest {
         assertEquals("msg-9", nextRequest.getString("before"))
         assertFalse(scheduleHistoryRequest("task-1", before = " ").getJSONObject("request").has("before"))
     }
+
+    @Test
+    fun parsesDeleteInactiveEnvelope() {
+        assertEquals(0, parseScheduleDeleteInactiveEnvelope("""{"ok":true,"value":{"deleted":0}}""").deleted)
+        assertEquals(3, parseScheduleDeleteInactiveEnvelope("""{"ok":true,"value":{"deleted":3}}""").deleted)
+        assertEquals(2, parseScheduleDeleteInactiveEnvelope("""{"ok":true,"value":2}""").deleted)
+        assertNull(parseScheduleDeleteInactiveEnvelope("""{"ok":true,"value":{"deleted":1}}""").error)
+        val err = parseScheduleDeleteInactiveEnvelope("""{"ok":false,"error":{"code":"x","message":"Host 拒绝清除"}}""")
+        assertEquals("Host 拒绝清除", err.error)
+        val bare = parseScheduleDeleteInactiveEnvelope("""{"ok":false,"error":{}}""")
+        assertEquals("清除任务失败，请稍后重试", bare.error)
+        assertTrue(parseScheduleDeleteInactiveEnvelope("not-json").error != null)
+        assertTrue(parseScheduleDeleteInactiveEnvelope("").error != null)
+    }
 }
