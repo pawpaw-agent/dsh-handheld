@@ -1,0 +1,53 @@
+package com.dshhandheld.app
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NativeJobsHistoryTest {
+    @Test
+    fun parsesHistoryPageWithCursorAndRetentionFlags() {
+        val page = parseScheduleHistoryPage(
+            JSONObject(
+                """{"records":[{"scheduledAt":"2026-12-21T10:00:00Z","deliveredAt":"2026-12-21T10:00:05Z","targetSessionId":"s1","prompt":"hello"},{"scheduledAt":"2026-12-21T09:00:00Z","deliveredAt":"","targetSessionId":"s2"}],"nextBefore":"msg-9","earlierRecordsPruned":true,"earlierRecordsUnavailable":false}""",
+            ),
+        )
+        assertEquals(2, page.records.size)
+        assertEquals("s1", page.records[0].targetSessionId)
+        assertEquals("2026-12-21T10:00:05Z", page.records[0].deliveredAt)
+        assertEquals("hello", page.records[0].prompt)
+        assertNull(page.records[1].prompt)
+        assertEquals("msg-9", page.nextBefore)
+        assertTrue(page.pruned)
+        assertFalse(page.unavailable)
+
+        val empty = parseScheduleHistoryPage(JSONObject("{}"))
+        assertTrue(empty.records.isEmpty())
+        assertNull(empty.nextBefore)
+        assertFalse(empty.pruned)
+        assertFalse(empty.unavailable)
+        assertTrue(parseScheduleHistoryPage(null).records.isEmpty())
+    }
+
+    @Test
+    fun appendsOlderRecordsAndBuildsCursorRequests() {
+        val newest = NativeScheduleHistoryRecord("2026-12-21T10:00:00Z", "2026-12-21T10:00:05Z", "new")
+        val older = NativeScheduleHistoryRecord("2026-12-21T09:00:00Z", "2026-12-21T09:00:05Z", "old")
+        val merged = appendScheduleHistory(listOf(newest), listOf(older))
+        assertEquals(listOf("new", "old"), merged.map { it.targetSessionId })
+
+        val first = scheduleHistoryRequest("task-1")
+        val firstRequest = first.getJSONObject("request")
+        assertEquals("task-1", firstRequest.getString("id"))
+        assertEquals(20, firstRequest.getInt("limit"))
+        assertFalse(firstRequest.has("before"))
+
+        val next = scheduleHistoryRequest("task-1", limit = 20, before = "msg-9")
+        val nextRequest = next.getJSONObject("request")
+        assertEquals("msg-9", nextRequest.getString("before"))
+        assertFalse(scheduleHistoryRequest("task-1", before = " ").getJSONObject("request").has("before"))
+    }
+}
