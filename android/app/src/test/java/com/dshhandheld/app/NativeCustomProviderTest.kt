@@ -175,6 +175,83 @@ class NativeCustomProviderTest {
     }
 
     @Test
+    fun parsesModelTokenCapacitiesAndInitialAdvancedFields() {
+        assertNull(parseModelTokenCapacity(""))
+        assertEquals(131072L, parseModelTokenCapacity("131072"))
+        assertEquals(262144L, parseModelTokenCapacity(" 256k "))
+        assertEquals(1048576L, parseModelTokenCapacity("1M"))
+        assertEquals(1572864L, parseModelTokenCapacity("1.5M"))
+        assertNull(parseModelTokenCapacity("0"))
+        assertNull(parseModelTokenCapacity("abc"))
+        assertNull(parseModelTokenCapacity("-1"))
+        assertNull(parseModelTokenCapacity("1X"))
+        val existing = org.json.JSONObject("""{"models":[{"id":"m1","name":"Old","contextWindow":128000,"maxTokens":4096,"input":["text"],"reasoningEfforts":{"high":"high"}},{"id":"m2"}]}""")
+        val fields = modelAdvancedFromProfile(existing, "m1")!!
+        assertEquals("Old", fields.name)
+        assertEquals(128000L, fields.contextWindow)
+        assertEquals(4096L, fields.maxTokens)
+        assertEquals(listOf("text"), fields.input)
+        assertNull(modelAdvancedFromProfile(existing, "m3"))
+        val discovered = DiscoveredModel("m1", "Discovered", 256000, 8192, listOf("text", "image"))
+        val initial = initialModelAdvancedFields(existing, "m1", discovered, null)
+        assertEquals("Discovered", initial.name)
+        assertEquals(256000L, initial.contextWindow)
+        assertEquals(8192L, initial.maxTokens)
+        assertEquals(listOf("text", "image"), initial.input)
+        val override = ModelAdvancedFields(name = "Override", contextWindow = 512, maxTokens = null, input = null)
+        assertEquals(override, initialModelAdvancedFields(existing, "m1", discovered, override))
+        val empty = initialModelAdvancedFields(existing, "m2", null, null)
+        assertNull(empty.name)
+        assertNull(empty.contextWindow)
+        assertNull(empty.maxTokens)
+        assertNull(empty.input)
+    }
+
+    @Test
+    fun appliesModelAdvancedFieldsOverridesAndRemovals() {
+        val existing = org.json.JSONObject("""{"displayName":"Acme","models":[{"id":"m1","name":"Old","contextWindow":128000,"maxTokens":4096,"input":["text"],"reasoningEfforts":{"high":"high"}},{"id":"m2","name":"Two","contextWindow":10}]}""")
+        val input = CustomProviderInput(route = "acme", displayName = "Acme", protocol = "openai-completions", baseUrl = "https://x.example", modelsText = "m1\nm2\nm3")
+        val overrides = mapOf(
+            "m1" to ModelAdvancedFields(name = "Edited", contextWindow = 65536, maxTokens = null, input = listOf("text")),
+            "m2" to ModelAdvancedFields(name = null, contextWindow = null, maxTokens = null, input = null),
+            "m3" to ModelAdvancedFields(name = "Three", contextWindow = 1024, maxTokens = 2048, input = listOf("text", "image")),
+        )
+        val merged = mergeCustomProviderProfile(existing, input, deriveCustomProviderKeyRef("acme"), emptyMap(), overrides)
+        val models = merged.getJSONArray("models")
+        val m1 = models.getJSONObject(0)
+        assertEquals("Edited", m1.getString("name"))
+        assertEquals(65536, m1.getInt("contextWindow"))
+        assertFalse(m1.has("maxTokens"))
+        assertEquals("text", m1.getJSONArray("input").getString(0))
+        assertEquals("high", m1.getJSONObject("reasoningEfforts").getString("high"))
+        val m2 = models.getJSONObject(1)
+        assertFalse(m2.has("name"))
+        assertFalse(m2.has("contextWindow"))
+        val m3 = models.getJSONObject(2)
+        assertEquals("Three", m3.getString("name"))
+        assertEquals(1024, m3.getInt("contextWindow"))
+        assertEquals(2048, m3.getInt("maxTokens"))
+        assertEquals("image", m3.getJSONArray("input").getString(1))
+        val created = customProviderProfile(
+            CustomProviderInput(route = "new", protocol = "anthropic-messages", baseUrl = "https://y.example", modelsText = "d1\nd2"),
+            emptyMap(),
+            mapOf("d1" to ModelAdvancedFields(name = "D1", contextWindow = 64, maxTokens = 8, input = listOf("text"))),
+        )
+        val createdModels = created.getJSONArray("models")
+        assertEquals("D1", createdModels.getJSONObject(0).getString("name"))
+        assertEquals(64, createdModels.getJSONObject(0).getInt("contextWindow"))
+        assertEquals(1, createdModels.getJSONObject(1).length())
+        val item = org.json.JSONObject("""{"id":"x","name":"Old","contextWindow":1,"maxTokens":2,"input":["text"],"compat":{"a":1}}""")
+        applyModelAdvancedFields(item, ModelAdvancedFields(name = " ", contextWindow = null, maxTokens = 10, input = emptyList()))
+        assertEquals("x", item.getString("id"))
+        assertFalse(item.has("name"))
+        assertFalse(item.has("contextWindow"))
+        assertEquals(10, item.getInt("maxTokens"))
+        assertFalse(item.has("input"))
+        assertEquals(1, item.getJSONObject("compat").getInt("a"))
+    }
+
+    @Test
     fun parsesDiscoveredModelsAndErrors() {
         val ok = parseModelDiscoveryEnvelope("""{"ok":true,"value":[{"id":"gpt-a","name":"GPT A","contextWindow":128000,"maxTokens":8192,"inputModalities":["text","image"]},{"id":"gpt-b","contextWindow":0},{"id":""}]}""")
         assertNull(ok.errorCode)

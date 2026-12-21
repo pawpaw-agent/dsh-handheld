@@ -204,12 +204,85 @@ private fun applyDiscoveredModelMeta(item: JSONObject, meta: DiscoveredModel?) {
     }
 }
 
+/** 可编辑的模型级高级字段；null 表示清除该字段/恢复继承，input 为空列表同样表示清除。 */
+internal data class ModelAdvancedFields(
+    val name: String? = null,
+    val contextWindow: Long? = null,
+    val maxTokens: Long? = null,
+    val input: List<String>? = null,
+)
+
+/** 解析容量文本：支持 131072、256K、1M 等正整数/小数值（K=1024、M=1048576）；非法返回 null。 */
+internal fun parseModelTokenCapacity(raw: String): Long? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    val match = Regex("""^(\d+(?:\.\d+)?)\s*([kKmM])?$""").matchEntire(text) ?: return null
+    val number = match.groupValues[1].toDoubleOrNull() ?: return null
+    val multiplier = when (match.groupValues[2].uppercase()) {
+        "K" -> 1024.0
+        "M" -> 1024.0 * 1024.0
+        else -> 1.0
+    }
+    val value = (number * multiplier).toLong()
+    return value.takeIf { it > 0 }
+}
+
+internal fun applyModelAdvancedFields(item: JSONObject, fields: ModelAdvancedFields?) {
+    if (fields == null) return
+    val name = fields.name?.trim().orEmpty()
+    if (name.isEmpty()) item.remove("name") else item.put("name", name)
+    fields.contextWindow?.takeIf { it > 0 }?.let { item.put("contextWindow", it) } ?: item.remove("contextWindow")
+    fields.maxTokens?.takeIf { it > 0 }?.let { item.put("maxTokens", it) } ?: item.remove("maxTokens")
+    val modalities = fields.input.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (modalities.isEmpty()) item.remove("input") else item.put("input", JSONArray(modalities))
+}
+
+/** 从已有 profile 的模型条目提取可编辑高级字段；找不到返回 null。 */
+internal fun modelAdvancedFromProfile(profile: JSONObject?, modelId: String): ModelAdvancedFields? {
+    val array = profile?.optJSONArray("models") ?: return null
+    for (i in 0 until array.length()) {
+        val item = array.optJSONObject(i) ?: continue
+        if (item.optString("id").trim() != modelId) continue
+        val modalities = item.optJSONArray("input")?.let { arr ->
+            buildList { for (j in 0 until arr.length()) arr.optString(j).trim().takeIf { it.isNotEmpty() }?.let { add(it) } }
+        }?.takeIf { it.isNotEmpty() }
+        return ModelAdvancedFields(
+            name = item.optString("name").trim().takeIf { it.isNotEmpty() },
+            contextWindow = item.optLong("contextWindow").takeIf { it > 0 },
+            maxTokens = item.optLong("maxTokens").takeIf { it > 0 },
+            input = modalities,
+        )
+    }
+    return null
+}
+
+/** 初始编辑值：已有 profile 模型元数据 → 发现元数据 → 用户显式覆盖（后者优先）。 */
+internal fun initialModelAdvancedFields(
+    profile: JSONObject?,
+    modelId: String,
+    discovered: DiscoveredModel?,
+    override: ModelAdvancedFields?,
+): ModelAdvancedFields {
+    var fields = modelAdvancedFromProfile(profile, modelId) ?: ModelAdvancedFields()
+    if (discovered != null) {
+        fields = fields.copy(
+            name = discovered.name ?: fields.name,
+            contextWindow = discovered.contextWindow ?: fields.contextWindow,
+            maxTokens = discovered.maxTokens ?: fields.maxTokens,
+            input = discovered.inputModalities ?: fields.input,
+        )
+    }
+    if (override != null) fields = override
+    return fields
+}
+
 /** 编辑现有 provider 时保留表单未暴露的高级字段（headers/retry/模型元数据等），仅按表单更新基础字段。 */
 internal fun mergeCustomProviderProfile(
     existing: JSONObject?,
     input: CustomProviderInput,
     keyRef: String = deriveCustomProviderKeyRef(input.route),
     modelMeta: Map<String, DiscoveredModel> = emptyMap(),
+    modelAdvanced: Map<String, ModelAdvancedFields> = emptyMap(),
 ): JSONObject {
     val profile = existing?.let { JSONObject(it.toString()) } ?: JSONObject()
     val displayName = input.displayName.trim()
@@ -228,6 +301,7 @@ internal fun mergeCustomProviderProfile(
         val item = oldById[id]?.let { JSONObject(it.toString()) } ?: JSONObject()
         item.put("id", id)
         applyDiscoveredModelMeta(item, modelMeta[id])
+        applyModelAdvancedFields(item, modelAdvanced[id])
         models.put(item)
     }
     profile.put("models", models)
@@ -256,6 +330,7 @@ internal fun customProviderInputFromProfile(route: String, profile: JSONObject?)
 internal fun customProviderProfile(
     input: CustomProviderInput,
     modelMeta: Map<String, DiscoveredModel> = emptyMap(),
+    modelAdvanced: Map<String, ModelAdvancedFields> = emptyMap(),
 ): JSONObject {
     val route = input.route.trim()
     val displayName = input.displayName.trim()
@@ -269,6 +344,7 @@ internal fun customProviderProfile(
     parseCustomProviderModelIds(input.modelsText).forEach { id ->
         val item = JSONObject().put("id", id)
         applyDiscoveredModelMeta(item, modelMeta[id])
+        applyModelAdvancedFields(item, modelAdvanced[id])
         models.put(item)
     }
     profile.put("models", models)
