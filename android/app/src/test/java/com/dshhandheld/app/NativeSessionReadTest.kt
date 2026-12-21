@@ -58,6 +58,8 @@ class NativeSessionReadTest {
         val unread = sessionReadActionArgs("s1", "unread")
         assertEquals("unread", unread.getJSONObject("action").getString("type"))
         assertFalse(unread.getJSONObject("action").has("throughTurn"))
+        assertEquals("标为已读", sessionReadToggleLabel(unread = true))
+        assertEquals("标为未读", sessionReadToggleLabel(unread = false))
 
         assertNull(parseSessionMarkEnvelope("""{"ok":true}"""))
         assertEquals(
