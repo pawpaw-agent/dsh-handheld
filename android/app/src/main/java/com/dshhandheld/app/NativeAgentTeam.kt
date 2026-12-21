@@ -40,6 +40,14 @@ internal data class NativeAgentTeamSnapshot(
     val subagents: List<NativeSubagentCatalogEntry>,
 )
 
+/** 递归展开后的子智能体节点：depth 从 1 起；ancestors 为祖先显示名（不含根会话）。 */
+internal data class NativeSubagentNode(
+    val entry: NativeSubagentCatalogEntry,
+    val parentId: String,
+    val depth: Int,
+    val ancestors: List<String>,
+)
+
 internal data class AgentTeamSetOutcome(
     val ok: Boolean,
     val errorCode: String? = null,
@@ -162,6 +170,36 @@ internal fun agentTeamTaskStatusLabel(task: NativeAgentTeamTask): String = when 
     "in_progress" -> "进行中"
     else -> if (!task.ready || task.blockedBy.isNotEmpty()) "被依赖阻塞" else "待处理"
 }
+
+
+/**
+ * 将各会话的 subagentCatalog 展开为 DFS 先序的扁平列表（对齐 Web 展平所有可达后代）：
+ * 跳过 external 子项的后代、根会话回环与重复 id；限制深度/总数防止病态树。
+ */
+internal fun flattenSubagentCatalog(
+    rootId: String,
+    catalogs: Map<String, List<NativeSubagentCatalogEntry>>,
+    maxDepth: Int = 6,
+    maxNodes: Int = 100,
+): List<NativeSubagentNode> {
+    val result = ArrayList<NativeSubagentNode>()
+    val seen = HashSet<String>()
+    seen.add(rootId)
+    fun visit(entry: NativeSubagentCatalogEntry, parentId: String, depth: Int, ancestors: List<String>) {
+        if (result.size >= maxNodes || !seen.add(entry.id)) return
+        result += NativeSubagentNode(entry, parentId, depth, ancestors)
+        if (entry.mode == "external" || depth >= maxDepth) return
+        val displayName = subagentDisplayName(entry)
+        for (child in catalogs[entry.id].orEmpty()) {
+            visit(child, entry.id, depth + 1, ancestors + displayName)
+        }
+    }
+    for (entry in catalogs[rootId].orEmpty()) visit(entry, rootId, 1, emptyList())
+    return result
+}
+
+internal fun subagentAncestorLabel(node: NativeSubagentNode): String =
+    node.ancestors.joinToString(" / ")
 
 internal fun subagentDisplayName(entry: NativeSubagentCatalogEntry): String =
     entry.label.ifBlank { entry.name }.ifBlank { entry.id }
