@@ -7,9 +7,9 @@ import java.util.Locale
  * HTML 预览的安全样式表子集（无 JS/CSS 引擎）：
  *  - 选择器：标签 / .class / #id 连写复合，以及后代（空格）、直接子代（>）、相邻兄弟（+）、通用兄弟（~）组合；
  *    支持结构伪类 :first-child / :last-child / :only-child / :empty 与 :first-of-type / :last-of-type / :only-of-type，
- *    以及函数伪类 :nth-child() / :nth-last-child() / :nth-of-type() / :nth-last-of-type()、简单 :not(...) / :is(...) / :where(...)（仅简单复合选择器，可逗号列表）；
- *    specificity：:where 为 0，:is/:not 取内部选择器最高 specificity，其余伪类按 class 计 10 分；
- *  - 不支持其他伪类（如 :hover / :has）；
+ *    以及函数伪类 :nth-child() / :nth-last-child() / :nth-of-type() / :nth-last-of-type()、简单 :not(...) / :is(...) / :where(...) / :has(...)（仅简单复合选择器，可逗号列表；:has 支持全部 > 直接子代或全部后代）；
+ *    specificity：:where 为 0，:is/:not/:has 取内部选择器最高 specificity，其余伪类按 class 计 10 分；
+ *  - 不支持其他伪类（如 :hover）；
  *    支持属性选择器 [attr]、[attr=value]、[attr~=value]、[attr|=value]、[attr^=value]、[attr$=value]、[attr*=value] 与 i/s 大小写标志；
  *  - 不支持通配符（*）、属性选择器中的未支持操作符与 @media 等 at-rule；
  *  - 声明文本仅由 parseHtmlStyleAttribute 消费白名单属性（颜色/背景/粗斜体/下划线/删除线/对齐），
@@ -119,6 +119,15 @@ internal data class HtmlCssCompound(
                 "nth-last-of-type" -> parseHtmlCssNthFormula(pseudo.argument)?.let { matchesHtmlCssNth(typeSize - typeIndex, it) } ?: false
                 "not" -> pseudo.inner.none { it.matches(element) }
                 "is", "where" -> pseudo.inner.any { it.matches(element) }
+                "has" -> {
+                    if (pseudo.inner.isEmpty()) {
+                        false
+                    } else if (pseudo.argument == ">") {
+                        element.children().any { child -> pseudo.inner.any { it.matches(child) } }
+                    } else {
+                        element.allElements.drop(1).any { descendant -> pseudo.inner.any { it.matches(descendant) } }
+                    }
+                }
                 else -> false
             }
         }
@@ -126,7 +135,7 @@ internal data class HtmlCssCompound(
 
     private fun pseudoSpecificity(pseudo: HtmlCssPseudo): Int = when (pseudo.name) {
         "where" -> 0
-        "is", "not" -> pseudo.inner.maxOfOrNull { it.specificity } ?: 0
+        "is", "not", "has" -> pseudo.inner.maxOfOrNull { it.specificity } ?: 0
         else -> 10
     }
 
@@ -308,6 +317,18 @@ private fun parseHtmlCssPseudoList(text: String, allowNot: Boolean): List<HtmlCs
                         parseHtmlCssCompound(trimmed, allowNot = false) ?: return null
                     }
                     out += HtmlCssPseudo(name = name, inner = inner)
+                }
+                "has" -> {
+                    val pieces = splitCssTopLevelCommas(arg) ?: return null
+                    if (pieces.isEmpty()) return null
+                    val direct = pieces.all { it.trim().startsWith(">") }
+                    val inner = pieces.map { piece ->
+                        var trimmed = piece.trim()
+                        if (direct) trimmed = trimmed.removePrefix(">").trim()
+                        if (trimmed.isEmpty()) return null
+                        parseHtmlCssCompound(trimmed, allowNot = false) ?: return null
+                    }
+                    out += HtmlCssPseudo(name = "has", argument = if (direct) ">" else "", inner = inner)
                 }
                 "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type" -> {
                     if (parseHtmlCssNthFormula(arg) == null) return null
