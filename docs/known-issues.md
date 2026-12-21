@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **改动审查 diff 词级高亮（2026-12-21，feat/diff-word-highlight）**：在既有整行红绿底 + 语法着色之上，为删除/新增配对行叠加词级差异背景，补齐 review 体验。
+  - **算法**：新增 `NativeDiffWordHighlight.kt`：`diffWordTokens` 按连续空白/词字符/标点切分（可无损还原）；`wordDiffRanges(oldText,newText)` 先剥离公共前后缀，再对中间 token 做 LCS DP（中间乘积超过 250k 时退化为整段中间均变化），忽略纯空白变化，合并相邻/重叠字符区间；`collectWordHighlights(entries, split)` 对 unified 的连续 Del/Add 块按顺序配对（遇 context/HunkHeader 刷新）、对 split 的 `SplitRow` 左 Del/右 Add 配对；`applyDiffWordHighlights(base,text,ranges,background)` 在原有语法 `AnnotatedString` 上叠加 `SpanStyle(background=...)` 背景，保留前景语法色与文本。
+  - **UI**：`NativeChangesReview` 的 `ChangesDiffView` 按 entries/split 计算 `DiffWordHighlights` 并传入 `DiffLazyList`；`UnifiedDiffRow` 按 Add/Del 行取 new/old 行区间，`SplitDiffCell` 取对应侧区间，以半透明 success/error 背景（深色 0.40/0.42、浅色 0.28）绘制；整行底色、行号、复制文本、diff 解析与分栏/换行/语法高亮逻辑保持不变。
+  - **测试/验证**：新增 `NativeDiffWordHighlightTest` 4 项（token 切分/还原；插入 brave、替换 a/1→b/2、相同、纯空白、删除前缀区间；unified/split 收集与未配对/context 分隔；背景叠加保留语法前景 span）；全量 Android **261 项**单测、Roborazzi verify、assembleDebug、comments check、`git diff --check` 通过；既有 golden 无变化；Rust 未改。
+  - **限制/后续**：配对按变更块内顺序而非相似度（unified 中 Del/Add 行数不等时可能错配）；纯空白差异不高亮；标点逐字符为 token、不做 camelCase 拆分；LCS 超阈值时整段中间均标记；未新增差分界面截图测试/真机验证；词级高亮仅覆盖 Del/Add 行，context 行不变。
 - **xlsx 垂直合并单元格（rowspan）（2026-12-21，feat/xlsx-vertical-merge）**：表格预览不再只支持横向合并；垂直合并单元格现在真正跨行显示为一个单元格。
   - **模型**：新增 `spreadsheetRowBlocks(merges, rowCount)`：把所有跨行合并（`rowEnd > rowStart`）涉及的连续行合并成块；重叠/链式合并继续扩展块范围，水平合并忽略；`rowEnd` 钳制到表尾；普通表每行仍是单独块。
   - **渲染**：`SpreadsheetTable` 按 `rowBlocks` 作为 LazyColumn items，每个块用固定高度的 Box 包裹多行 Column；行内跳过属于垂直合并（含跨行+跨列）的列，块内按合并锚点用 `Modifier.offset` 叠加一个 `SpreadsheetCellView` overlay，宽=跨列宽、高=跨行行高之和；抽取共用 `SpreadsheetCellView`（条纹背景、数据条、边框线型、图标集、对齐/字号/截断、点击选中）同时服务行内与 overlay；行头与其余单元格保持原布局；点击合并区域选中锚点，查看弹窗显示完整合并范围（如 A1:A2）。
