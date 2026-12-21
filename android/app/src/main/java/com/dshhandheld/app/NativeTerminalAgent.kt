@@ -48,6 +48,17 @@ internal fun terminalAgentNotice(info: TerminalInfo?, phase: TerminalPhase): Ter
     )
 }
 
+
+/** watch 帧中新出现（不在上一帧/已开 tab/本地已关闭或正在关闭）的外部终端 ID，供面板自动开 tab。 */
+internal fun terminalWatchAutoOpenIds(
+    previousIds: Set<String>?,
+    currentIds: Set<String>,
+    openTabIds: Set<String>,
+    excludedIds: Set<String>,
+): Set<String> = currentIds.filter { id ->
+    id !in openTabIds && id !in excludedIds && (previousIds == null || id !in previousIds)
+}.toSet()
+
 internal sealed interface TerminalHandBackResult {
     data class Outcome(val outcome: String) : TerminalHandBackResult
     data class Failure(val message: String) : TerminalHandBackResult
