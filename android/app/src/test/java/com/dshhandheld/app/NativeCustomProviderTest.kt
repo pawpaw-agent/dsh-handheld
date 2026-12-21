@@ -328,4 +328,45 @@ class NativeCustomProviderTest {
         val empty = catalogProviderProfileClearingKey(null)
         assertFalse(empty.has("apiKeyEnv"))
     }
+
+    @Test
+    fun supportsModelReasoningEffortsInEditorFields() {
+        val absent = org.json.JSONObject("""{"models":[{"id":"m"}]}""")
+        assertEquals(ModelReasoningEfforts("inherit"), modelAdvancedFromProfile(absent, "m")!!.reasoning)
+        val disabled = org.json.JSONObject("""{"models":[{"id":"m","reasoningEfforts":false}]}""")
+        assertEquals("disabled", modelAdvancedFromProfile(disabled, "m")!!.reasoning!!.mode)
+        val custom = org.json.JSONObject("""{"models":[{"id":"m","reasoningEfforts":{"off":null,"high":"high","xhigh":"xhigh"}}]}""")
+        val extracted = modelAdvancedFromProfile(custom, "m")!!.reasoning!!
+        assertEquals("custom", extracted.mode)
+        assertEquals(listOf("off", "high", "xhigh"), extracted.levels)
+        val item = org.json.JSONObject()
+        applyModelAdvancedFields(item, ModelAdvancedFields(reasoning = ModelReasoningEfforts("custom", listOf("off", "high", "xhigh"))))
+        val efforts = item.getJSONObject("reasoningEfforts")
+        assertTrue(efforts.isNull("off"))
+        assertEquals("high", efforts.getString("high"))
+        assertEquals("xhigh", efforts.getString("xhigh"))
+        applyModelAdvancedFields(item, ModelAdvancedFields(reasoning = ModelReasoningEfforts("disabled")))
+        assertEquals(false, item.get("reasoningEfforts"))
+        applyModelAdvancedFields(item, ModelAdvancedFields(reasoning = ModelReasoningEfforts("inherit")))
+        assertFalse(item.has("reasoningEfforts"))
+        item.put("reasoningEfforts", false)
+        applyModelAdvancedFields(item, ModelAdvancedFields(name = "Only Name"))
+        assertEquals(false, item.get("reasoningEfforts"))
+        val existing = org.json.JSONObject("""{"models":[{"id":"m1","reasoningEfforts":false},{"id":"m2","reasoningEfforts":{"high":"high"}}]}""")
+        val input = CustomProviderInput(route = "acme", displayName = "Acme", protocol = "openai-completions", baseUrl = "https://x.example", modelsText = "m1\nm2")
+        val merged = mergeCustomProviderProfile(
+            existing,
+            input,
+            deriveCustomProviderKeyRef("acme"),
+            emptyMap(),
+            mapOf(
+                "m1" to ModelAdvancedFields(name = "M1"),
+                "m2" to ModelAdvancedFields(reasoning = ModelReasoningEfforts("custom", listOf("high"))),
+            ),
+        )
+        val models = merged.getJSONArray("models")
+        assertEquals(false, models.getJSONObject(0).get("reasoningEfforts"))
+        assertEquals("high", models.getJSONObject(1).getJSONObject("reasoningEfforts").getString("high"))
+        assertEquals(1, models.getJSONObject(1).getJSONObject("reasoningEfforts").length())
+    }
 }

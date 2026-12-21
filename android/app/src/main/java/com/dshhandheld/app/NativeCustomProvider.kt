@@ -211,12 +211,21 @@ private fun applyDiscoveredModelMeta(item: JSONObject, meta: DiscoveredModel?) {
     }
 }
 
+internal val MODEL_REASONING_LEVELS: List<String> = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+/** 推理档位：mode=inherit 移除字段、disabled 写 false、custom 写对象（off→null，其余档位默认与档位同名）。 */
+internal data class ModelReasoningEfforts(
+    val mode: String = "inherit",
+    val levels: List<String> = emptyList(),
+)
+
 /** 可编辑的模型级高级字段；null 表示清除该字段/恢复继承，input 为空列表同样表示清除。 */
 internal data class ModelAdvancedFields(
     val name: String? = null,
     val contextWindow: Long? = null,
     val maxTokens: Long? = null,
     val input: List<String>? = null,
+    val reasoning: ModelReasoningEfforts? = null,
 )
 
 /** 解析容量文本：支持 131072、256K、1M 等正整数/小数值（K=1024、M=1048576）；非法返回 null。 */
@@ -242,6 +251,20 @@ internal fun applyModelAdvancedFields(item: JSONObject, fields: ModelAdvancedFie
     fields.maxTokens?.takeIf { it > 0 }?.let { item.put("maxTokens", it) } ?: item.remove("maxTokens")
     val modalities = fields.input.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     if (modalities.isEmpty()) item.remove("input") else item.put("input", JSONArray(modalities))
+    fields.reasoning?.let { reasoning ->
+        when (reasoning.mode) {
+            "inherit" -> item.remove("reasoningEfforts")
+            "disabled" -> item.put("reasoningEfforts", false)
+            "custom" -> {
+                val obj = JSONObject()
+                val selected = reasoning.levels.toSet()
+                for (level in MODEL_REASONING_LEVELS.filter { it in selected }) {
+                    if (level == "off") obj.put(level, JSONObject.NULL) else obj.put(level, level)
+                }
+                if (obj.length() == 0) item.remove("reasoningEfforts") else item.put("reasoningEfforts", obj)
+            }
+        }
+    }
 }
 
 /** 从已有 profile 的模型条目提取可编辑高级字段；找不到返回 null。 */
@@ -253,11 +276,26 @@ internal fun modelAdvancedFromProfile(profile: JSONObject?, modelId: String): Mo
         val modalities = item.optJSONArray("input")?.let { arr ->
             buildList { for (j in 0 until arr.length()) arr.optString(j).trim().takeIf { it.isNotEmpty() }?.let { add(it) } }
         }?.takeIf { it.isNotEmpty() }
+        val reasoning = when {
+            !item.has("reasoningEfforts") -> ModelReasoningEfforts("inherit")
+            item.opt("reasoningEfforts") == java.lang.Boolean.FALSE -> ModelReasoningEfforts("disabled")
+            else -> {
+                val obj = item.optJSONObject("reasoningEfforts")
+                if (obj != null && obj.length() > 0) {
+                    val known = MODEL_REASONING_LEVELS.filter { obj.has(it) }
+                    val levels = if (known.isNotEmpty()) known else obj.keys().asSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList().sorted()
+                    ModelReasoningEfforts("custom", levels)
+                } else {
+                    null
+                }
+            }
+        }
         return ModelAdvancedFields(
             name = item.optString("name").trim().takeIf { it.isNotEmpty() },
             contextWindow = item.optLong("contextWindow").takeIf { it > 0 },
             maxTokens = item.optLong("maxTokens").takeIf { it > 0 },
             input = modalities,
+            reasoning = reasoning,
         )
     }
     return null

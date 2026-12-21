@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -4883,6 +4884,8 @@ private data class ModelAdvancedDraft(
     val contextText: String,
     val maxText: String,
     val input: Set<String>,
+    val reasoningMode: String,
+    val reasoningLevels: Set<String>,
 )
 
 @Composable
@@ -4897,6 +4900,8 @@ private fun ModelAdvancedEditorSheet(
         contextText = fields.contextWindow?.toString().orEmpty(),
         maxText = fields.maxTokens?.toString().orEmpty(),
         input = fields.input.orEmpty().filter { it == "text" || it == "image" }.toSet(),
+        reasoningMode = fields.reasoning?.mode ?: "inherit",
+        reasoningLevels = fields.reasoning?.levels.orEmpty().toSet(),
     )
     val ids = remember(initial) { initial.keys.toList() }
     var drafts by remember(initial) { mutableStateOf(initial.mapValues { toDraft(it.value) }) }
@@ -4929,17 +4934,24 @@ private fun ModelAdvancedEditorSheet(
                 error = "模型 " + id + "：最大输出 token 必须是正数，例如 8192、64K 或 1M。"
                 return
             }
+            val reasoningLevels = MODEL_REASONING_LEVELS.filter { it in draft.reasoningLevels }
+            if (draft.reasoningMode == "custom" && reasoningLevels.none { it != "off" }) {
+                selectedId = id
+                error = "模型 " + id + "：自定义推理档位至少需要选择一个 Off 以外的档位。"
+                return
+            }
             output[id] = ModelAdvancedFields(
                 name = draft.name.trim().takeIf { it.isNotEmpty() },
                 contextWindow = context,
                 maxTokens = maxTokens,
                 input = draft.input.takeIf { it.isNotEmpty() }?.sorted(),
+                reasoning = ModelReasoningEfforts(draft.reasoningMode, reasoningLevels),
             )
         }
         onApply(output)
     }
 
-    Box(Modifier.fillMaxSize().background(p.scrim).padding(20.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(p.scrim).imePadding().padding(20.dp), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier.fillMaxWidth().widthIn(max = 400.dp).heightIn(max = 620.dp)
                 .clip(RoundedCornerShape(24.dp)).background(p.layer2)
@@ -4957,7 +4969,7 @@ private fun ModelAdvancedEditorSheet(
                 )
             }
             Spacer(Modifier.height(2.dp))
-            Text("逐模型设置显示名称、上下文/输出上限与输入类型；留空恢复提供商/目录默认，推理档位、兼容性等其余字段保持不变。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+            Text("逐模型设置显示名称、上下文/输出上限、输入类型与推理档位；留空恢复提供商/目录默认，兼容性等其余字段保持不变。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
             if (ids.isEmpty()) {
                 Spacer(Modifier.height(14.dp))
                 Text("请先在模型 ID 中填写至少一个模型。", color = p.textSecondary, fontSize = 13.sp)
@@ -4987,6 +4999,7 @@ private fun ModelAdvancedEditorSheet(
                 }
             }
             selected?.let { draft ->
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Spacer(Modifier.height(10.dp))
                 Text("显示名称（留空使用模型 ID）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(4.dp))
@@ -5044,6 +5057,66 @@ private fun ModelAdvancedEditorSheet(
                         }
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Text("推理档位（可选）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("inherit" to "继承默认", "disabled" to "关闭思考", "custom" to "自定义").forEach { (mode, label) ->
+                        val checked = draft.reasoningMode == mode
+                        Row(
+                            modifier = Modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(10.dp))
+                                .background(if (checked) p.selector else p.inputMajor)
+                                .border(1.dp, if (checked) p.accent else p.borderL2, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    updateSelected { current ->
+                                        current.copy(
+                                            reasoningMode = mode,
+                                            reasoningLevels = if (mode == "custom") current.reasoningLevels else emptySet(),
+                                        )
+                                    }
+                                }.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(label, color = if (checked) p.textPrimary else p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal)
+                        }
+                    }
+                }
+                if (draft.reasoningMode == "custom") {
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(listOf("off", "minimal", "low", "medium"), listOf("high", "xhigh", "max")).forEach { rowLevels ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                rowLevels.forEach { level ->
+                                    val checked = level in draft.reasoningLevels
+                                    Row(
+                                        modifier = Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(8.dp))
+                                            .background(if (checked) p.selector else p.inputMajor)
+                                            .border(1.dp, if (checked) p.accent else p.borderL2, RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                updateSelected { current ->
+                                                    current.copy(reasoningLevels = if (checked) current.reasoningLevels - level else current.reasoningLevels + level)
+                                                }
+                                            }.padding(horizontal = 7.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.size(14.dp).clip(RoundedCornerShape(4.dp))
+                                                .background(if (checked) p.accent else Color.Transparent)
+                                                .border(1.dp, if (checked) p.accent else p.borderL3, RoundedCornerShape(4.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (checked) Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.primaryButtonText, modifier = Modifier.size(10.dp))
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(level, color = p.textPrimary, fontSize = 12.sp, lineHeight = 18.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("API 参数值默认与档位名相同，Off 写为 null；自定义 API 值可在 Web 端调整。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                }
                 error?.let { message ->
                     Spacer(Modifier.height(8.dp))
                     Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
@@ -5072,6 +5145,7 @@ private fun ModelAdvancedEditorSheet(
                         fillWidth = true,
                         height = 40.dp,
                     )
+                }
                 }
             }
         }
