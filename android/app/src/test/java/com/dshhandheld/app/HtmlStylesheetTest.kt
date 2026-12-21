@@ -195,4 +195,37 @@ class HtmlStylesheetTest {
         assertTrue(loose.bold)
         assertEquals("center", loose.align)
     }
+
+    @Test
+    fun resolvesCssCustomPropertiesAndVarFallbacks() {
+        val vars = parseHtmlCssCustomProperties(
+            """ :root { --brand: #336699; --alias: var(--brand); --line: 1.8; } html { --bg: #abcdef; }
+            @media screen { :root { --brand: red; } }
+            p { --ignored: green; } """,
+        )
+        assertEquals("#336699", vars["--brand"])
+        assertEquals("var(--brand)", vars["--alias"])
+        assertEquals("#abcdef", vars["--bg"])
+        assertEquals("1.8", vars["--line"])
+        assertFalse(vars.containsKey("--ignored"))
+        assertEquals("color: #336699; background: #abcdef", resolveCssVariableValue("color: var(--alias); background: var(--bg)", vars))
+        assertEquals("color: #123456", resolveCssVariableValue("color: var(--missing, #123456)", vars))
+        assertEquals("color: ", resolveCssVariableValue("color: var(--missing)", vars))
+        val body = sanitizeHtmlPreview(
+            """<style>:root { --brand: #336699; --line: 1.8; } .root { color: var(--brand); } .x { font-weight: bold; } .y { color: var(--nope, #123456); }</style>
+            <p class="root">Root</p><p class="x">Bold</p><p class="y">Fallback</p>
+            <p class="x" style="color: var(--brand); line-height: var(--line)">Inline</p>""",
+        )!!
+        val paragraphs = body.select("p")
+        assertEquals(4, paragraphs.size)
+        assertEquals(0xFF336699.toInt(), parseHtmlStyleAttribute(paragraphs[0].attr("style")).color)
+        val bold = parseHtmlStyleAttribute(paragraphs[1].attr("style"))
+        assertTrue(bold.bold)
+        assertNull(bold.color)
+        assertEquals(0xFF123456.toInt(), parseHtmlStyleAttribute(paragraphs[2].attr("style")).color)
+        val inline = parseHtmlStyleAttribute(paragraphs[3].attr("style"))
+        assertTrue(inline.bold)
+        assertEquals(0xFF336699.toInt(), inline.color)
+        assertEquals(1.8f, inline.lineHeightMultiplier!!, 0.01f)
+    }
 }

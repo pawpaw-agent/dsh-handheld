@@ -181,22 +181,74 @@ internal fun parseHtmlStyleSheet(css: String): List<HtmlCssRule> {
     return rules
 }
 
-/** 将样式表中匹配各元素的声明按级联顺序前置到其 style 属性，原有内联声明保持在最后。 */
+/**
+ * 收集 :root / html 规则中的 CSS 自定义属性（--name: value）。
+ * 仅支持根级变量与 var(--name[, fallback]) 替换；不在选择器层做变量作用域/继承。
+ */
+internal fun parseHtmlCssCustomProperties(css: String): Map<String, String> {
+    val withoutComments = stripHtmlCssAtRulesAndComments(css)
+    val vars = LinkedHashMap<String, String>()
+    Regex("""([^{}]+)\{([^{}]*)\}""").findAll(withoutComments).forEach { match ->
+        val selectors = match.groupValues[1].split(',').map { it.trim().lowercase(Locale.ROOT) }
+        if (selectors.none { it == ":root" || it == "html" }) return@forEach
+        match.groupValues[2].split(';').forEach { declaration ->
+            val text = declaration.trim()
+            if (!text.startsWith("--")) return@forEach
+            val colon = text.indexOf(':')
+            if (colon <= 2) return@forEach
+            val name = text.substring(0, colon).trim()
+            val value = text.substring(colon + 1).trim()
+            if (Regex("""^--[A-Za-z0-9_-]+$""").matches(name) && value.isNotEmpty()) {
+                vars[name] = value
+            }
+        }
+    }
+    return vars
+}
+
+/** 把 value 中的 var(--name[, fallback]) 用根变量替换；递归解析别名，最多 6 层，缺失且无 fallback 时替换为空。 */
+internal fun resolveCssVariableValue(value: String, variables: Map<String, String>, depth: Int = 0): String {
+    if (depth > 6 || !value.contains("var(") || variables.isEmpty()) return value
+    val pattern = Regex("""var\(\s*(--[A-Za-z0-9_-]+)\s*(?:,\s*([^()]*))?\)""")
+    var out = value
+    var passes = 0
+    while (passes < 12) {
+        val match = pattern.find(out) ?: break
+        val name = match.groupValues[1]
+        val fallback = match.groupValues[2].trim()
+        val raw = variables[name]?.let { resolveCssVariableValue(it, variables, depth + 1) }
+        val replacement = when {
+            raw != null && raw.isNotBlank() && !raw.contains("var(") && raw != match.value -> raw
+            fallback.isNotEmpty() -> resolveCssVariableValue(fallback, variables, depth + 1)
+            else -> ""
+        }
+        out = out.replaceFirst(match.value, replacement)
+        passes++
+    }
+    return out
+}
+
+/** 将样式表中匹配各元素的声明按级联顺序前置到其 style 属性，原有内联声明保持在最后；同时解析 :root/html 自定义属性。 */
 internal fun applyHtmlStyleSheet(body: Element, css: String) {
+    val variables = parseHtmlCssCustomProperties(css)
     val rules = parseHtmlStyleSheet(css)
-    if (rules.isEmpty()) return
+    if (rules.isEmpty() && variables.isEmpty()) return
     for (element in body.allElements) {
         val matched = ArrayList<Pair<Int, HtmlCssRule>>()
         rules.forEach { rule ->
             val best = rule.selectors.filter { it.matches(element) }.maxOfOrNull { it.specificity }
             if (best != null) matched += best to rule
         }
-        if (matched.isEmpty()) continue
-        val declarations = matched.sortedWith(compareBy({ it.first }, { it.second.order }))
-            .joinToString("; ") { it.second.declarations.trim().trimEnd(';') }
-        if (declarations.isEmpty()) continue
         val existing = element.attr("style").trim()
-        element.attr("style", if (existing.isEmpty()) declarations else declarations + "; " + existing)
+        val resolvedExisting = if (existing.isEmpty()) existing else resolveCssVariableValue(existing, variables)
+        val declarations = matched.sortedWith(compareBy({ it.first }, { it.second.order }))
+            .joinToString("; ") { resolveCssVariableValue(it.second.declarations.trim().trimEnd(';'), variables) }
+        val combined = when {
+            declarations.isEmpty() -> resolvedExisting
+            resolvedExisting.isEmpty() -> declarations
+            else -> declarations + "; " + resolvedExisting
+        }
+        if (combined != element.attr("style")) element.attr("style", combined)
     }
 }
 
