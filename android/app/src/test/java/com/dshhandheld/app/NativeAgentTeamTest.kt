@@ -138,4 +138,15 @@ class NativeAgentTeamTest {
         assertEquals("父会话", mobileSessionParentTitle(parent.copy(title = "")))
         assertEquals("父会话", mobileSessionParentTitle(parent.copy(title = "p1")))
     }
+
+    @Test
+    fun formatsSubagentStopConfirmationAndErrors() {
+        assertEquals("将停止子会话「子A」当前正在进行的回合；会话与历史保留，不会归档。", subagentStopConfirmBody(" 子A ", "s1"))
+        assertEquals("将停止子会话「s1」当前正在进行的回合；会话与历史保留，不会归档。", subagentStopConfirmBody(" ", "s1"))
+        assertNull(parseSubagentStopError("""{"ok":true,"value":{"cancelled":true}}"""))
+        assertEquals("请求被拒绝", parseSubagentStopError("""{"ok":false,"error":{"code":"x","message":"请求被拒绝"}}"""))
+        assertEquals("停止请求被拒绝", parseSubagentStopError("""{"ok":false,"error":{}}"""))
+        assertEquals("停止响应格式异常", parseSubagentStopError("not-json"))
+        assertEquals("停止响应格式异常", parseSubagentStopError(""))
+    }
 }

@@ -765,6 +765,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                         isRootSession = shownSession.origin != "subagent",
                                         onClose = { rightTab = null },
                                         onOpenSubagent = { item -> selectSession(item) },
+                                        onToast = { showToast(it) },
                                     )
                                 }
                                 null -> Unit
