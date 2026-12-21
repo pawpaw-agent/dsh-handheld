@@ -109,4 +109,14 @@ class NativeTerminalAgentTest {
         assertTrue(parseTerminalHandBackEnvelope(null) is TerminalHandBackResult.Failure)
         assertTrue(parseTerminalHandBackEnvelope("not-json") is TerminalHandBackResult.Failure)
     }
+
+    @Test
+    fun autoOpensOnlyNewExternalTerminals() {
+        assertEquals(setOf("b"), terminalWatchAutoOpenIds(null, setOf("a", "b"), setOf("a"), emptySet()))
+        assertEquals(setOf("b"), terminalWatchAutoOpenIds(setOf("a"), setOf("a", "b"), setOf("a"), emptySet()))
+        assertTrue(terminalWatchAutoOpenIds(setOf("a", "b"), setOf("a", "b"), setOf("a"), emptySet()).isEmpty())
+        assertEquals(setOf("c"), terminalWatchAutoOpenIds(setOf("a"), setOf("a", "b", "c"), setOf("a"), setOf("b")))
+        assertTrue(terminalWatchAutoOpenIds(setOf("a"), setOf("a", "b"), setOf("a", "b"), emptySet()).isEmpty())
+        assertTrue(terminalWatchAutoOpenIds(null, emptySet(), emptySet(), emptySet()).isEmpty())
+    }
 }

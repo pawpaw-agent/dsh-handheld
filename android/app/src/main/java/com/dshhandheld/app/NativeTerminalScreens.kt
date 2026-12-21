@@ -211,6 +211,7 @@ internal fun NativeTerminalPanel(
     var shellMenuLoading by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<TerminalEngine?>(null) }
     var closingIds by remember { mutableStateOf(setOf<String>()) }
+    var locallyClosedIds by remember { mutableStateOf(setOf<String>()) }
     var ctrlArmed by remember { mutableStateOf(false) }
     var altArmed by remember { mutableStateOf(false) }
     var fieldValue by remember { mutableStateOf(TextFieldValue(TERM_INPUT_SENTINEL, TextRange(TERM_INPUT_SENTINEL.length))) }
@@ -280,6 +281,29 @@ internal fun NativeTerminalPanel(
                                         runCatching { engine.markMissingFromWatch() }
                                     }
                                 }
+                            }
+                            // 外部（Web/Agent）新建终端：watch 画面出现但本地没有 tab 时自动恢复 tab 并切换过去。
+                            locallyClosedIds = locallyClosedIds.intersect(ids)
+                            val externalNewIds = terminalWatchAutoOpenIds(
+                                previousIds = previous,
+                                currentIds = ids,
+                                openTabIds = tabs.map { it.terminalId }.toSet(),
+                                excludedIds = locallyClosedIds + closingIds,
+                            )
+                            for (newId in externalNewIds) {
+                                val info = infos.firstOrNull { it.id == newId } ?: continue
+                                val engine = TerminalEngine(
+                                    activity = activity,
+                                    sessionId = sessionId,
+                                    terminalId = info.id,
+                                    shellPath = info.shell.path.takeIf { it.isNotBlank() },
+                                    shellName = info.shellName,
+                                    initialInfo = info,
+                                    initialEnvironment = bootstrap.environment,
+                                )
+                                tabs.add(engine)
+                                activeId = engine.terminalId
+                                engine.start()
                             }
                             seen = ids
                             attempt = 0
@@ -481,6 +505,7 @@ internal fun NativeTerminalPanel(
             }
             closingIds = closingIds - engine.terminalId
             if (error == null) {
+                locallyClosedIds = locallyClosedIds + engine.terminalId
                 val index = tabs.indexOfFirst { it.terminalId == engine.terminalId }
                 val wasActive = activeId == engine.terminalId
                 tabs.remove(engine)
