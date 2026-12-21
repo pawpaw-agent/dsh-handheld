@@ -109,4 +109,25 @@ class NativeTerminalSelectionTest {
         assertNull(terminalUrlFromSelection("https://"))
         assertNull(terminalUrlFromSelection(""))
     }
+
+    @Test
+    fun computesClampsAndHitsSelectionHandles() {
+        assertEquals(9f, terminalSelectionHandleRadius(10f), 0.01f)
+        assertEquals(10.8f, terminalSelectionHandleRadius(30f), 0.01f)
+        val selection = TerminalSelection(TerminalCellPos(0, 1), TerminalCellPos(1, 3))
+        val (anchor, focus) = terminalSelectionHandlePoints(selection, 4f, 10f, 20f, 80f, 60f, 9f)
+        assertEquals(19f, anchor.x, 0.01f)
+        assertEquals(28.05f, anchor.y, 0.01f)
+        assertEquals(39f, focus.x, 0.01f)
+        assertEquals(48.05f, focus.y, 0.01f)
+        assertEquals(TerminalSelectionHandle.Anchor, terminalSelectionHandleAt(anchor.x + 15f, anchor.y + 5f, anchor, focus, 21.6f))
+        assertEquals(TerminalSelectionHandle.Focus, terminalSelectionHandleAt(focus.x, focus.y + 5f, anchor, focus, 21.6f))
+        assertNull(terminalSelectionHandleAt(70f, 55f, anchor, focus, 21.6f))
+        val edge = TerminalSelection(TerminalCellPos(1, 5), TerminalCellPos(1, 5))
+        val (edgeAnchor, edgeFocus) = terminalSelectionHandlePoints(edge, 4f, 10f, 20f, 60f, 50f, 9f)
+        assertEquals(51f, edgeAnchor.x, 0.01f)
+        assertEquals(41f, edgeAnchor.y, 0.01f)
+        assertEquals(edgeAnchor, edgeFocus)
+        assertEquals(TerminalSelectionHandle.Anchor, terminalSelectionHandleAt(51f, 41f, edgeAnchor, edgeFocus, 21.6f))
+    }
 }

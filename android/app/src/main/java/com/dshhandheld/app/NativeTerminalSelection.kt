@@ -2,6 +2,7 @@ package com.dshhandheld.app
 
 import com.termux.terminal.WcWidth
 import java.net.URI
+import kotlin.math.max
 
 /**
  * 终端文本选区（Termux 式长按选词/拖动/复制）：纯函数，便于 JVM 单测。
@@ -132,6 +133,51 @@ internal fun TerminalRenderSnapshot.wordSelectionAt(row: Int, col: Int): Termina
     return TerminalSelection(TerminalCellPos(r, left), TerminalCellPos(r, right)).normalized()
 }
 
+
+/** 终端选区两端手柄：Anchor 对应 selection.anchor，Focus 对应 selection.focus。 */
+internal enum class TerminalSelectionHandle { Anchor, Focus }
+
+internal data class TerminalHandlePoint(val x: Float, val y: Float)
+
+internal fun terminalSelectionHandleRadius(cellWidthPx: Float): Float = max(9f, cellWidthPx * 0.36f)
+
+/** 手柄点位于两端的单元格底边附近，并钳制在画布内；不改变选区 normalized 语义。 */
+internal fun terminalSelectionHandlePoints(
+    selection: TerminalSelection,
+    padPx: Float,
+    cellWidthPx: Float,
+    lineHeightPx: Float,
+    width: Float,
+    height: Float,
+    radius: Float,
+): Pair<TerminalHandlePoint, TerminalHandlePoint> {
+    fun pointFor(cell: TerminalCellPos): TerminalHandlePoint {
+        val rawX = padPx + (cell.col + 0.5f) * cellWidthPx
+        val rawY = padPx + (cell.row + 1) * lineHeightPx + radius * 0.45f
+        val maxX = max(radius, width - radius)
+        val maxY = max(radius, height - radius)
+        return TerminalHandlePoint(rawX.coerceIn(radius, maxX), rawY.coerceIn(radius, maxY))
+    }
+    return pointFor(selection.anchor) to pointFor(selection.focus)
+}
+
+/** 命中选择手柄；距离相同时优先 Anchor，半径外返回 null。 */
+internal fun terminalSelectionHandleAt(
+    x: Float,
+    y: Float,
+    anchor: TerminalHandlePoint,
+    focus: TerminalHandlePoint,
+    hitRadius: Float,
+): TerminalSelectionHandle? {
+    val anchorDistSq = (x - anchor.x) * (x - anchor.x) + (y - anchor.y) * (y - anchor.y)
+    val focusDistSq = (x - focus.x) * (x - focus.x) + (y - focus.y) * (y - focus.y)
+    val limit = hitRadius * hitRadius
+    return when {
+        anchorDistSq <= limit && anchorDistSq <= focusDistSq -> TerminalSelectionHandle.Anchor
+        focusDistSq <= limit -> TerminalSelectionHandle.Focus
+        else -> null
+    }
+}
 
 /** 从终端选区文本中提取一个可打开的 http(s) URL；去掉常见尾随标点/不成对括号，拒绝无 host 的地址。 */
 internal fun terminalUrlFromSelection(text: String): String? {
