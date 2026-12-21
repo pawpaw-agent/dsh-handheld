@@ -4450,6 +4450,7 @@ private fun CustomProviderAddOverlay(
     var discoverSelected by remember(editingRow?.provider) { mutableStateOf<Set<String>>(emptySet()) }
     var discoverSearch by remember(editingRow?.provider) { mutableStateOf("") }
     var discoverLoading by remember(editingRow?.provider) { mutableStateOf(false) }
+    var discoveredMeta by remember(editingRow?.provider) { mutableStateOf<Map<String, DiscoveredModel>>(emptyMap()) }
 
     BackHandler(onBack = { if (!busy) onDismiss() })
 
@@ -4482,9 +4483,9 @@ private fun CustomProviderAddOverlay(
                 val keyRef = row?.apiKeyEnv?.takeIf { it.isNotBlank() } ?: deriveCustomProviderKeyRef(normalizedRoute)
                 val profile = if (row != null) {
                     val existing = jsonAt(state.value(row.settingsNs), row.settingsPath) as? JSONObject
-                    mergeCustomProviderProfile(existing, input, keyRef)
+                    mergeCustomProviderProfile(existing, input, keyRef, discoveredMeta)
                 } else {
-                    customProviderProfile(input)
+                    customProviderProfile(input, discoveredMeta)
                 }
                 val ns = row?.settingsNs ?: CUSTOM_PROVIDER_NAMESPACE
                 val path = row?.settingsPath ?: listOf("providers", normalizedRoute)
@@ -4766,7 +4767,7 @@ private fun CustomProviderAddOverlay(
                         )
                         errors.models?.let { FieldErrorText(it) }
                         Spacer(Modifier.height(3.dp))
-                        Text("每行一个，也可用逗号分隔；每个模型只写入 id，其余参数使用路由默认值（详细模型配置可后续在 Web 端调整）。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        Text("每行一个，也可用逗号分隔；「获取可用模型」并更新列表时会把模型名称、上下文/输出上限与输入类型一并写入 models；推理档位、兼容性等其余高级配置仍可在 Web 端调整。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
 
                         failure?.takeIf { it.isNotBlank() }?.let { message ->
                             Spacer(Modifier.height(12.dp))
@@ -4822,6 +4823,9 @@ private fun CustomProviderAddOverlay(
                 onSearchChange = { discoverSearch = it },
                 onDismiss = { discoverOpen = false },
                 onApply = { ids ->
+                    val byId = discoveredModels.orEmpty().associateBy { it.id }
+                    val adopted = ids.mapNotNull { id -> byId[id]?.let { id to it } }.toMap()
+                    discoveredMeta = discoveredMeta + adopted
                     modelsText = ids.joinToString("\n")
                     errors = errors.copy(models = null)
                     failure = null

@@ -134,6 +134,7 @@ internal data class DiscoveredModel(
     val name: String? = null,
     val contextWindow: Long? = null,
     val maxTokens: Long? = null,
+    val inputModalities: List<String>? = null,
 )
 
 internal data class ModelDiscoveryOutcome(
@@ -158,12 +159,21 @@ internal fun parseModelDiscoveryEnvelope(raw: String?): ModelDiscoveryOutcome {
             val item = array.optJSONObject(i) ?: continue
             val id = item.optString("id").trim()
             if (id.isEmpty()) continue
+            val modalities = item.optJSONArray("inputModalities")?.let { arr ->
+                buildList {
+                    for (j in 0 until arr.length()) {
+                        val value = arr.optString(j).trim()
+                        if (value.isNotEmpty()) add(value)
+                    }
+                }.takeIf { it.isNotEmpty() }
+            }
             add(
                 DiscoveredModel(
                     id = id,
                     name = item.optString("name").trim().takeIf { it.isNotEmpty() },
                     contextWindow = item.optLong("contextWindow").takeIf { it > 0 },
                     maxTokens = item.optLong("maxTokens").takeIf { it > 0 },
+                    inputModalities = modalities,
                 ),
             )
         }
@@ -182,11 +192,24 @@ internal fun modelDiscoveryErrorMessage(code: String?, message: String?): String
     }
 }
 
+
+/** 将模型发现返回的元数据合并进 profile 条目；发现未提供的字段保留原高级配置。 */
+private fun applyDiscoveredModelMeta(item: JSONObject, meta: DiscoveredModel?) {
+    if (meta == null) return
+    meta.name?.takeIf { it.isNotBlank() }?.let { item.put("name", it) }
+    meta.contextWindow?.takeIf { it > 0 }?.let { item.put("contextWindow", it) }
+    meta.maxTokens?.takeIf { it > 0 }?.let { item.put("maxTokens", it) }
+    meta.inputModalities?.takeIf { it.isNotEmpty() }?.let { list ->
+        item.put("input", JSONArray(list))
+    }
+}
+
 /** 编辑现有 provider 时保留表单未暴露的高级字段（headers/retry/模型元数据等），仅按表单更新基础字段。 */
 internal fun mergeCustomProviderProfile(
     existing: JSONObject?,
     input: CustomProviderInput,
     keyRef: String = deriveCustomProviderKeyRef(input.route),
+    modelMeta: Map<String, DiscoveredModel> = emptyMap(),
 ): JSONObject {
     val profile = existing?.let { JSONObject(it.toString()) } ?: JSONObject()
     val displayName = input.displayName.trim()
@@ -204,6 +227,7 @@ internal fun mergeCustomProviderProfile(
     parseCustomProviderModelIds(input.modelsText).forEach { id ->
         val item = oldById[id]?.let { JSONObject(it.toString()) } ?: JSONObject()
         item.put("id", id)
+        applyDiscoveredModelMeta(item, modelMeta[id])
         models.put(item)
     }
     profile.put("models", models)
@@ -229,7 +253,10 @@ internal fun customProviderInputFromProfile(route: String, profile: JSONObject?)
     )
 }
 
-internal fun customProviderProfile(input: CustomProviderInput): JSONObject {
+internal fun customProviderProfile(
+    input: CustomProviderInput,
+    modelMeta: Map<String, DiscoveredModel> = emptyMap(),
+): JSONObject {
     val route = input.route.trim()
     val displayName = input.displayName.trim()
     val key = input.apiKey.trim()
@@ -239,7 +266,11 @@ internal fun customProviderProfile(input: CustomProviderInput): JSONObject {
     profile.put("api", input.protocol)
     profile.put("baseURL", input.baseUrl.trim())
     val models = JSONArray()
-    parseCustomProviderModelIds(input.modelsText).forEach { id -> models.put(JSONObject().put("id", id)) }
+    parseCustomProviderModelIds(input.modelsText).forEach { id ->
+        val item = JSONObject().put("id", id)
+        applyDiscoveredModelMeta(item, modelMeta[id])
+        models.put(item)
+    }
     profile.put("models", models)
     return profile
 }
