@@ -238,6 +238,9 @@ internal fun NativeSessionDrawer(
     onOpenAutomation: () -> Unit,
     onOpenSettings: () -> Unit,
     onSessionsChanged: () -> Unit,
+    unreadIds: Set<String> = emptySet(),
+    unreadFailedIds: Set<String> = emptySet(),
+    onMarkUnread: (String) -> Unit = {},
     automationActive: Boolean = false,
 ) {
     val palette = LocalDshPalette.current
@@ -1438,6 +1441,8 @@ internal fun NativeSessionDrawer(
                                         archived = entry.archived,
                                         pinned = entry.pinned,
                                         selected = entry.selected,
+                                        unread = entry.item.sessionId in unreadIds,
+                                        unreadFailed = entry.item.sessionId in unreadFailedIds,
                                         menuOpen = menuSessionId == entry.item.sessionId,
                                         canMoveUp = canMoveUp,
                                         canMoveDown = canMoveDown,
@@ -1465,7 +1470,7 @@ internal fun NativeSessionDrawer(
                                         renameError = null
                                         renameBusy = false
                                     },
-                                    onMarkUnread = { menuSessionId = null; showMessage("标为未读功能暂未开放") },
+                                        onMarkUnread = { menuSessionId = null; onMarkUnread(entry.item.sessionId) },
                                         onFork = { menuSessionId = null; requestFork(entry.item.sessionId) },
                                         onCopyId = { menuSessionId = null; copySessionId(entry.item.sessionId) },
                                     )
@@ -2381,6 +2386,8 @@ private fun DrawerSessionRow(
     archived: Boolean,
     pinned: Boolean,
     selected: Boolean,
+    unread: Boolean = false,
+    unreadFailed: Boolean = false,
     menuOpen: Boolean,
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
@@ -2432,6 +2439,10 @@ private fun DrawerSessionRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (unread) {
+                Spacer(Modifier.width(4.dp))
+                Box(Modifier.size(7.dp).clip(CircleShape).background(if (unreadFailed) palette.error else palette.accent))
+            }
             if (!item.blank) {
                 Box {
                     DrawerIconButton(

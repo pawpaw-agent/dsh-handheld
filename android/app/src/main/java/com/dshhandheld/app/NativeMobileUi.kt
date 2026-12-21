@@ -326,6 +326,8 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     var refreshKey by remember { mutableIntStateOf(0) }
     var selectedSession by remember { mutableStateOf<NativeSessionItem?>(null) }
     var subagentParent by remember { mutableStateOf<NativeSessionItem?>(null) }
+    var sessionReadStates by remember { mutableStateOf<Map<String, SessionReadState>>(emptyMap()) }
+    var autoReadAcked by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var modelChoice by remember { mutableStateOf<MobileModelChoice?>(null) }
     var permissionChoice by remember { mutableStateOf("") }
     var presetChoice by remember { mutableStateOf("ptc") }
@@ -448,10 +450,18 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             }
         }
     }
+    // 会话未读状态流（sessionStatus/follow）：baseline 全量替换，changed 单项更新。
+    LaunchedEffect(activity.clientGeneration) {
+        followSessionReadStatus(activity) { frame ->
+            sessionReadStates = applySessionStatusFrame(sessionReadStates, frame)
+        }
+    }
     // 从后台回到前台时补拉一次快照，补齐后台/事件流断开期间漏掉的会话状态。
     var firstResume by remember { mutableStateOf(true) }
+    var appResumed by remember { mutableStateOf(activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     DisposableEffect(activity) {
         val observer = LifecycleEventObserver { _, event ->
+            appResumed = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (firstResume) firstResume = false else refresh()
             }
@@ -460,11 +470,65 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         onDispose { activity.lifecycle.removeObserver(observer) }
     }
     fun showToast(message: String) { toast = message }
+    fun markSessionUnread(sessionId: String) {
+        val previous = sessionReadStates[sessionId]
+        if (previous != null) {
+            sessionReadStates = sessionReadStates + (sessionId to previous.copy(manualUnread = true))
+        }
+        scope.launch {
+            val error = withContext(Dispatchers.IO) {
+                runCatching {
+                    parseSessionMarkEnvelope(
+                        activity.rpcEnvelopeRaw("sessionStatus/mark", sessionReadActionArgs(sessionId, "unread").toString()),
+                    )
+                }.getOrElse { it.message ?: it.javaClass.simpleName }
+            }
+            if (error != null) {
+                if (previous != null) sessionReadStates = sessionReadStates + (sessionId to previous)
+                showToast("标记未读失败：$error")
+            }
+        }
+    }
+    fun markSessionRead(sessionId: String, completedTurn: Int? = null, showErrors: Boolean = false) {
+        val state = sessionReadStates[sessionId] ?: return
+        if (!state.unread) return
+        val through = completedTurn ?: state.completedTurn
+        autoReadAcked = autoReadAcked + (sessionId to state.completedTurn)
+        sessionReadStates = sessionReadStates + (
+            sessionId to state.copy(
+                manualUnread = false,
+                readTurn = maxOf(state.readTurn, minOf(through, state.completedTurn)),
+            )
+        )
+        scope.launch {
+            val error = withContext(Dispatchers.IO) {
+                runCatching {
+                    parseSessionMarkEnvelope(
+                        activity.rpcEnvelopeRaw("sessionStatus/mark", sessionReadActionArgs(sessionId, "read", through).toString()),
+                    )
+                }.getOrElse { it.message ?: it.javaClass.simpleName }
+            }
+            if (error != null) {
+                sessionReadStates = sessionReadStates + (sessionId to state)
+                if (showErrors) showToast("标记已读失败：$error")
+            }
+        }
+    }
     fun selectSession(item: NativeSessionItem) {
         selectedSession = item
         drawerOpen = false
         rightTab = null
         jobsOpen = false
+        markSessionRead(item.sessionId)
+    }
+    // 当前选中会话且应用在前台：新完成轮次自动标记已读；manualUnread 保留给下次显式打开或菜单处理。
+    LaunchedEffect(selectedSession?.sessionId, sessionReadStates, appResumed) {
+        if (!appResumed) return@LaunchedEffect
+        val sessionId = selectedSession?.sessionId ?: return@LaunchedEffect
+        val state = sessionReadStates[sessionId] ?: return@LaunchedEffect
+        if (state.manualUnread || state.completedTurn <= state.readTurn) return@LaunchedEffect
+        if (autoReadAcked[sessionId] == state.completedTurn) return@LaunchedEffect
+        markSessionRead(sessionId, state.completedTurn)
     }
 
     // 任务完成通知点击直达：DshApp 暂存会话 id，原生页加载完会话后选中它（子智能体会话也能打开）。
@@ -483,12 +547,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             }
             target = loaded?.firstOrNull { it.sessionId == sessionId }
         }
-        if (target != null) {
-            selectedSession = target
-            drawerOpen = false
-            rightTab = null
-            jobsOpen = false
-        } else {
+        if (target != null) selectSession(target) else {
             toast = "未找到通知对应的会话"
         }
         pendingNotificationSessionId = null
@@ -630,10 +689,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                         val item = loaded?.let { findForkedSession(it, childId) }
                                         if (item != null) {
                                             sessions = loaded
-                                            selectedSession = item
-                                            drawerOpen = false
-                                            rightTab = null
-                                            jobsOpen = false
+                                            selectSession(item)
                                         } else {
                                             // 事件流/列表尚未包含子会话：退回刷新，稍后可在侧栏选择。
                                             refresh()
@@ -708,12 +764,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                         sessionId = shownSession.sessionId,
                                         isRootSession = shownSession.origin != "subagent",
                                         onClose = { rightTab = null },
-                                        onOpenSubagent = { item ->
-                                            selectedSession = item
-                                            rightTab = null
-                                            drawerOpen = false
-                                            jobsOpen = false
-                                        },
+                                        onOpenSubagent = { item -> selectSession(item) },
                                     )
                                 }
                                 null -> Unit
@@ -745,6 +796,9 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                             onOpenAutomation = { drawerOpen = false; automationOpen = true },
                             onOpenSettings = { drawerOpen = false; settingsOpen = true },
                             onSessionsChanged = { refresh() },
+                            unreadIds = sessionUnreadIds(sessionReadStates),
+                            unreadFailedIds = sessionUnreadFailedIds(sessionReadStates),
+                            onMarkUnread = { id -> markSessionUnread(id) },
                         )
                     }
                 }
