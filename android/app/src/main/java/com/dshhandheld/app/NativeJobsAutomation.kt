@@ -1956,6 +1956,16 @@ internal fun appendScheduleHistory(
 ): List<NativeScheduleHistoryRecord> = existing + older
 
 
+/** 自动化任务实时轮询结果：无变化 / 外部更新需刷新 / 任务已不存在。 */
+internal enum class AutomationLivePollOutcome { UNCHANGED, REFRESH, MISSING }
+
+internal fun automationLivePollOutcome(currentUpdatedAt: String?, remoteFound: Boolean, remoteUpdatedAt: String?): AutomationLivePollOutcome =
+    when {
+        !remoteFound -> AutomationLivePollOutcome.MISSING
+        currentUpdatedAt == remoteUpdatedAt -> AutomationLivePollOutcome.UNCHANGED
+        else -> AutomationLivePollOutcome.REFRESH
+    }
+
 /** schedule/deliveryLimits 返回的新会话最小运行间隔（秒）。 */
 internal data class ScheduleDeliveryLimits(val newSessionIntervalSeconds: Int)
 
@@ -2279,6 +2289,17 @@ internal fun NativeAutomationScreen(
             loadError = t.message ?: t.javaClass.simpleName
         } finally {
             loading = false
+        }
+    }
+    LaunchedEffect(detailOpen, activity.clientGeneration) {
+        if (detailOpen) return@LaunchedEffect
+        while (isActive) {
+            delay(5_000)
+            val list = withContext(Dispatchers.IO) {
+                runCatching { loadScheduleCatalog(activity) }.getOrNull()
+            } ?: continue
+            catalog = list
+            loadError = null
         }
     }
     LaunchedEffect(catalog, selectedId) {
@@ -2811,6 +2832,43 @@ private fun AutoTaskDetail(
         else -> ""
     }
     val saveEnabled = !busy && if (isNew) dirty && draft.title.isNotBlank() && draft.prompt.isNotBlank() else dirty
+
+    LaunchedEffect(taskKey, activity.clientGeneration) {
+        if (isNew) return@LaunchedEffect
+        while (isActive) {
+            delay(5_000)
+            if (busy) continue
+            val checkedBase = base ?: continue
+            if (draftDirty(draft, draftFromEntry(checkedBase))) continue
+            val list = withContext(Dispatchers.IO) {
+                runCatching { loadScheduleCatalog(activity) }.getOrNull()
+            } ?: continue
+            if (busy) continue
+            val latestBase = base ?: continue
+            if (latestBase.id != checkedBase.id || latestBase.updatedAt != checkedBase.updatedAt) continue
+            if (draftDirty(draft, draftFromEntry(latestBase))) continue
+            val remote = list.firstOrNull { it.id == latestBase.id }
+            when (automationLivePollOutcome(latestBase.updatedAt, remote != null, remote?.updatedAt)) {
+                AutomationLivePollOutcome.UNCHANGED -> Unit
+                AutomationLivePollOutcome.MISSING -> {
+                    missing = true
+                    conflict = false
+                    formError = "任务已不存在（可能在其他端被删除）"
+                }
+                AutomationLivePollOutcome.REFRESH -> {
+                    if (remote != null) {
+                        base = remote
+                        draft = draftFromEntry(remote)
+                        missing = false
+                        conflict = false
+                        formError = null
+                        onUpdated(remote)
+                        onToast("已同步其他端的任务更新")
+                    }
+                }
+            }
+        }
+    }
 
     fun clearError() {
         formError = null
