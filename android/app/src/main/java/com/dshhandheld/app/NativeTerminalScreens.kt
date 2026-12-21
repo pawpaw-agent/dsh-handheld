@@ -1301,6 +1301,20 @@ private fun TerminalTabBody(
                         },
                         onSelectionStart = { row, col -> beginSelection(row, col) },
                         onSelectionExtend = { row, col -> extendSelection(row, col) },
+                        onSelectionHandleDrag = { handle, row, col ->
+                            val current = selection
+                            if (current != null) {
+                                val pointer = TerminalCellPos(row, col)
+                                selection = if (handle == TerminalSelectionHandle.Anchor) {
+                                    TerminalSelection(pointer, current.focus)
+                                } else {
+                                    TerminalSelection(current.anchor, pointer)
+                                }
+                                selectionBase = null
+                                selectionVersion = renderVersion
+                                copyHint = null
+                            }
+                        },
                         onScrollByLines = { delta ->
                             if (delta != 0) {
                                 flingJob?.cancel()
@@ -1546,6 +1560,7 @@ private fun TerminalSurface(
     onTapTerminal: () -> Unit,
     onSelectionStart: (Int, Int) -> Unit,
     onSelectionExtend: (Int, Int) -> Unit,
+    onSelectionHandleDrag: (TerminalSelectionHandle, Int, Int) -> Unit,
     onScrollByLines: (Int) -> Unit,
     onFling: (Float) -> Unit,
     onFontZoom: (Float) -> Unit,
@@ -1553,6 +1568,8 @@ private fun TerminalSurface(
 ) {
     val p = LocalDshPalette.current
     val currentFontZoom by rememberUpdatedState(onFontZoom)
+    val currentSelection by rememberUpdatedState(selection)
+    val currentSelectionHandleDrag by rememberUpdatedState(onSelectionHandleDrag)
     val version by engine.renderVersion.collectAsState()
     val textPaint = remember(metrics) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1582,6 +1599,40 @@ private fun TerminalSurface(
     }
     Canvas(
         modifier = modifier.background(p.bgBase)
+            .pointerInput(engine, metrics, scroll, palette) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val activeSelection = currentSelection ?: return@awaitEachGesture
+                    val snap = engine.snapshot(palette, scroll)
+                    val radius = terminalSelectionHandleRadius(metrics.cellWidthPx)
+                    val (anchorPoint, focusPoint) = terminalSelectionHandlePoints(
+                        activeSelection,
+                        metrics.padPx,
+                        metrics.cellWidthPx,
+                        metrics.lineHeightPx,
+                        size.width.toFloat(),
+                        size.height.toFloat(),
+                        radius,
+                    )
+                    val handle = terminalSelectionHandleAt(
+                        down.position.x,
+                        down.position.y,
+                        anchorPoint,
+                        focusPoint,
+                        radius * 2.4f,
+                    ) ?: return@awaitEachGesture
+                    down.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        cellAt(change.position)?.let { (row, col) ->
+                            currentSelectionHandleDrag(handle, row, col)
+                        }
+                        change.consume()
+                    }
+                }
+            }
             .pointerInput(engine, metrics, scroll) {
                 detectTapGestures(
                     onTap = {
@@ -1726,6 +1777,28 @@ private fun TerminalSurface(
                         canvas.drawText(glyph, left, top + metrics.baselineOffsetPx, textPaint)
                     }
                 }
+            }
+        }
+        if (selection != null) {
+            val handleRadius = terminalSelectionHandleRadius(cellW)
+            val (anchorPoint, focusPoint) = terminalSelectionHandlePoints(
+                selection,
+                pad,
+                cellW,
+                lineH,
+                size.width,
+                size.height,
+                handleRadius,
+            )
+            val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.White.toArgb() }
+            val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = max(2f, handleRadius * 0.28f)
+                color = p.accent.toArgb()
+            }
+            for (point in listOf(anchorPoint, focusPoint)) {
+                canvas.drawCircle(point.x, point.y, handleRadius, handleFill)
+                canvas.drawCircle(point.x, point.y, handleRadius, handleStroke)
             }
         }
         canvas.restore()
