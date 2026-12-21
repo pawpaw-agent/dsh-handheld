@@ -83,6 +83,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -1066,6 +1067,7 @@ private fun TerminalTabBody(
     val missing = ui.issue == TerminalIssue.MissingTerminal
     val status = terminalStatus(ui)
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     var scroll by remember(engine.terminalId) { mutableIntStateOf(0) }
     var selection by remember(engine.terminalId) { mutableStateOf<TerminalSelection?>(null) }
@@ -1313,8 +1315,16 @@ private fun TerminalTabBody(
                         modifier = Modifier.fillMaxSize(),
                     )
                     selection?.let { current ->
+                        val selectedUrl = remember(current, renderVersion, scroll) {
+                            terminalUrlFromSelection(engine.snapshot(renderPalette, scroll).selectedText(current))
+                        }
                         TerminalSelectionBar(
                             modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                            url = selectedUrl,
+                            onOpenUrl = { link ->
+                                val opened = runCatching { uriHandler.openUri(link) }
+                                copyHint = if (opened.isSuccess) "已打开链接" else "无法打开链接"
+                            },
                             onCopy = { copySelection(current) },
                             onPaste = {
                                 selection = null
@@ -1747,6 +1757,8 @@ private fun TerminalSelectionBar(
     onSelectAll: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    url: String? = null,
+    onOpenUrl: (String) -> Unit = {},
 ) {
     val p = LocalDshPalette.current
     Row(
@@ -1755,6 +1767,9 @@ private fun TerminalSelectionBar(
             .padding(horizontal = 2.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        url?.let { link ->
+            SelectionAction("打开链接", "terminal-open-url") { onOpenUrl(link) }
+        }
         SelectionAction("复制", "terminal-copy", onCopy)
         SelectionAction("粘贴", "terminal-paste", onPaste)
         SelectionAction("全选", "terminal-select-all", onSelectAll)
