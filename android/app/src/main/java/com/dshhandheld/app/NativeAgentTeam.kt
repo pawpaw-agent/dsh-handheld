@@ -40,6 +40,19 @@ internal data class NativeAgentTeamSnapshot(
     val subagents: List<NativeSubagentCatalogEntry>,
 )
 
+/** 子智能体创建时间相对文案；无 createdAt 返回空串，未来时间按刚刚处理。 */
+internal fun subagentAgeLabel(createdAt: Long, nowMillis: Long): String {
+    if (createdAt <= 0L) return ""
+    val delta = (nowMillis - createdAt).coerceAtLeast(0L)
+    val minutes = delta / 60_000L
+    return when {
+        minutes < 1L -> "刚刚创建"
+        minutes < 60L -> "创建于 " + minutes + " 分钟前"
+        minutes < 24L * 60L -> "创建于 " + (minutes / 60L) + " 小时前"
+        else -> "创建于 " + (minutes / (24L * 60L)) + " 天前"
+    }
+}
+
 /** 停止子智能体确认框正文：优先显示子会话标题，空标题回退 sessionId。 */
 internal fun subagentStopConfirmBody(title: String, sessionId: String): String =
     "将停止子会话「" + title.trim().ifBlank { sessionId.trim() } + "」当前正在进行的回合；会话与历史保留，不会归档。"

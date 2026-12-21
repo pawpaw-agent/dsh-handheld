@@ -149,4 +149,18 @@ class NativeAgentTeamTest {
         assertEquals("停止响应格式异常", parseSubagentStopError("not-json"))
         assertEquals("停止响应格式异常", parseSubagentStopError(""))
     }
+
+    @Test
+    fun formatsSubagentCreatedAgeLabels() {
+        assertEquals("", subagentAgeLabel(0L, 1000L))
+        assertEquals("刚刚创建", subagentAgeLabel(10_000L, 20_000L))
+        assertEquals("刚刚创建", subagentAgeLabel(10_000L, 50_000L))
+        assertEquals("创建于 1 分钟前", subagentAgeLabel(1_000L, 61_000L))
+        assertEquals("创建于 5 分钟前", subagentAgeLabel(1_000L, 301_000L))
+        assertEquals("创建于 1 小时前", subagentAgeLabel(1_000L, 3_601_000L))
+        assertEquals("创建于 2 小时前", subagentAgeLabel(1_000L, 7_201_000L + 59L * 60_000L))
+        assertEquals("创建于 1 天前", subagentAgeLabel(1_000L, 1000L + 24L * 3_600_000L))
+        assertEquals("创建于 2 天前", subagentAgeLabel(1_000L, 2000L + 2L * 24L * 3_600_000L))
+        assertEquals("刚刚创建", subagentAgeLabel(20_000L, 10_000L))
+    }
 }
