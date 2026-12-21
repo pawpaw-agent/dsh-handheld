@@ -7,9 +7,11 @@ import java.util.Locale
  * HTML 预览的安全样式表子集（无 JS/CSS 引擎）：
  *  - 选择器：标签 / .class / #id 连写复合，以及后代（空格）、直接子代（>）、相邻兄弟（+）、通用兄弟（~）组合；
  *    支持结构伪类 :first-child / :last-child / :only-child / :empty 与 :first-of-type / :last-of-type / :only-of-type，
- *    以及函数伪类 :nth-child() / :nth-last-child() / :nth-of-type() / :nth-last-of-type()、简单 :not(...)（仅简单复合选择器，可逗号列表）；
+ *    以及函数伪类 :nth-child() / :nth-last-child() / :nth-of-type() / :nth-last-of-type()、简单 :not(...) / :is(...) / :where(...)（仅简单复合选择器，可逗号列表）；
+ *    specificity：:where 为 0，:is/:not 取内部选择器最高 specificity，其余伪类按 class 计 10 分；
+ *  - 不支持其他伪类（如 :hover / :has）；
  *    支持属性选择器 [attr]、[attr=value]、[attr~=value]、[attr|=value]、[attr^=value]、[attr$=value]、[attr*=value] 与 i/s 大小写标志；
- *  - 不支持其他伪类（如 :hover / :has）、通配符（*）、属性选择器中的未支持操作符与 @media 等 at-rule；
+ *  - 不支持通配符（*）、属性选择器中的未支持操作符与 @media 等 at-rule；
  *  - 声明文本仅由 parseHtmlStyleAttribute 消费白名单属性（颜色/背景/粗斜体/下划线/删除线/对齐），
  *    其余声明保留在 style 属性中但不执行（url()/expression()/var() 均被忽略）；
  *  - 级联：按 specificity 升序、同权重按出现顺序拼接（伪类按 class 计 10 分）；原有内联 style 最后覆盖；
@@ -116,13 +118,21 @@ internal data class HtmlCssCompound(
                 "nth-of-type" -> parseHtmlCssNthFormula(pseudo.argument)?.let { matchesHtmlCssNth(typeIndex + 1, it) } ?: false
                 "nth-last-of-type" -> parseHtmlCssNthFormula(pseudo.argument)?.let { matchesHtmlCssNth(typeSize - typeIndex, it) } ?: false
                 "not" -> pseudo.inner.none { it.matches(element) }
+                "is", "where" -> pseudo.inner.any { it.matches(element) }
                 else -> false
             }
         }
     }
 
+    private fun pseudoSpecificity(pseudo: HtmlCssPseudo): Int = when (pseudo.name) {
+        "where" -> 0
+        "is", "not" -> pseudo.inner.maxOfOrNull { it.specificity } ?: 0
+        else -> 10
+    }
+
     val specificity: Int
-        get() = (if (id != null) 100 else 0) + (classes.size + pseudos.size + attributes.size) * 10 + (if (tag != null) 1 else 0)
+        get() = (if (id != null) 100 else 0) + (classes.size + attributes.size) * 10 +
+            pseudos.sumOf { pseudoSpecificity(it) } + (if (tag != null) 1 else 0)
 }
 
 /** combinatorFromPrev: null（首个复合选择器）、" "（后代）或 ">"（直接子代）。 */
@@ -288,8 +298,8 @@ private fun parseHtmlCssPseudoList(text: String, allowNot: Boolean): List<HtmlCs
             if (j >= text.length || depth != 0) return null
             val arg = text.substring(i + 1, j).trim()
             when (name) {
-                "not" -> {
-                    if (!allowNot) return null
+                "not", "is", "where" -> {
+                    if (name == "not" && !allowNot) return null
                     val pieces = splitCssTopLevelCommas(arg) ?: return null
                     if (pieces.isEmpty()) return null
                     val inner = pieces.map { piece ->
@@ -297,7 +307,7 @@ private fun parseHtmlCssPseudoList(text: String, allowNot: Boolean): List<HtmlCs
                         if (trimmed.isEmpty()) return null
                         parseHtmlCssCompound(trimmed, allowNot = false) ?: return null
                     }
-                    out += HtmlCssPseudo(name = "not", inner = inner)
+                    out += HtmlCssPseudo(name = name, inner = inner)
                 }
                 "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type" -> {
                     if (parseHtmlCssNthFormula(arg) == null) return null
