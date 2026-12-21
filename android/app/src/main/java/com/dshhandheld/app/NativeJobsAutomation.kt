@@ -1234,6 +1234,67 @@ private fun AutoSearchField(
 }
 
 @Composable
+private fun AutoRecommendDialog(
+    onPick: (ScheduleRecommendation) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    AutoDialog(title = "推荐任务", onDismiss = onDismiss) {
+        Text(
+            "选择后会在新会话中发送对应需求，由智能体按模板创建任务；可再按需微调。",
+            color = p.textTertiary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+            items(SCHEDULE_RECOMMENDATIONS, key = { it.title }) { recommendation ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(12.dp))
+                        .clickable { onPick(recommendation) }.padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(Modifier.size(18.dp).padding(top = 2.dp), contentAlignment = Alignment.TopStart) {
+                        Icon(
+                            painterResource(R.drawable.lucide_ic_sparkle),
+                            contentDescription = null,
+                            tint = p.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                recommendation.title,
+                                color = p.textPrimary,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(recommendation.schedule, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1)
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            recommendation.description,
+                            color = p.textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AutoDialog(
     title: String,
     onDismiss: () -> Unit,
@@ -2159,6 +2220,7 @@ internal fun NativeAutomationScreen(
     var selectedId by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
     var createMenu by remember { mutableStateOf(false) }
+    var recommendOpen by remember { mutableStateOf(false) }
     var sessionBusy by remember { mutableStateOf(false) }
     var clearingEnded by remember { mutableStateOf(false) }
     var clearEndedConfirm by remember { mutableStateOf(false) }
@@ -2212,14 +2274,14 @@ internal fun NativeAutomationScreen(
         catalog = if (exists) current.map { if (it.id == entry.id) entry else it } else listOf(entry) + current
     }
 
-    fun openInSession() {
+    fun openInSession(prompt: String = "请根据需求创建一个自动化任务。") {
         if (sessionBusy) return
         sessionBusy = true
         scope.launch {
             try {
                 val sid = withContext(Dispatchers.IO) {
                     val created = activity.createSession(null)
-                    runCatching { activity.sendPrompt(created, "请根据需求创建一个自动化任务。") }
+                    runCatching { activity.sendPrompt(created, prompt) }
                     created
                 }
                 onOpenSession(sid)
@@ -2487,6 +2549,16 @@ internal fun NativeAutomationScreen(
                     )
                     Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL2))
                     AutoMenuItem(
+                        iconRes = R.drawable.lucide_ic_sparkle,
+                        title = "推荐任务",
+                        subtitle = "从常用自动化模板开始",
+                        onClick = {
+                            createMenu = false
+                            recommendOpen = true
+                        },
+                    )
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL2))
+                    AutoMenuItem(
                         iconRes = R.drawable.lucide_ic_pencil,
                         title = "手动创建",
                         subtitle = "填写表单直接创建任务",
@@ -2498,6 +2570,16 @@ internal fun NativeAutomationScreen(
                     )
                 }
             }
+        }
+
+        if (recommendOpen) {
+            AutoRecommendDialog(
+                onPick = { recommendation ->
+                    recommendOpen = false
+                    openInSession(recommendation.prompt)
+                },
+                onDismiss = { recommendOpen = false },
+            )
         }
 
         if (clearEndedConfirm) {
