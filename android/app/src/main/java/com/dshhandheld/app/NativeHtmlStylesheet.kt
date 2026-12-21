@@ -7,7 +7,8 @@ import java.util.Locale
  * HTML 预览的安全样式表子集（无 JS/CSS 引擎）：
  *  - 选择器：标签 / .class / #id 连写复合，以及后代（空格）、直接子代（>）、相邻兄弟（+）、通用兄弟（~）组合；
  *    支持结构伪类 :first-child / :last-child / :only-child / :empty；
- *  - 不支持其他伪类（含函数伪类）、属性（[]）、通配符（*）与 @media 等 at-rule；
+ *    支持属性选择器 [attr]、[attr=value]、[attr~=value]、[attr|=value]、[attr^=value]、[attr$=value]、[attr*=value] 与 i/s 大小写标志；
+ *  - 不支持其他伪类（含函数伪类）、通配符（*）、属性选择器中的未支持操作符与 @media 等 at-rule；
  *  - 声明文本仅由 parseHtmlStyleAttribute 消费白名单属性（颜色/背景/粗斜体/下划线/删除线/对齐），
  *    其余声明保留在 style 属性中但不执行（url()/expression()/var() 均被忽略）；
  *  - 级联：按 specificity 升序、同权重按出现顺序拼接（伪类按 class 计 10 分）；原有内联 style 最后覆盖；
@@ -15,11 +16,19 @@ import java.util.Locale
  *    （background 不继承；子级自身声明覆盖继承值）。
  */
 
+internal data class HtmlCssAttribute(
+    val name: String,
+    val operator: String? = null,
+    val value: String? = null,
+    val caseInsensitive: Boolean = false,
+)
+
 internal data class HtmlCssCompound(
     val tag: String?,
     val id: String?,
     val classes: List<String>,
     val pseudos: List<String> = emptyList(),
+    val attributes: List<HtmlCssAttribute> = emptyList(),
 ) {
     fun matches(element: Element): Boolean {
         if (tag != null && element.tagName().lowercase() != tag) return false
@@ -29,7 +38,26 @@ internal data class HtmlCssCompound(
             if (!classes.all { it in present }) return false
         }
         if (pseudos.isNotEmpty() && !matchesPseudos(element)) return false
+        if (attributes.isNotEmpty() && !matchesAttributes(element)) return false
         return true
+    }
+
+    private fun matchesAttributes(element: Element): Boolean = attributes.all { attr ->
+        if (!element.hasAttr(attr.name)) return@all false
+        val operator = attr.operator ?: return@all true
+        val expected = attr.value.orEmpty()
+        val rawActual = element.attr(attr.name)
+        val actual = if (attr.caseInsensitive) rawActual.lowercase(Locale.ROOT) else rawActual
+        val wanted = if (attr.caseInsensitive) expected.lowercase(Locale.ROOT) else expected
+        when (operator) {
+            "=" -> actual == wanted
+            "~=" -> wanted.isNotEmpty() && actual.split(Regex("\\s+")).any { it == wanted }
+            "|=" -> wanted.isNotEmpty() && (actual == wanted || actual.startsWith(wanted + "-"))
+            "^=" -> wanted.isNotEmpty() && actual.startsWith(wanted)
+            "$=" -> wanted.isNotEmpty() && actual.endsWith(wanted)
+            "*=" -> wanted.isNotEmpty() && actual.contains(wanted)
+            else -> false
+        }
     }
 
     private fun matchesPseudos(element: Element): Boolean {
@@ -47,7 +75,7 @@ internal data class HtmlCssCompound(
     }
 
     val specificity: Int
-        get() = (if (id != null) 100 else 0) + (classes.size + pseudos.size) * 10 + (if (tag != null) 1 else 0)
+        get() = (if (id != null) 100 else 0) + (classes.size + pseudos.size + attributes.size) * 10 + (if (tag != null) 1 else 0)
 }
 
 /** combinatorFromPrev: null（首个复合选择器）、" "（后代）或 ">"（直接子代）。 */
@@ -125,11 +153,60 @@ internal data class HtmlCssRule(
 
 private val HTML_CSS_SUPPORTED_PSEUDOS = setOf("first-child", "last-child", "only-child", "empty")
 
+private fun unescapeCssAttributeValue(raw: String): String = Regex("""\\(.)""").replace(raw) { it.groupValues[1] }
+
+private fun parseHtmlCssAttribute(raw: String): HtmlCssAttribute? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    val match = Regex("""^([A-Za-z_][A-Za-z0-9_:-]*)\s*(?:(=|~=|\|=|\^=|\$=|\*=)\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s\]]+)))?(?:\s+([iIsS]))?$""").matchEntire(text) ?: return null
+    val operator = match.groupValues[2].takeIf { it.isNotEmpty() }
+    val value = when {
+        operator == null -> null
+        match.groupValues[3].isNotEmpty() -> unescapeCssAttributeValue(match.groupValues[3])
+        match.groupValues[4].isNotEmpty() -> unescapeCssAttributeValue(match.groupValues[4])
+        else -> match.groupValues[5]
+    }
+    return HtmlCssAttribute(
+        name = match.groupValues[1],
+        operator = operator,
+        value = value,
+        caseInsensitive = match.groupValues[6].equals("i", ignoreCase = true),
+    )
+}
+
 private fun parseHtmlCssCompound(token: String): HtmlCssCompound? {
     if (token.isEmpty()) return null
-    val pseudos = Regex(""":([A-Za-z][A-Za-z0-9-]*)""").findAll(token).map { it.groupValues[1] }.toList()
+    val attributes = ArrayList<HtmlCssAttribute>()
+    val rest = StringBuilder()
+    var i = 0
+    while (i < token.length) {
+        val ch = token[i]
+        if (ch == '[') {
+            var j = i + 1
+            var quote: Char? = null
+            while (j < token.length) {
+                val c = token[j]
+                if (quote != null) {
+                    if (c == quote && token[j - 1] != '\\') quote = null
+                } else if (c == '"' || c == '\'') {
+                    quote = c
+                } else if (c == ']') {
+                    break
+                }
+                j++
+            }
+            if (j >= token.length) return null
+            attributes += parseHtmlCssAttribute(token.substring(i + 1, j)) ?: return null
+            i = j + 1
+            continue
+        }
+        rest.append(ch)
+        i++
+    }
+    val baseToken = rest.toString()
+    val pseudos = Regex(""":([A-Za-z][A-Za-z0-9-]*)""").findAll(baseToken).map { it.groupValues[1] }.toList()
     if (pseudos.any { it !in HTML_CSS_SUPPORTED_PSEUDOS }) return null
-    val base = Regex(""":[A-Za-z][A-Za-z0-9-]*""").replace(token, "")
+    val base = Regex(""":[A-Za-z][A-Za-z0-9-]*""").replace(baseToken, "")
     if (base.contains(':')) return null
     val tag: String?
     val classes: List<String>
@@ -144,14 +221,14 @@ private fun parseHtmlCssCompound(token: String): HtmlCssCompound? {
         classes = Regex("""\.[A-Za-z0-9_-]+""").findAll(match.groupValues[2]).map { it.value.substring(1) }.toList()
         id = Regex("""#[A-Za-z0-9_-]+""").findAll(match.groupValues[3]).map { it.value.substring(1) }.lastOrNull()
     }
-    if (tag == null && classes.isEmpty() && id == null && pseudos.isEmpty()) return null
-    return HtmlCssCompound(tag = tag, id = id, classes = classes, pseudos = pseudos)
+    if (tag == null && classes.isEmpty() && id == null && pseudos.isEmpty() && attributes.isEmpty()) return null
+    return HtmlCssCompound(tag = tag, id = id, classes = classes, pseudos = pseudos, attributes = attributes)
 }
 
 private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
     val text = raw.trim()
     if (text.isEmpty()) return null
-    if (text.any { it == '[' || it == '(' || it == ')' || it == '@' || it == '*' || it == '"' || it == '\'' || it == '\\' }) return null
+    if (text.any { it == '(' || it == ')' || it == '@' }) return null
     val parts = ArrayList<HtmlCssPart>()
     var pendingCombinator: String? = null
     var i = 0
@@ -165,7 +242,33 @@ private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
             continue
         }
         val start = i
-        while (i < text.length && !text[i].isWhitespace() && text[i] != '>' && text[i] != '+' && text[i] != '~') i++
+        var bracketDepth = 0
+        var quote: Char? = null
+        while (i < text.length) {
+            val ch = text[i]
+            if (quote != null) {
+                if (ch == quote && text[i - 1] != '\\') quote = null
+                i++
+                continue
+            }
+            if (ch == '"' || ch == '\'') {
+                quote = ch
+                i++
+                continue
+            }
+            if (ch == '[') {
+                bracketDepth++
+                i++
+                continue
+            }
+            if (ch == ']') {
+                if (bracketDepth > 0) bracketDepth--
+                i++
+                continue
+            }
+            if (bracketDepth == 0 && (ch.isWhitespace() || ch == '>' || ch == '+' || ch == '~')) break
+            i++
+        }
         val compound = parseHtmlCssCompound(text.substring(start, i)) ?: return null
         if (parts.isEmpty()) {
             if (pendingCombinator != null) return null

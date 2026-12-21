@@ -54,11 +54,13 @@ class HtmlStylesheetTest {
         val rules = parseHtmlStyleSheet(
             """ .a.b, #id, p.note { color:red; } p > span { font-weight: bold; } a:hover { color: blue; } .bad[title] { color: green; } @media print { p { color: pink; } } """,
         )
-        assertEquals(2, rules.size)
+        assertEquals(3, rules.size)
         assertEquals(listOf(20, 100, 11), rules[0].selectors.map { it.specificity })
         assertEquals("color:red", rules[0].declarations)
         assertEquals(listOf(2), rules[1].selectors.map { it.specificity })
         assertEquals("font-weight: bold", rules[1].declarations)
+        assertEquals(listOf(20), rules[2].selectors.map { it.specificity })
+        assertEquals("color: green", rules[2].declarations)
 
         val body = sanitizeHtmlPreview(
             "<style>p { background-image:url(javascript:alert(1)); color: expression(alert(1)); font-weight:bold; text-align:center; }</style><p>Safe</p>",
@@ -123,13 +125,14 @@ class HtmlStylesheetTest {
         assertTrue(deep.italic)
         assertEquals(0xFFFFFF00.toInt(), deep.background)
 
-        // 兄弟选择器现已支持；前导/尾随组合器、未支持伪类与属性选择器仍忽略。
+        // 兄弟选择器与属性选择器现已支持；前导/尾随组合器与未支持伪类仍忽略。
         val siblingRules = parseHtmlStyleSheet(
             "a + b { color:red; } a ~ b { color:red; } > p { color:red; } p > { color:red; } p:hover { color:red; } .bad[title] { color:red; }",
         )
-        assertEquals(2, siblingRules.size)
+        assertEquals(3, siblingRules.size)
         assertEquals(listOf(2), siblingRules[0].selectors.map { it.specificity })
         assertEquals(listOf(2), siblingRules[1].selectors.map { it.specificity })
+        assertEquals(listOf(20), siblingRules[2].selectors.map { it.specificity })
     }
 
     @Test
@@ -275,5 +278,68 @@ class HtmlStylesheetTest {
         assertTrue(parseHtmlStyleAttribute(body.selectFirst("#empty")!!.attr("style")).bold)
         assertTrue(body.selectFirst("#text")!!.attr("style").isEmpty())
         assertTrue(body.selectFirst("a")!!.attr("style").isEmpty())
+    }
+
+    @Test
+    fun supportsAttributeSelectorsWithOperatorsAndCaseFlag() {
+        val rules = parseHtmlStyleSheet(
+            """a[href] { color: red; } .note[title="a b"][class~="x"] { font-weight: bold; } span[class="text"]:first-child { font-style: italic; } [title=blank i] { color: blue; } a[bogus!=x] { color: green; }""",
+        )
+        assertEquals(4, rules.size)
+        assertEquals(listOf(11), rules[0].selectors.map { it.specificity })
+        assertEquals(listOf(30), rules[1].selectors.map { it.specificity })
+        assertEquals(listOf(21), rules[2].selectors.map { it.specificity })
+        assertEquals(listOf(10), rules[3].selectors.map { it.specificity })
+        val body = sanitizeHtmlPreview(
+            """<style>
+            a[href] { color: red; }
+            a[href^="https://"] { font-style: italic; }
+            a[href$=".pdf"] { text-decoration: underline; }
+            a[href*="docs"] { font-weight: bold; }
+            a[href="https://example.com/docs/file.pdf"] { color: blue; }
+            [class="blank"] { font-style: italic; }
+            [class="text"] { font-weight: bold; }
+            [class="CHECKBOX" i] { color: green; }
+            div[class~="hot"] { color: green; }
+            [class|="zh"] { color: orange; }
+            [class="hello world"] { font-weight: bold; }
+            a[href="/local"] { color: purple; }
+            </style>
+            <a id="ext" href="https://example.com/docs/file.pdf">PDF</a>
+            <a id="local" href="/local">Local</a>
+            <a id="plain" href="/other">Other</a>
+            <span id="blank" class="blank">Blank</span>
+            <span id="text" class="text">Text</span><span id="check" class="CHECKBOX">Check</span>
+            <div id="tags" class="hot new">Tags</div>
+            <p id="lang" class="zh-CN">Lang</p>
+            <p id="title" class="hello world">Title</p>""",
+        )!!
+        val ext = parseHtmlStyleAttribute(body.selectFirst("#ext")!!.attr("style"))
+        assertEquals(0xFF0000FF.toInt(), ext.color)
+        assertTrue(ext.bold)
+        assertTrue(ext.italic)
+        assertTrue(ext.underline)
+        val local = parseHtmlStyleAttribute(body.selectFirst("#local")!!.attr("style"))
+        assertEquals(0xFF800080.toInt(), local.color)
+        assertFalse(local.bold)
+        assertFalse(local.italic)
+        assertFalse(local.underline)
+        val plain = parseHtmlStyleAttribute(body.selectFirst("#plain")!!.attr("style"))
+        assertEquals(0xFFFF0000.toInt(), plain.color)
+        assertFalse(plain.bold)
+        val textInput = parseHtmlStyleAttribute(body.selectFirst("#text")!!.attr("style"))
+        assertTrue(textInput.bold)
+        assertNull(textInput.color)
+        val checkInput = parseHtmlStyleAttribute(body.selectFirst("#check")!!.attr("style"))
+        assertEquals(0xFF008000.toInt(), checkInput.color)
+        assertFalse(checkInput.bold)
+        assertEquals(0xFF008000.toInt(), parseHtmlStyleAttribute(body.selectFirst("#tags")!!.attr("style")).color)
+        assertEquals(0xFFFFA500.toInt(), parseHtmlStyleAttribute(body.selectFirst("#lang")!!.attr("style")).color)
+        val title = parseHtmlStyleAttribute(body.selectFirst("#title")!!.attr("style"))
+        assertTrue(title.bold)
+        assertNull(title.color)
+        val blank = parseHtmlStyleAttribute(body.selectFirst("#blank")!!.attr("style"))
+        assertTrue(blank.italic)
+        assertNull(blank.color)
     }
 }
