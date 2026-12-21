@@ -305,7 +305,7 @@ internal fun MobileDshRoot(activity: NativeClientActivity) {
 internal fun findForkedSession(sessions: List<NativeSessionItem>, childId: String): NativeSessionItem? =
     if (childId.isBlank()) null else sessions.firstOrNull { it.sessionId == childId }
 
-private enum class MobileRightTab { Start, Files, Terminal }
+private enum class MobileRightTab { Start, Files, Terminal, Team }
 private enum class MobilePicker { Model, Permission, Workspace, Preset }
 
 @Composable
@@ -624,6 +624,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                     onClose = { rightTab = null },
                                     onOpenFiles = { if (shownSession != null) rightTab = MobileRightTab.Files else showToast("请先打开一个会话，再浏览工作区文件") },
                                     onOpenTerminal = { if (shownSession != null) rightTab = MobileRightTab.Terminal else showToast("请先打开一个会话，再新建终端") },
+                                    onOpenTeam = { if (shownSession != null) rightTab = MobileRightTab.Team else showToast("请先打开一个会话，再查看智能体团队") },
                                     onMoreTools = { showToast("插件市场/扩展页已精简，当前只保留原生核心功能") },
                                 )
                                 MobileRightTab.Files -> {
@@ -635,6 +636,20 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                         sessionId = shownSession.sessionId,
                                         onClose = { rightTab = null },
                                         onOpenFiles = { rightTab = MobileRightTab.Files },
+                                    )
+                                }
+                                MobileRightTab.Team -> {
+                                    if (shownSession != null) NativeAgentTeamPanel(
+                                        activity = activity,
+                                        sessionId = shownSession.sessionId,
+                                        isRootSession = shownSession.origin != "subagent",
+                                        onClose = { rightTab = null },
+                                        onOpenSubagent = { item ->
+                                            selectedSession = item
+                                            rightTab = null
+                                            drawerOpen = false
+                                            jobsOpen = false
+                                        },
                                     )
                                 }
                                 null -> Unit
@@ -1076,6 +1091,7 @@ private fun MobileRightPanelStart(
     onClose: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenTeam: () -> Unit,
     onMoreTools: () -> Unit,
 ) {
     val p = LocalDshPalette.current
@@ -1093,6 +1109,7 @@ private fun MobileRightPanelStart(
                 Spacer(Modifier.height(8.dp))
                 RightGuideCard(R.drawable.lucide_ic_folder_open, "工作区文件", "浏览会话工作区的文件", enabled = hasSession, onClick = onOpenFiles)
                 RightGuideCard(R.drawable.lucide_ic_terminal, "新建终端", "在会话工作区运行命令", enabled = hasSession, onClick = onOpenTerminal)
+                RightGuideCard(R.drawable.lucide_ic_users, "智能体团队", "共享任务板与子智能体", enabled = hasSession, onClick = onOpenTeam)
                 RightGuideCard(R.drawable.lucide_ic_ellipsis, "更多工具", "", enabled = true, onClick = onMoreTools)
             }
         }

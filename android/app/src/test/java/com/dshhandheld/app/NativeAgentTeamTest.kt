@@ -1,0 +1,101 @@
+package com.dshhandheld.app
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NativeAgentTeamTest {
+    @Test
+    fun parsesTeamProjectionTasksAndSubagentCatalog() {
+        val raw = JSONObject(
+            """{"kind":"sequenced","asOfSeq":12,"values":{"agentTeam":{"enabled":true,"failure":"bad record","tasks":[{"id":"t1","revision":2,"subject":"审查改动","description":"查看差异并回复","status":"in_progress","ownerId":"s1","ownerName":"lead/reviewer","blockedBy":[],"ready":true},{"id":"t2","revision":1,"subject":"写测试","description":"覆盖解析","status":"pending","blockedBy":["t1"],"ready":false},{"id":"t3","revision":1,"subject":"文档","description":"","status":"pending","ownerId":"s2","ready":true},{"id":"t4","revision":3,"subject":"完成项","description":"done","status":"completed","ownerId":"s2","ownerName":"writer","ready":true},{"id":"t5","revision":1,"subject":"已删除","description":"","status":"deleted"}]},"subagentCatalog":[{"id":"s1","createdAt":123,"mode":"continuable","label":"审查代码","name":"reviewer"},{"id":"s2","createdAt":2,"mode":"external","label":"外部任务"}]}}""",
+        )
+        val snap = parseAgentTeamSnapshot(raw)
+        assertNotNull(snap)
+        val team = snap!!.team!!
+        assertTrue(team.enabled)
+        assertEquals("bad record", team.failure)
+        assertEquals(4, team.tasks.size)
+        assertEquals("t1", team.tasks[0].id)
+        assertEquals("lead/reviewer", team.tasks[0].ownerName)
+        assertEquals("t2", team.tasks[1].id)
+        assertEquals(listOf("t1"), team.tasks[1].blockedBy)
+        assertFalse(team.tasks[1].ready)
+        assertEquals(2, snap.subagents.size)
+        assertEquals("s1", snap.subagents[0].id)
+        assertEquals("审查代码", snap.subagents[0].label)
+        assertEquals("continuable", snap.subagents[0].mode)
+        assertEquals(123L, snap.subagents[0].createdAt)
+        assertEquals("external", snap.subagents[1].mode)
+        assertEquals("s2", snap.subagents[1].id)
+    }
+
+    @Test
+    fun handlesMissingOrMalformedProjectionData() {
+        val noTeam = parseAgentTeamSnapshot(JSONObject("""{"values":{"subagentCatalog":[]}}"""))!!
+        assertNull(noTeam.team)
+        assertTrue(noTeam.subagents.isEmpty())
+        assertNull(parseAgentTeamSnapshot(JSONObject("{}")))
+        assertNull(parseAgentTeamSnapshot(null))
+
+        val badTasks = parseAgentTeamSnapshot(
+            JSONObject("""{"values":{"agentTeam":{"enabled":false,"tasks":[{"id":"","status":"pending"},{"id":"ok","status":"unknown"},{"id":"t","status":"pending","subject":"x"}]}}}"""),
+        )!!
+        assertEquals(1, badTasks.team!!.tasks.size)
+        assertEquals("t", badTasks.team!!.tasks[0].id)
+        assertFalse(badTasks.team!!.enabled)
+        assertNull(badTasks.team!!.failure)
+    }
+
+    @Test
+    fun groupsTasksAndComputesStatusOwnerAndSubagentLabels() {
+        fun task(id: String, status: String, ownerName: String = "", ownerId: String = "", ready: Boolean = true, blockedBy: List<String> = emptyList()) =
+            NativeAgentTeamTask(id, 1, "s-$id", "d-$id", status, ownerId, ownerName, blockedBy, ready)
+
+        val ordered = groupAgentTeamTasks(
+            listOf(
+                task("c1", "completed"),
+                task("p1", "pending"),
+                task("ip1", "in_progress"),
+                task("c2", "completed"),
+                task("p2", "pending", ready = false, blockedBy = listOf("ip1")),
+            ),
+        )
+        assertEquals(listOf("ip1", "p1", "p2", "c2", "c1"), ordered.map { it.id })
+        assertEquals("进行中", agentTeamTaskStatusLabel(task("x", "in_progress")))
+        assertEquals("已完成", agentTeamTaskStatusLabel(task("x", "completed")))
+        assertEquals("待处理", agentTeamTaskStatusLabel(task("x", "pending")))
+        assertEquals("被依赖阻塞", agentTeamTaskStatusLabel(task("x", "pending", ready = false)))
+        assertEquals("被依赖阻塞", agentTeamTaskStatusLabel(task("x", "pending", blockedBy = listOf("a"))))
+
+        assertEquals("未分配", agentTeamTaskOwnerLabel(task("x", "pending")))
+        assertEquals("owner-id", agentTeamTaskOwnerLabel(task("x", "pending", ownerId = "owner-id")))
+        assertEquals("reviewer", agentTeamTaskOwnerLabel(task("x", "pending", ownerId = "owner-id", ownerName = "reviewer")))
+
+        val entry = NativeSubagentCatalogEntry("s1", 10, "continuable", "审查代码", "reviewer")
+        assertEquals("审查代码", subagentDisplayName(entry))
+        assertEquals("可继续对话", subagentModeLabel(entry))
+        assertEquals("reviewer", subagentDisplayName(entry.copy(label = "")))
+        assertEquals("s1", subagentDisplayName(entry.copy(label = "", name = "")))
+        assertEquals("一次性", subagentModeLabel(entry.copy(mode = "one-shot")))
+        assertEquals("外部任务", subagentModeLabel(entry.copy(mode = "external")))
+        assertEquals("子智能体", subagentModeLabel(entry.copy(mode = "unknown")))
+    }
+
+    @Test
+    fun parsesSetEnabledEnvelopeAndErrors() {
+        assertTrue(parseAgentTeamSetEnvelope("""{"ok":true}""").ok)
+        val notFound = parseAgentTeamSetEnvelope("""{"ok":false,"error":{"code":"session/not-found","message":"session not found"}}""")
+        assertFalse(notFound.ok)
+        assertEquals("session/not-found", notFound.errorCode)
+        assertEquals("会话不存在或已结束，请刷新后重试。", agentTeamErrorMessage(notFound.errorCode, notFound.errorMessage))
+        assertEquals("当前会话不支持智能体团队协作设置。", agentTeamErrorMessage("gateway/bad-request", null))
+        assertEquals("智能体团队设置保存失败：Host offline", agentTeamErrorMessage("gateway/internal", "Host offline"))
+        assertEquals("智能体团队设置保存失败，请稍后重试。", agentTeamErrorMessage(null, null))
+        assertFalse(parseAgentTeamSetEnvelope("bad").ok)
+    }
+}
