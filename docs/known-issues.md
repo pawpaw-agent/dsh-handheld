@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **自动化任务 Agent 预设选择弹窗（2026-12-21，feat/jobs-preset-picker）**：上一轮新增的 Agent 预设文本输入补上可点选弹窗，手机端不再需要手输预设 id。
+  - **通用弹窗/解析**：新增 `AgentPresetPickerDialog.kt`：`parseAgentPresets(raw)` 解析 `agentPresets/list` 的 `presets`（id/name/description/broken/isDefault，空 id 跳过；非法 JSON 返回 null，缺少 presets 返回空列表）；`agentPresetDisplayName` 缺 name 时回退 id；`ChatFadeDialog` 模态内 IO 读取 `activity.agentPresetsList()`（打开/刷新时），展示「使用默认预设」（选中返回空串）与各预设行（名称+（默认）、id·描述、broken 标红且不可点、当前选中 check），含加载中、错误、刷新与取消；点击某行即回填并关闭。
+  - **Jobs 接入**：`AutoTaskDetail` 的「Agent 预设（可选）」标签行右侧增加「选择预设」链接（busy 禁用），以当前 `draft.targetAgentPreset` 作为选中值打开弹窗；选中后写回 `targetAgentPreset`（默认项写回空串）、清除表单错误并关闭；`session` 目标仍隐藏该区域；纯文本输入保留。
+  - **测试/验证**：`NativeScheduleTargetTest` 新增 1 项（解析 presets/缺 id 跳过/默认/broken/name 回退/缺 presets 空列表/非法 JSON/null 与显示名回退）；全量 Android **268 项**单测、Roborazzi verify、assembleDebug、comments check、`git diff --check` 通过；既有 golden 无变化；Rust 未改。
+  - **限制/后续**：未在 live Host/真机点验弹窗（`agentPresets/list` 已在设置页使用，本轮复用同 API）；自定义/未知预设 id 不在列表时弹窗不会选中任何行（仍可取消并保留文本输入值）；预设名称直接取 Host `name`（未像设置页内置预设那样做本地化兜底）；broken 预设仅显示不可用原因且禁用；未接预设详情/读取；仅用于自动化任务目标，未改会话创建预设选择。
 - **自动化任务工作目录 Host 目录选择器（2026-12-21，feat/jobs-cwd-picker）**：上一轮新增的 cwd 文本输入在手机端不便手输，本轮接入可复用的 Host 目录浏览弹窗，点击「选择目录」即可选远端目录。
   - **通用弹窗**：新增 `HostDirectoryPickerDialog.kt`（`ChatFadeDialog` 模态卡片）：标题/关闭；导航链接「上一级」（按 crumbs）、「Home」、「刷新」与「显示/隐藏隐藏目录」；当前 Host 路径；子目录 `LazyColumn`（过滤 hidden、空目录提示）；加载中/错误文案（复用 `directoryPickerErrorMessage`）与截断提示；底部「取消」/可配置确认按钮（默认「使用此目录」）。数据复用 `NativeClientActivity.directoryPickerList` 与 `parseDirectoryListingEnvelope`；`hostDirectoryPickerInitialPath` 仅接受以 `/` 开头的绝对初始路径，其余从 Host home 开始；不包含新建文件夹（仅 Add Workspace 浏览器保留该能力）。
   - **Jobs 接入**：`AutoTaskDetail` 的「工作目录（可选）」标签行右侧增加「选择目录」链接（`busy` 时禁用），点击打开弹窗并以当前 `draft.targetCwd` 作为初始路径；选中后把路径写入 `targetCwd`、清除表单错误并关闭；`session` 目标仍隐藏该区域；文本输入路径保留。

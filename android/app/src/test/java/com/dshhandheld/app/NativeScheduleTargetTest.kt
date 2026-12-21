@@ -3,6 +3,7 @@ package com.dshhandheld.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeScheduleTargetTest {
@@ -42,5 +43,22 @@ class NativeScheduleTargetTest {
             scheduleTargetFingerprint("session", "s-1", "/b", "standard"),
         )
         assertEquals("session|s-1", scheduleTargetFingerprint("session", "s-1", "", ""))
+    }
+
+    @Test
+    fun parsesAgentPresetOptionsAndDisplayNames() {
+        val presets = parseAgentPresets(
+            """{"presets":[{"id":"ptc","name":"PTC","description":"按需工具","isDefault":true},{"id":"standard","broken":"模板损坏"},{"id":""}]}""",
+        )!!
+        assertEquals(2, presets.size)
+        assertEquals("ptc", presets[0].id)
+        assertEquals("PTC", agentPresetDisplayName(presets[0]))
+        assertTrue(presets[0].isDefault)
+        assertEquals("标准", agentPresetDisplayName(AgentPresetOption("standard", "标准", "", "", false)))
+        assertEquals("standard", agentPresetDisplayName(presets[1]))
+        assertEquals("模板损坏", presets[1].broken)
+        assertTrue(parseAgentPresets("""{}""")!!.isEmpty())
+        assertTrue(parseAgentPresets("not-json") == null)
+        assertTrue(parseAgentPresets(null) == null)
     }
 }

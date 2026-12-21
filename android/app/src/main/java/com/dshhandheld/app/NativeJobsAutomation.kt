@@ -2467,6 +2467,7 @@ private fun AutoTaskDetail(
     var showMoreMenu by remember(taskKey) { mutableStateOf(false) }
     var picker by remember(taskKey) { mutableStateOf<AutoPicker?>(null) }
     var cwdPickerOpen by remember(taskKey) { mutableStateOf(false) }
+    var presetPickerOpen by remember(taskKey) { mutableStateOf(false) }
     var clockNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var historyLoading by remember(taskKey) { mutableStateOf(false) }
     var historyError by remember(taskKey) { mutableStateOf<String?>(null) }
@@ -3097,14 +3098,29 @@ private fun AutoTaskDetail(
                             lineHeight = 18.sp,
                             modifier = Modifier.padding(start = 2.dp, top = 3.dp, bottom = 6.dp),
                         )
-                        Text(
-                            "Agent 预设（可选）",
-                            color = p.textSecondary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 2.dp, top = 4.dp, bottom = 4.dp),
-                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 2.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Agent 预设（可选）",
+                                color = p.textSecondary,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "选择预设",
+                                color = p.accent,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !busy) { presetPickerOpen = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
                         AutoTextField(
                             value = draft.targetAgentPreset,
                             onValueChange = { draft = draft.copy(targetAgentPreset = it); clearError() },
@@ -3488,6 +3504,17 @@ private fun AutoTaskDetail(
             draft = draft.copy(targetCwd = path)
             clearError()
             cwdPickerOpen = false
+        },
+    )
+    AgentPresetPickerDialog(
+        visible = presetPickerOpen,
+        activity = activity,
+        selectedId = draft.targetAgentPreset.trim(),
+        onDismiss = { presetPickerOpen = false },
+        onPick = { presetId ->
+            draft = draft.copy(targetAgentPreset = presetId)
+            clearError()
+            presetPickerOpen = false
         },
     )
     if (showDeleteConfirm && base != null) {
