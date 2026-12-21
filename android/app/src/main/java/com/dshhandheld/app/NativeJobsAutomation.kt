@@ -1890,6 +1890,30 @@ internal fun appendScheduleHistory(
     older: List<NativeScheduleHistoryRecord>,
 ): List<NativeScheduleHistoryRecord> = existing + older
 
+
+internal data class ScheduleDeleteInactiveOutcome(
+    val deleted: Int = 0,
+    val error: String? = null,
+)
+
+/** 解析 schedule/deleteInactive 的完整 envelope；成功返回清除的已结束任务数，否则返回可展示错误。 */
+internal fun parseScheduleDeleteInactiveEnvelope(raw: String?): ScheduleDeleteInactiveOutcome {
+    val root = runCatching { JSONObject(raw.orEmpty()) }.getOrNull()
+        ?: return ScheduleDeleteInactiveOutcome(error = "清除任务响应格式异常")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        val message = error?.optString("message").orEmpty().trim()
+        return ScheduleDeleteInactiveOutcome(error = message.ifBlank { "清除任务失败，请稍后重试" })
+    }
+    val value = root.opt("value")
+    val deleted = when (value) {
+        is JSONObject -> value.optInt("deleted", 0)
+        is Number -> value.toInt()
+        else -> 0
+    }.coerceAtLeast(0)
+    return ScheduleDeleteInactiveOutcome(deleted = deleted)
+}
+
 internal fun scheduleHistoryRequest(id: String, limit: Int = 20, before: String? = null): JSONObject {
     val request = JSONObject().put("id", id).put("limit", limit)
     if (!before.isNullOrBlank()) request.put("before", before)
@@ -2136,6 +2160,8 @@ internal fun NativeAutomationScreen(
     var creating by remember { mutableStateOf(false) }
     var createMenu by remember { mutableStateOf(false) }
     var sessionBusy by remember { mutableStateOf(false) }
+    var clearingEnded by remember { mutableStateOf(false) }
+    var clearEndedConfirm by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val detailOpen = creating || selectedId != null
@@ -2207,6 +2233,40 @@ internal fun NativeAutomationScreen(
         }
     }
 
+    fun clearEndedTasks() {
+        if (clearingEnded) return
+        clearingEnded = true
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    activity.rpcEnvelopeRaw("schedule/deleteInactive", "{}")
+                }
+                val outcome = parseScheduleDeleteInactiveEnvelope(raw)
+                clearingEnded = false
+                clearEndedConfirm = false
+                if (outcome.error != null) {
+                    toast = outcome.error
+                } else {
+                    toast = when (outcome.deleted) {
+                        0 -> "没有可清理的已结束任务"
+                        1 -> "已清除 1 个已结束任务"
+                        else -> "已清除 " + outcome.deleted + " 个已结束任务"
+                    }
+                    catalog = catalog?.filter { it.status != "ended" }
+                    reloadKey++
+                }
+            } catch (ce: CancellationException) {
+                clearingEnded = false
+                throw ce
+            } catch (t: Throwable) {
+                clearingEnded = false
+                clearEndedConfirm = false
+                toast = "清除任务失败：" + (t.message ?: t.javaClass.simpleName)
+            }
+        }
+    }
+
+    val endedCount = catalog.orEmpty().count { it.status == "ended" }
     val filtered = catalog.orEmpty().filter { entry ->
         (filter == "all" || entry.status == filter) &&
             (query.isBlank() || entry.title.contains(query.trim(), ignoreCase = true) ||
@@ -2250,6 +2310,24 @@ internal fun NativeAutomationScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
+            if (endedCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = if (clearingEnded) "正在清理已结束任务…" else "清除已结束任务（$endedCount）",
+                        color = if (clearingEnded) p.textTertiary else p.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !clearingEnded) { clearEndedConfirm = true }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+            }
             AutoSearchField(
                 value = query,
                 onValueChange = { query = it },
@@ -2422,6 +2500,16 @@ internal fun NativeAutomationScreen(
             }
         }
 
+        if (clearEndedConfirm) {
+            MobConfirmDialog(
+                title = "清除 $endedCount 个已结束任务？",
+                body = "这些任务及其运行记录将被永久删除，已开启或已暂停的任务、原会话和已排队消息等不受影响。",
+                confirmText = if (clearingEnded) "正在清理…" else "确认清除",
+                onConfirm = { if (!clearingEnded) clearEndedTasks() },
+                onDismiss = { if (!clearingEnded) clearEndedConfirm = false },
+                danger = true,
+            )
+        }
         toast?.let { message ->
             Box(
                 modifier = Modifier.fillMaxSize().padding(bottom = if (detailOpen) 92.dp else 28.dp),
