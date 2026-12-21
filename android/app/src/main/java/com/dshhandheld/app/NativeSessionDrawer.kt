@@ -241,6 +241,7 @@ internal fun NativeSessionDrawer(
     unreadIds: Set<String> = emptySet(),
     unreadFailedIds: Set<String> = emptySet(),
     onMarkUnread: (String) -> Unit = {},
+    onMarkRead: (String) -> Unit = {},
     automationActive: Boolean = false,
 ) {
     val palette = LocalDshPalette.current
@@ -1471,6 +1472,7 @@ internal fun NativeSessionDrawer(
                                         renameBusy = false
                                     },
                                         onMarkUnread = { menuSessionId = null; onMarkUnread(entry.item.sessionId) },
+                                        onMarkRead = { menuSessionId = null; onMarkRead(entry.item.sessionId) },
                                         onFork = { menuSessionId = null; requestFork(entry.item.sessionId) },
                                         onCopyId = { menuSessionId = null; copySessionId(entry.item.sessionId) },
                                     )
@@ -1483,6 +1485,8 @@ internal fun NativeSessionDrawer(
                                 )
                                 is DrawerEntry.SearchResult -> DrawerSearchResultRow(
                                     entry = entry,
+                                    unread = entry.item.sessionId in unreadIds,
+                                    unreadFailed = entry.item.sessionId in unreadFailedIds,
                                     onOpen = { openSessionOrWarn(entry.item, entry.archived) },
                                     onUnarchive = { requestUnarchive(entry.item.sessionId) },
                                 )
@@ -2401,6 +2405,7 @@ private fun DrawerSessionRow(
     onPin: (Boolean) -> Unit,
     onRename: () -> Unit,
     onMarkUnread: () -> Unit,
+    onMarkRead: () -> Unit = {},
     onFork: () -> Unit,
     onCopyId: () -> Unit,
 ) {
@@ -2467,6 +2472,7 @@ private fun DrawerSessionRow(
                         DrawerSessionMenuContent(
                             archived = archived,
                             pinned = pinned,
+                            unread = unread,
                             canMoveUp = canMoveUp,
                             canMoveDown = canMoveDown,
                             onMoveUp = onMoveUp,
@@ -2474,6 +2480,7 @@ private fun DrawerSessionRow(
                             onPin = onPin,
                             onRename = onRename,
                             onMarkUnread = onMarkUnread,
+                            onMarkRead = onMarkRead,
                             onFork = onFork,
                             onCopyId = onCopyId,
                             onArchive = onArchive,
@@ -2621,6 +2628,8 @@ private fun DrawerOverflowRow(text: String, onClick: () -> Unit) {
 @Composable
 private fun DrawerSearchResultRow(
     entry: DrawerEntry.SearchResult,
+    unread: Boolean = false,
+    unreadFailed: Boolean = false,
     onOpen: () -> Unit,
     onUnarchive: () -> Unit,
 ) {
@@ -2656,6 +2665,10 @@ private fun DrawerSearchResultRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (unread) {
+                        Spacer(Modifier.width(4.dp))
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(if (unreadFailed) palette.error else palette.accent))
+                    }
                     if (entry.archived) {
                         DrawerIconButton(
                             iconRes = R.drawable.lucide_ic_archive_restore,
@@ -2981,6 +2994,7 @@ private fun DrawerViewOptionsMenuContent(
 private fun DrawerSessionMenuContent(
     archived: Boolean,
     pinned: Boolean,
+    unread: Boolean = false,
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
     onMoveUp: () -> Unit = {},
@@ -2988,6 +3002,7 @@ private fun DrawerSessionMenuContent(
     onPin: (Boolean) -> Unit,
     onRename: () -> Unit,
     onMarkUnread: () -> Unit,
+    onMarkRead: () -> Unit = {},
     onFork: () -> Unit,
     onCopyId: () -> Unit,
     onArchive: () -> Unit,
@@ -3005,7 +3020,11 @@ private fun DrawerSessionMenuContent(
         if (canMoveDown) DrawerMenuRow("下移会话", R.drawable.lucide_ic_chevron_down, onClick = onMoveDown)
         if (canMoveUp || canMoveDown) DrawerMenuDivider()
         DrawerMenuRow("重命名", R.drawable.lucide_ic_pencil, onClick = onRename)
-        DrawerMenuRow("标为未读", R.drawable.lucide_ic_message_circle, onClick = onMarkUnread)
+        DrawerMenuRow(
+            sessionReadToggleLabel(unread),
+            R.drawable.lucide_ic_message_circle,
+            onClick = if (unread) onMarkRead else onMarkUnread,
+        )
         DrawerMenuRow("分叉会话", R.drawable.lucide_ic_branch, onClick = onFork)
     } else {
         DrawerMenuRow("重命名", R.drawable.lucide_ic_pencil, onClick = onRename)

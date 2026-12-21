@@ -799,6 +799,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                             unreadIds = sessionUnreadIds(sessionReadStates),
                             unreadFailedIds = sessionUnreadFailedIds(sessionReadStates),
                             onMarkUnread = { id -> markSessionUnread(id) },
+                            onMarkRead = { id -> markSessionRead(id, showErrors = true) },
                         )
                     }
                 }

@@ -76,6 +76,9 @@ internal fun sessionUnreadIds(states: Map<String, SessionReadState>): Set<String
 internal fun sessionUnreadFailedIds(states: Map<String, SessionReadState>): Set<String> =
     states.values.filter { it.unread && it.failed }.map { it.sessionId }.toSet()
 
+/** 会话菜单里的阅读状态动作文案：已读可标未读，未读可标已读。 */
+internal fun sessionReadToggleLabel(unread: Boolean): String = if (unread) "标为已读" else "标为未读"
+
 internal fun sessionReadActionArgs(sessionId: String, actionType: String, throughTurn: Int? = null): JSONObject {
     val action = JSONObject().put("type", actionType)
     if (actionType != "unread") action.put("throughTurn", throughTurn ?: 0)
