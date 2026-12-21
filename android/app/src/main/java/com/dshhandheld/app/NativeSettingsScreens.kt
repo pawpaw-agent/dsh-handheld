@@ -1490,6 +1490,7 @@ internal fun NativeSettingsScreen(
     var infoRequest by remember { mutableStateOf<InfoRequest?>(null) }
     var credentialEdit by remember { mutableStateOf<CredentialEditRequest?>(null) }
     var customProviderOpen by remember { mutableStateOf(false) }
+    var customProviderEdit by remember { mutableStateOf<ProviderRowUi?>(null) }
     var presetGuide by remember { mutableStateOf<PresetGuideRequest?>(null) }
     var presetConfig by remember { mutableStateOf<PresetConfigRequest?>(null) }
     var fontSizeDraft by remember { mutableStateOf<Int?>(null) }
@@ -1782,11 +1783,15 @@ internal fun NativeSettingsScreen(
                         SettingsTab.Models -> ModelsPage(
                             state = state,
                             onEditProvider = { row ->
-                                credentialEdit = CredentialEditRequest(
-                                    ref = row.apiKeyEnv ?: row.derivedKeyRef,
-                                    title = "编辑 " + row.displayName,
-                                    subtitle = if (row.provider != row.displayName) "提供商 ID：" + row.provider else "",
-                                )
+                                if (row.declared && row.settingsPath.isNotEmpty()) {
+                                    customProviderEdit = row
+                                } else {
+                                    credentialEdit = CredentialEditRequest(
+                                        ref = row.apiKeyEnv ?: row.derivedKeyRef,
+                                        title = "编辑 " + row.displayName,
+                                        subtitle = if (row.provider != row.displayName) "提供商 ID：" + row.provider else "",
+                                    )
+                                }
                             },
                             onRequestDelete = { row -> requestDeleteProvider(row) },
                             onReload = { scope.launch { state.loadModels() } },
@@ -1867,13 +1872,15 @@ internal fun NativeSettingsScreen(
                 },
             )
         }
-        if (customProviderOpen) {
+        if (customProviderOpen || customProviderEdit != null) {
             CustomProviderAddOverlay(
                 activity = activity,
                 state = state,
-                onDismiss = { customProviderOpen = false },
-                onCreated = { ref, message ->
+                editingRow = customProviderEdit,
+                onDismiss = { customProviderOpen = false; customProviderEdit = null },
+                onSaved = { ref, message ->
                     customProviderOpen = false
+                    customProviderEdit = null
                     showToast(message)
                     scope.launch {
                         state.loadModels()
@@ -3215,7 +3222,7 @@ private fun ModelsPage(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "可添加自定义模型 API 提供商并填写 API 密钥；模型显示名、上下文/输出上限、推理档位等高级配置仍建议使用 Web 端。",
+            "可添加自定义模型 API 提供商；自定义提供商卡片点「编辑」可修改协议/Base URL/模型 ID 与密钥（保留高级字段）。模型名、上下文/输出上限、推理档位等模型级高级配置仍建议使用 Web 端。",
             color = p.textTertiary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
@@ -4382,21 +4389,29 @@ private fun CredentialEditorOverlay(
 private fun CustomProviderAddOverlay(
     activity: NativeClientActivity,
     state: NativeSettingsState,
+    editingRow: ProviderRowUi? = null,
     onDismiss: () -> Unit,
-    onCreated: (keyRef: String, message: String) -> Unit,
+    onSaved: (keyRef: String, message: String) -> Unit,
 ) {
     val p = LocalDshPalette.current
     val scope = rememberCoroutineScope()
-    var route by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf("") }
-    var protocol by remember { mutableStateOf(CUSTOM_PROVIDER_PROTOCOLS.first()) }
-    var baseUrl by remember { mutableStateOf("") }
-    var apiKey by remember { mutableStateOf("") }
-    var revealKey by remember { mutableStateOf(false) }
-    var modelsText by remember { mutableStateOf("") }
-    var errors by remember { mutableStateOf(CustomProviderErrors()) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    val editing = editingRow != null
+    val initialInput = remember(editingRow?.provider) {
+        editingRow?.let { row ->
+            val profile = jsonAt(state.value(row.settingsNs), row.settingsPath) as? JSONObject
+            customProviderInputFromProfile(row.provider, profile)
+        } ?: CustomProviderInput()
+    }
+    var route by remember(editingRow?.provider) { mutableStateOf(initialInput.route) }
+    var displayName by remember(editingRow?.provider) { mutableStateOf(initialInput.displayName) }
+    var protocol by remember(editingRow?.provider) { mutableStateOf(initialInput.protocol) }
+    var baseUrl by remember(editingRow?.provider) { mutableStateOf(initialInput.baseUrl) }
+    var apiKey by remember(editingRow?.provider) { mutableStateOf("") }
+    var revealKey by remember(editingRow?.provider) { mutableStateOf(false) }
+    var modelsText by remember(editingRow?.provider) { mutableStateOf(initialInput.modelsText) }
+    var errors by remember(editingRow?.provider) { mutableStateOf(CustomProviderErrors()) }
+    var failure by remember(editingRow?.provider) { mutableStateOf<String?>(null) }
+    var busy by remember(editingRow?.provider) { mutableStateOf(false) }
 
     BackHandler(onBack = { if (!busy) onDismiss() })
 
@@ -4408,52 +4423,62 @@ private fun CustomProviderAddOverlay(
 
     fun submit() {
         if (busy) return
+        val row = editingRow
+        val normalizedRoute = if (row != null) row.provider.trim() else route.trim()
         val input = CustomProviderInput(
-            route = route,
+            route = normalizedRoute,
             displayName = displayName,
             protocol = protocol,
             baseUrl = baseUrl,
             apiKey = apiKey,
             modelsText = modelsText,
         )
-        val checked = validateCustomProvider(input, takenRoutes())
+        val checked = validateCustomProvider(input, if (row != null) emptySet() else takenRoutes(), editing = row != null)
         errors = checked
         failure = null
         if (!checked.ok) return
         busy = true
         scope.launch {
             try {
-                val profile = customProviderProfile(input)
-                val normalizedRoute = input.route.trim()
-                val written = state.writeSet(CUSTOM_PROVIDER_NAMESPACE, listOf("providers", normalizedRoute), profile)
+                val key = input.apiKey.trim()
+                val keyRef = row?.apiKeyEnv?.takeIf { it.isNotBlank() } ?: deriveCustomProviderKeyRef(normalizedRoute)
+                val profile = if (row != null) {
+                    val existing = jsonAt(state.value(row.settingsNs), row.settingsPath) as? JSONObject
+                    mergeCustomProviderProfile(existing, input, keyRef)
+                } else {
+                    customProviderProfile(input)
+                }
+                val ns = row?.settingsNs ?: CUSTOM_PROVIDER_NAMESPACE
+                val path = row?.settingsPath ?: listOf("providers", normalizedRoute)
+                val written = state.writeSet(ns, path, profile)
                 if (written != null) {
-                    failure = "添加失败：" + written
+                    failure = (if (editing) "保存失败：" else "添加失败：") + written
                     busy = false
                     return@launch
                 }
-                val key = input.apiKey.trim()
-                val keyRef = deriveCustomProviderKeyRef(normalizedRoute)
+                val label = input.displayName.trim().ifBlank { normalizedRoute }
                 if (key.isNotEmpty()) {
                     val stored = rpcIo(activity, "credentials/set", JSONObject().put("ref", keyRef).put("value", key))
                     busy = false
                     if (stored.isFailure) {
-                        onCreated(
+                        onSaved(
                             keyRef,
-                            "提供商已添加，但 API 密钥保存失败：" + errorText(stored.exceptionOrNull()) + "；请在提供商列表点「编辑」补填密钥。",
+                            (if (editing) "提供商已保存，但 API 密钥保存失败：" else "提供商已添加，但 API 密钥保存失败：") +
+                                errorText(stored.exceptionOrNull()) + "；请在提供商列表点「编辑」重新填写密钥。",
                         )
                     } else {
-                        onCreated(keyRef, "已添加模型提供商：" + input.displayName.trim().ifBlank { normalizedRoute })
+                        onSaved(keyRef, (if (editing) "已更新模型提供商：" else "已添加模型提供商：") + label)
                     }
                 } else {
                     busy = false
-                    onCreated(keyRef, "已添加模型提供商：" + input.displayName.trim().ifBlank { normalizedRoute })
+                    onSaved(keyRef, (if (editing) "已更新模型提供商：" else "已添加模型提供商：") + label)
                 }
             } catch (ce: CancellationException) {
                 busy = false
                 throw ce
             } catch (t: Throwable) {
                 busy = false
-                failure = "添加失败：" + errorText(t)
+                failure = (if (editing) "保存失败：" else "添加失败：") + errorText(t)
             }
         }
     }
@@ -4475,8 +4500,19 @@ private fun CustomProviderAddOverlay(
                 )
                 Spacer(Modifier.width(4.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("添加模型提供商", color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
-                    Text("自定义模型 API（OpenAI / Anthropic / Gemini 兼容）", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                    Text(
+                        if (editing) "编辑模型提供商" else "添加模型提供商",
+                        color = p.textPrimary,
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        if (editing) "修改协议 / Base URL / 模型 ID / 密钥；未展示的高级字段会保留" else "自定义模型 API（OpenAI / Anthropic / Gemini 兼容）",
+                        color = p.textTertiary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
                 }
             }
             Column(
@@ -4485,18 +4521,29 @@ private fun CustomProviderAddOverlay(
             ) {
                 SettingsCard {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                        Text("Provider ID（必填）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (editing) "Provider ID（不可修改）" else "Provider ID（必填）",
+                            color = p.textPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                         Spacer(Modifier.height(4.dp))
                         ProviderFormInput(
                             value = route,
                             onValueChange = { route = it; errors = errors.copy(route = null); failure = null },
                             placeholder = "acme-gateway",
-                            enabled = !busy,
+                            enabled = !busy && !editing,
                             hasError = errors.route != null,
                         )
                         errors.route?.let { FieldErrorText(it) }
                         Spacer(Modifier.height(3.dp))
-                        Text("小写字母开头，仅小写字母、数字和连字符；保存后作为 providers 的 CLI/API 路由 ID。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        Text(
+                            if (editing) "Provider ID 创建后不可修改；如需新的路由 ID 请返回列表重新添加。" else "小写字母开头，仅小写字母、数字和连字符；保存后作为 providers 的 CLI/API 路由 ID。",
+                            color = p.textTertiary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        )
 
                         Spacer(Modifier.height(12.dp))
                         Text("显示名称（可选）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
@@ -4557,12 +4604,24 @@ private fun CustomProviderAddOverlay(
                         errors.baseUrl?.let { FieldErrorText(it) }
 
                         Spacer(Modifier.height(12.dp))
-                        Text("API 密钥", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (editing) "API 密钥（留空保持现有）" else "API 密钥",
+                            color = p.textPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                         Spacer(Modifier.height(4.dp))
                         ProviderFormInput(
                             value = apiKey,
                             onValueChange = { apiKey = it; errors = errors.copy(apiKey = null); failure = null },
-                            placeholder = if (protocol == "google-generative-ai") "Google Gemini 协议必填" else "可留空，稍后在提供商卡片补填",
+                            placeholder = if (editing) {
+                                "留空保持现有密钥；填写则替换"
+                            } else if (protocol == "google-generative-ai") {
+                                "Google Gemini 协议必填"
+                            } else {
+                                "可留空，稍后在提供商卡片补填"
+                            },
                             enabled = !busy,
                             hasError = errors.apiKey != null,
                             visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -4582,7 +4641,16 @@ private fun CustomProviderAddOverlay(
                         )
                         errors.apiKey?.let { FieldErrorText(it) }
                         Spacer(Modifier.height(3.dp))
-                        Text("填写后会派生 apiKeyEnv 并写入 DSH 受管凭据，不回显；Google Gemini 协议必填。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        Text(
+                            if (editing) {
+                                "填写后会更新受管凭据并确保 apiKeyEnv 指向该凭据；留空保留现有 apiKeyEnv/密钥。Google Gemini 协议若尚未配置密钥需填写。"
+                            } else {
+                                "填写后会派生 apiKeyEnv 并写入 DSH 受管凭据，不回显；Google Gemini 协议必填。"
+                            },
+                            color = p.textTertiary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        )
 
                         Spacer(Modifier.height(12.dp))
                         Text("模型 ID（至少一个）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
@@ -4622,7 +4690,7 @@ private fun CustomProviderAddOverlay(
                                 height = 40.dp,
                             )
                             SettingsActionButton(
-                                text = if (busy) "添加中…" else "添加",
+                                text = if (busy) (if (editing) "保存中…" else "添加中…") else (if (editing) "保存" else "添加"),
                                 onClick = { submit() },
                                 primary = true,
                                 enabled = !busy,
@@ -4635,7 +4703,11 @@ private fun CustomProviderAddOverlay(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "与 Web 端一致：配置写入 llm-pi-ai 的 providers.<id>，API 密钥写入受管凭据；不会显示在页面或日志中。",
+                    if (editing) {
+                        "与 Web 端一致：只覆盖协议 / Base URL / 模型列表等基础字段并保留未展示的高级配置；API 密钥写入受管凭据，不会显示在页面或日志中。"
+                    } else {
+                        "与 Web 端一致：配置写入 llm-pi-ai 的 providers.<id>，API 密钥写入受管凭据；不会显示在页面或日志中。"
+                    },
                     color = p.textTertiary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
