@@ -143,6 +143,10 @@ class NativeAgentTeamTest {
     fun formatsSubagentStopConfirmationAndErrors() {
         assertEquals("将停止子会话「子A」当前正在进行的回合；会话与历史保留，不会归档。", subagentStopConfirmBody(" 子A ", "s1"))
         assertEquals("将停止子会话「s1」当前正在进行的回合；会话与历史保留，不会归档。", subagentStopConfirmBody(" ", "s1"))
+        assertEquals(
+            "将停止子会话「子A」及其 2 个运行中的下级子会话当前正在进行的回合；会话与历史保留，不会归档。",
+            subagentStopConfirmBody("子A", "s1", 2),
+        )
         assertNull(parseSubagentStopError("""{"ok":true,"value":{"cancelled":true}}"""))
         assertEquals("请求被拒绝", parseSubagentStopError("""{"ok":false,"error":{"code":"x","message":"请求被拒绝"}}"""))
         assertEquals("停止请求被拒绝", parseSubagentStopError("""{"ok":false,"error":{}}"""))
@@ -162,5 +166,20 @@ class NativeAgentTeamTest {
         assertEquals("创建于 1 天前", subagentAgeLabel(1_000L, 1000L + 24L * 3_600_000L))
         assertEquals("创建于 2 天前", subagentAgeLabel(1_000L, 2000L + 2L * 24L * 3_600_000L))
         assertEquals("刚刚创建", subagentAgeLabel(20_000L, 10_000L))
+    }
+
+    @Test
+    fun ordersSubagentStopTargetsChildrenFirst() {
+        fun node(id: String, parent: String) = NativeSubagentNode(
+            NativeSubagentCatalogEntry(id, 0L, "continuable", id, id),
+            parent, 1, emptyList(),
+        )
+        val nodes = listOf(node("a", "root"), node("b", "a"), node("c", "b"), node("d", "a"))
+        assertEquals(listOf("c", "b", "a"), subagentStopTargets("a", nodes, setOf("a", "b", "c")))
+        assertEquals(listOf("c", "b", "d", "a"), subagentStopTargets("a", nodes, null))
+        assertEquals(listOf("x"), subagentStopTargets("x", nodes, setOf("x", "b")))
+        assertEquals(listOf("a"), subagentStopTargets("a", emptyList(), setOf("a", "b")))
+        val cyclic = listOf(node("a", "b"), node("b", "a"))
+        assertEquals(listOf("b", "a"), subagentStopTargets("a", cyclic, setOf("a", "b")))
     }
 }

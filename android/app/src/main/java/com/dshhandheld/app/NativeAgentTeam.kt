@@ -53,9 +53,29 @@ internal fun subagentAgeLabel(createdAt: Long, nowMillis: Long): String {
     }
 }
 
-/** 停止子智能体确认框正文：优先显示子会话标题，空标题回退 sessionId。 */
-internal fun subagentStopConfirmBody(title: String, sessionId: String): String =
-    "将停止子会话「" + title.trim().ifBlank { sessionId.trim() } + "」当前正在进行的回合；会话与历史保留，不会归档。"
+/** 停止子智能体确认框正文：优先显示子会话标题，空标题回退 sessionId；可附带运行中的下级子会话数。 */
+internal fun subagentStopConfirmBody(title: String, sessionId: String, descendantCount: Int = 0): String {
+    val label = title.trim().ifBlank { sessionId.trim() }
+    val descendants = if (descendantCount > 0) "及其 " + descendantCount + " 个运行中的下级子会话" else ""
+    return "将停止子会话「" + label + "」" + descendants + "当前正在进行的回合；会话与历史保留，不会归档。"
+}
+
+/**
+ * 停止目标的深度优先顺序：先更深的下级、后其父级，targetId 始终最后；runningIds 非 null 时仅包含其中运行中的下级
+ * （targetId 自身始终包含）。nodes 为展开后的子智能体目录树；重复/环由 visited 防止。
+ */
+internal fun subagentStopTargets(targetId: String, nodes: List<NativeSubagentNode>, runningIds: Set<String>? = null): List<String> {
+    val childrenByParent = nodes.groupBy { it.parentId }
+    val result = ArrayList<String>()
+    val visited = HashSet<String>()
+    fun visit(id: String) {
+        if (!visited.add(id)) return
+        childrenByParent[id].orEmpty().forEach { child -> visit(child.entry.id) }
+        if (id == targetId || runningIds == null || id in runningIds) result += id
+    }
+    visit(targetId)
+    return result
+}
 
 /** 解析 session/cancel envelope：成功返回 null；失败返回 Host message 或「停止请求被拒绝」；非 JSON 返回格式异常。 */
 internal fun parseSubagentStopError(raw: String?): String? {
