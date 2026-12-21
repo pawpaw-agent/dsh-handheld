@@ -77,9 +77,11 @@ internal fun NativeAgentTeamPanel(
     var stopTarget by remember(sessionId) { mutableStateOf<NativeSessionItem?>(null) }
     var stopBusy by remember(sessionId) { mutableStateOf(false) }
     var stopError by remember(sessionId) { mutableStateOf<String?>(null) }
+    var clockNow by remember(sessionId) { mutableStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(sessionId, reloadKey, activity.clientGeneration) {
         while (isActive) {
+            clockNow = System.currentTimeMillis()
             val raw = withContext(Dispatchers.IO) {
                 runCatching {
                     val projections = activity.loadSessionProjections(sessionId)
@@ -272,6 +274,7 @@ internal fun NativeAgentTeamPanel(
                                 node = node,
                                 running = item?.running == true,
                                 available = item != null,
+                                createdLabel = subagentAgeLabel(node.entry.createdAt, clockNow),
                                 onStop = if (item != null && item.running) {
                                     {
                                         stopError = null
@@ -470,6 +473,7 @@ private fun SubagentRow(
     running: Boolean,
     available: Boolean,
     onClick: () -> Unit,
+    createdLabel: String = "",
     onStop: (() -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
@@ -478,6 +482,7 @@ private fun SubagentRow(
     val secondaryParts = mutableListOf(subagentModeLabel(entry))
     if (entry.name.isNotBlank() && entry.name != subagentDisplayName(entry)) secondaryParts += entry.name
     if (node.ancestors.isNotEmpty()) secondaryParts += "来自：" + subagentAncestorLabel(node)
+    if (createdLabel.isNotBlank()) secondaryParts += createdLabel
     Row(
         Modifier.fillMaxWidth().padding(start = indent).clip(RoundedCornerShape(14.dp)).background(p.layer2)
             .border(1.dp, p.borderL2, RoundedCornerShape(14.dp))

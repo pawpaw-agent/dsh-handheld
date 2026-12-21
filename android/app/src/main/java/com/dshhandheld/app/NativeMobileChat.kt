@@ -961,6 +961,63 @@ internal fun NativeMobileChatScreen(
         }
     }
 
+    fun copySessionMarkdown() {
+        if (sessionExportBusy) {
+            onToast("正在处理 Session 导出，请稍候")
+            return
+        }
+        sessionExportBusy = true
+        scope.launch {
+            try {
+                val markdown = withContext(Dispatchers.IO) { activity.fetchSessionMarkdown(session.sessionId) }
+                if (markdown.isEmpty()) {
+                    onToast("会话内容为空，未复制")
+                } else {
+                    val copied = runCatching {
+                        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        manager.setPrimaryClip(ClipData.newPlainText("会话 Markdown", markdown))
+                    }
+                    if (copied.isSuccess) {
+                        onToast("Session 已复制为 Markdown")
+                    } else {
+                        onToast("无法写入剪贴板，请检查剪贴板权限后重试")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                onToast("复制 Session 失败：" + (t.message ?: t.javaClass.simpleName))
+            } finally {
+                sessionExportBusy = false
+            }
+        }
+    }
+
+    fun downloadSessionLog() {
+        if (sessionExportBusy) {
+            onToast("正在处理 Session 导出，请稍候")
+            return
+        }
+        sessionExportBusy = true
+        scope.launch {
+            try {
+                val safeName = NativeFileStore.sessionExportZipName(session.sessionId)
+                val saved = withContext(Dispatchers.IO) {
+                    val dest = NativeFileStore.cacheFile(context, safeName)
+                    activity.downloadSessionExport(session.sessionId, dest.absolutePath)
+                    NativeFileStore.saveToDownloads(context, dest, safeName)
+                }
+                onToast("Session 导出已保存到 " + saved)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                onToast("导出 Session 失败：" + (t.message ?: t.javaClass.simpleName))
+            } finally {
+                sessionExportBusy = false
+            }
+        }
+    }
+
     fun sendNow() {
         if (sending) return
         val rawInput = input
@@ -1019,6 +1076,7 @@ internal fun NativeMobileChatScreen(
                             pickedImage = null
                             pickedFile = null
                             if (commandName == "goal") goalReloadKey++
+                            if (chatCommandTriggersSessionExport(commandName)) downloadSessionLog()
                         }
                     }
                 } else {
@@ -1099,63 +1157,6 @@ internal fun NativeMobileChatScreen(
                 error = "加载更早失败：${t.message ?: t.javaClass.simpleName}"
             } finally {
                 loadingOlder = false
-            }
-        }
-    }
-
-    fun copySessionMarkdown() {
-        if (sessionExportBusy) {
-            onToast("正在处理 Session 导出，请稍候")
-            return
-        }
-        sessionExportBusy = true
-        scope.launch {
-            try {
-                val markdown = withContext(Dispatchers.IO) { activity.fetchSessionMarkdown(session.sessionId) }
-                if (markdown.isEmpty()) {
-                    onToast("会话内容为空，未复制")
-                } else {
-                    val copied = runCatching {
-                        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        manager.setPrimaryClip(ClipData.newPlainText("会话 Markdown", markdown))
-                    }
-                    if (copied.isSuccess) {
-                        onToast("Session 已复制为 Markdown")
-                    } else {
-                        onToast("无法写入剪贴板，请检查剪贴板权限后重试")
-                    }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                onToast("复制 Session 失败：" + (t.message ?: t.javaClass.simpleName))
-            } finally {
-                sessionExportBusy = false
-            }
-        }
-    }
-
-    fun downloadSessionLog() {
-        if (sessionExportBusy) {
-            onToast("正在处理 Session 导出，请稍候")
-            return
-        }
-        sessionExportBusy = true
-        scope.launch {
-            try {
-                val safeName = NativeFileStore.sessionExportZipName(session.sessionId)
-                val saved = withContext(Dispatchers.IO) {
-                    val dest = NativeFileStore.cacheFile(context, safeName)
-                    activity.downloadSessionExport(session.sessionId, dest.absolutePath)
-                    NativeFileStore.saveToDownloads(context, dest, safeName)
-                }
-                onToast("Session 导出已保存到 " + saved)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                onToast("导出 Session 失败：" + (t.message ?: t.javaClass.simpleName))
-            } finally {
-                sessionExportBusy = false
             }
         }
     }
@@ -1642,6 +1643,9 @@ internal fun NativeMobileChatScreen(
         )
     }
 }
+
+/** /export 成功执行后与 Web 一致自动触发会话日志 ZIP 保存。 */
+internal fun chatCommandTriggersSessionExport(commandName: String?): Boolean = commandName == "export"
 
 private fun ChatRow.turnClosedOr(closedTurns: Set<Int>): Boolean = turn in closedTurns
 
