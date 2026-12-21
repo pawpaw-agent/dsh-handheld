@@ -123,12 +123,13 @@ class HtmlStylesheetTest {
         assertTrue(deep.italic)
         assertEquals(0xFFFFFF00.toInt(), deep.background)
 
-        // 兄弟/伪类/属性/前导或尾随组合器都忽略。
-        assertTrue(
-            parseHtmlStyleSheet(
-                "a + b { color:red; } a ~ b { color:red; } > p { color:red; } p > { color:red; } p:hover { color:red; } .bad[title] { color:red; }",
-            ).isEmpty(),
+        // 兄弟选择器现已支持；前导/尾随组合器、未支持伪类与属性选择器仍忽略。
+        val siblingRules = parseHtmlStyleSheet(
+            "a + b { color:red; } a ~ b { color:red; } > p { color:red; } p > { color:red; } p:hover { color:red; } .bad[title] { color:red; }",
         )
+        assertEquals(2, siblingRules.size)
+        assertEquals(listOf(2), siblingRules[0].selectors.map { it.specificity })
+        assertEquals(listOf(2), siblingRules[1].selectors.map { it.specificity })
     }
 
     @Test
@@ -227,5 +228,52 @@ class HtmlStylesheetTest {
         assertTrue(inline.bold)
         assertEquals(0xFF336699.toInt(), inline.color)
         assertEquals(1.8f, inline.lineHeightMultiplier!!, 0.01f)
+    }
+
+    @Test
+    fun supportsSiblingCombinatorsAndStructuralPseudos() {
+        val body = sanitizeHtmlPreview(
+            """<style>
+            h1 + p { color: red; }
+            h1 ~ p { font-weight: bold; }
+            p + p { font-style: italic; }
+            li:first-child { color: blue; }
+            li:last-child { background-color: yellow; }
+            li:only-child { color: green; }
+            .box > span:empty { font-weight: bold; }
+            a:hover, li::before { color: pink; }
+            </style>
+            <h1>T</h1><p id="a">Adj</p><p id="b">Sib</p>
+            <ul><li id="one">One</li><li id="two">Two</li><li id="three">Three</li></ul>
+            <ul><li id="solo">Solo</li></ul>
+            <div class="box"><span id="empty"></span><span id="text">Has</span></div>
+            <a href="#">Link</a>""",
+        )!!
+        val paragraphs = body.select("p")
+        assertEquals(2, paragraphs.size)
+        val first = parseHtmlStyleAttribute(paragraphs[0].attr("style"))
+        assertEquals(0xFFFF0000.toInt(), first.color)
+        assertTrue(first.bold)
+        assertFalse(first.italic)
+        val second = parseHtmlStyleAttribute(paragraphs[1].attr("style"))
+        assertNull(second.color)
+        assertTrue(second.bold)
+        assertTrue(second.italic)
+        val listItems = body.select("ul").first()!!.select("li")
+        val one = parseHtmlStyleAttribute(listItems[0].attr("style"))
+        assertEquals(0xFF0000FF.toInt(), one.color)
+        assertNull(one.background)
+        val two = parseHtmlStyleAttribute(listItems[1].attr("style"))
+        assertNull(two.color)
+        assertNull(two.background)
+        val three = parseHtmlStyleAttribute(listItems[2].attr("style"))
+        assertNull(three.color)
+        assertEquals(0xFFFFFF00.toInt(), three.background)
+        val solo = parseHtmlStyleAttribute(body.selectFirst("#solo")!!.attr("style"))
+        assertEquals(0xFF008000.toInt(), solo.color)
+        assertEquals(0xFFFFFF00.toInt(), solo.background)
+        assertTrue(parseHtmlStyleAttribute(body.selectFirst("#empty")!!.attr("style")).bold)
+        assertTrue(body.selectFirst("#text")!!.attr("style").isEmpty())
+        assertTrue(body.selectFirst("a")!!.attr("style").isEmpty())
     }
 }
