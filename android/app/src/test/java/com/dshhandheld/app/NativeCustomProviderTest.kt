@@ -315,4 +315,17 @@ class NativeCustomProviderTest {
         assertEquals("text", createdModels.getJSONObject(0).getJSONArray("input").getString(0))
         assertEquals(1, createdModels.getJSONObject(1).length())
     }
+
+    @Test
+    fun clearsCatalogProviderKeyWhilePreservingFields() {
+        val existing = org.json.JSONObject("""{"displayName":"OpenAI","apiKeyEnv":"OPENAI_API_KEY","headers":{"X-Test":"1"},"models":[{"id":"gpt-x"}]}""")
+        val cleared = catalogProviderProfileClearingKey(existing)
+        assertFalse(cleared.has("apiKeyEnv"))
+        assertEquals("OpenAI", cleared.getString("displayName"))
+        assertEquals("1", cleared.getJSONObject("headers").getString("X-Test"))
+        assertEquals("gpt-x", cleared.getJSONArray("models").getJSONObject(0).getString("id"))
+        assertTrue(existing.has("apiKeyEnv"))
+        val empty = catalogProviderProfileClearingKey(null)
+        assertFalse(empty.has("apiKeyEnv"))
+    }
 }
