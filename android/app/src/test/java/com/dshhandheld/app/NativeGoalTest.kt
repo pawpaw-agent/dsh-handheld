@@ -94,4 +94,18 @@ class NativeGoalTest {
         assertEquals("目标操作失败：Host offline（gateway/internal）", goalErrorMessage("gateway/internal", "Host offline"))
         assertEquals("目标操作失败，请稍后重试。", goalErrorMessage(null, null))
     }
+
+    @Test
+    fun goalCanCompleteForNonCompletePhasesAndCreateRefEnvelope() {
+        val active = NativeGoalView("g1", 1, "obj", "active", 10, 0, "", "", "armed", 0, 0)
+        assertTrue(goalCanComplete(active))
+        assertTrue(goalCanComplete(active.copy(phase = "paused", activation = "disarmed")))
+        assertTrue(goalCanComplete(active.copy(phase = "blocked", activation = "disarmed")))
+        assertFalse(goalCanComplete(active.copy(phase = "complete", activation = "disarmed")))
+        assertFalse(goalCanComplete(null))
+
+        val created = parseGoalMutationEnvelope("""{"ok":true,"value":{"ref":{"id":"g1","revision":1}}}""")
+        assertTrue(created.ok)
+        assertNull(created.goal)
+    }
 }

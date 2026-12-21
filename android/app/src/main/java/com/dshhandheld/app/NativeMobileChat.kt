@@ -165,6 +165,10 @@ internal fun NativeMobileChatScreen(
     var goalEditOpen by remember(session.sessionId) { mutableStateOf(false) }
     var goalDraft by remember(session.sessionId) { mutableStateOf("") }
     var goalEditError by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    var goalCreateOpen by remember(session.sessionId) { mutableStateOf(false) }
+    var goalCreateDraft by remember(session.sessionId) { mutableStateOf("") }
+    var goalCreateError by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    var goalCompleteConfirm by remember(session.sessionId) { mutableStateOf(false) }
     var goalReloadKey by remember(session.sessionId) { mutableIntStateOf(0) }
     // 与 Web 端一致：除 follow 流内的 turn/start|end 外，也消费 App 级 api-session/status，
     // 这样即使当前 follow 流重连/漏事件，手机上的运行中指示也能跟 Host/Web 对齐。
@@ -246,6 +250,39 @@ internal fun NativeMobileChatScreen(
         }
     }
 
+    fun submitGoalCreate() {
+        val objective = goalCreateDraft.trim()
+        if (objective.isEmpty() || goalActionBusy) return
+        goalActionBusy = true
+        goalCreateError = null
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    activity.goalCreate(session.sessionId, objective)
+                }
+                val outcome = parseGoalMutationEnvelope(raw)
+                if (outcome.ok) {
+                    goalCreateOpen = false
+                    goalCreateError = null
+                    goalReloadKey++
+                    onToast("目标已创建")
+                } else {
+                    goalCreateError = goalErrorMessage(outcome.errorCode, outcome.errorMessage)
+                    val upper = outcome.errorCode.orEmpty().uppercase()
+                    if (upper.contains("ALREADY_EXISTS") || upper.contains("STALE") ||
+                        upper.contains("NOT_FOUND") || outcome.errorMessage.orEmpty().contains("no current goal")
+                    ) goalReloadKey++
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                goalCreateError = goalErrorMessage(null, t.message)
+            } finally {
+                goalActionBusy = false
+            }
+        }
+    }
+
     fun performGoalAction(action: String) {
         val current = goal ?: return
         if (goalActionBusy) return
@@ -257,6 +294,7 @@ internal fun NativeMobileChatScreen(
                     when (action) {
                         "pause" -> activity.goalPause(session.sessionId, current.id, current.revision)
                         "resume" -> activity.goalResume(session.sessionId, current.id, current.revision)
+                        "complete" -> activity.goalComplete(session.sessionId, current.id, current.revision)
                         "clear" -> activity.goalClear(session.sessionId, current.id, current.revision)
                         else -> ""
                     }
@@ -265,6 +303,10 @@ internal fun NativeMobileChatScreen(
                 if (outcome.ok) {
                     if (action == "clear") goal = null else outcome.goal?.let { goal = it }
                     goalEditOpen = false
+                    if (action == "complete") {
+                        goalCompleteConfirm = false
+                        onToast("目标已完成")
+                    }
                     goalReloadKey++
                 } else {
                     goalError = goalErrorMessage(outcome.errorCode, outcome.errorMessage)
@@ -1326,6 +1368,7 @@ internal fun NativeMobileChatScreen(
                     onClear = { performGoalAction("clear") },
                     onPause = { performGoalAction("pause") },
                     onResume = { performGoalAction("resume") },
+                    onComplete = { goalCompleteConfirm = true },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 6.dp),
                 )
             }
@@ -1412,6 +1455,14 @@ internal fun NativeMobileChatScreen(
                             } catch (ce: CancellationException) { throw ce } catch (t: Throwable) { onToast("归档失败：${t.message ?: "未知错误"}") }
                         }
                     }
+                    if (goal == null || goal?.phase == "complete") {
+                        ChatMenuItem(R.drawable.lucide_ic_sparkle, "设定目标") {
+                            menuOpen = false
+                            goalCreateDraft = ""
+                            goalCreateError = null
+                            goalCreateOpen = true
+                        }
+                    }
                 ChatMenuItem(R.drawable.lucide_ic_chevron_left, "返回首页") { menuOpen = false; onBackHome() }
             }
         }
@@ -1489,6 +1540,25 @@ internal fun NativeMobileChatScreen(
         onDismiss = { if (!goalActionBusy) { goalEditOpen = false; goalEditError = null } },
         onSave = { submitGoalEdit() },
     )
+    GoalEditDialog(
+        visible = goalCreateOpen,
+        draft = goalCreateDraft,
+        onDraftChange = { goalCreateDraft = it; goalCreateError = null },
+        busy = goalActionBusy,
+        error = goalCreateError,
+        onDismiss = { if (!goalActionBusy) { goalCreateOpen = false; goalCreateError = null } },
+        onSave = { submitGoalCreate() },
+        creating = true,
+    )
+    if (goalCompleteConfirm) {
+        MobConfirmDialog(
+            title = "完成这个目标？",
+            body = "完成后会停止自动续跑，当前目标以已完成状态保留；如需继续同一目标，需要重新设定。",
+            confirmText = "完成目标",
+            onConfirm = { if (!goalActionBusy) performGoalAction("complete") },
+            onDismiss = { if (!goalActionBusy) goalCompleteConfirm = false },
+        )
+    }
 }
 
 private fun ChatRow.turnClosedOr(closedTurns: Set<Int>): Boolean = turn in closedTurns

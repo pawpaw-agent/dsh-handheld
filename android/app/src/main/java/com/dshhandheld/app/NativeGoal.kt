@@ -106,6 +106,10 @@ internal fun goalCanPause(goal: NativeGoalView?): Boolean =
 internal fun goalCanResume(goal: NativeGoalView?): Boolean =
     goal != null && (goal.phase == "paused" || goal.phase == "blocked" || (goal.phase == "active" && goal.activation == "disarmed"))
 
+/** 进行中/暂停/受阻目标都可标记完成并停止续跑；已完成目标不再提供。 */
+internal fun goalCanComplete(goal: NativeGoalView?): Boolean =
+    goal != null && goal.phase != "complete" && goalPhaseLabel(goal) != null
+
 internal fun goalRoundLabel(goal: NativeGoalView?): String {
     if (goal == null) return ""
     val started = goal.roundsStarted.coerceAtLeast(0)

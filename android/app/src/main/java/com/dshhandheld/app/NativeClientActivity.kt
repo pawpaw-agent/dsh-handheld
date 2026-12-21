@@ -582,6 +582,18 @@ class NativeClientActivity : ComponentActivity() {
         c.rpcEnvelope("goals/resume", args.toString())
     }
 
+    fun goalCreate(sessionId: String, objective: String, maxGoalRounds: Int? = null): String = authed { c ->
+        val request = JSONObject().put("objective", objective)
+        if (maxGoalRounds != null) request.put("maxGoalRounds", maxGoalRounds)
+        val args = JSONObject().put("agentId", sessionId).put("request", request)
+        c.rpcEnvelope("goals/create", args.toString())
+    }
+
+    fun goalComplete(sessionId: String, goalId: String, revision: Long): String = authed { c ->
+        val args = JSONObject().put("agentId", sessionId).put("ref", goalRefJson(goalId, revision))
+        c.rpcEnvelope("goals/complete", args.toString())
+    }
+
     fun goalClear(sessionId: String, goalId: String, revision: Long): String = authed { c ->
         val args = JSONObject().put("agentId", sessionId).put("ref", goalRefJson(goalId, revision))
         c.rpcEnvelope("goals/clear", args.toString())

@@ -43,12 +43,14 @@ internal fun GoalDock(
     onClear: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onComplete: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
     val label = goalPhaseLabel(goal) ?: return
     val canPause = goalCanPause(goal)
     val canResume = goalCanResume(goal)
+    val canComplete = goalCanComplete(goal)
     val labelColor = when (goal.phase) {
         "blocked" -> if (p.dark) p.errorSoft else p.error
         else -> p.accent
@@ -107,6 +109,7 @@ internal fun GoalDock(
                 Spacer(Modifier.width(6.dp))
             }
             GoalTextAction("编辑", enabled = !busy, onClick = onEdit)
+            if (canComplete) GoalTextAction("完成", enabled = !busy, onClick = onComplete)
             GoalTextAction("清除", enabled = !busy, onClick = onClear)
             if (canPause) GoalTextAction("暂停", enabled = !busy, onClick = onPause)
             if (canResume) GoalTextAction("继续", enabled = !busy, onClick = onResume)
@@ -145,6 +148,7 @@ internal fun GoalEditDialog(
     error: String?,
     onDismiss: () -> Unit,
     onSave: () -> Unit,
+    creating: Boolean = false,
 ) {
     val p = LocalDshPalette.current
     ChatFadeDialog(
@@ -164,9 +168,20 @@ internal fun GoalEditDialog(
                     .border(1.dp, p.borderL2, RoundedCornerShape(20.dp))
                     .padding(18.dp),
             ) {
-                Text("编辑目标", color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (creating) "设定目标" else "编辑目标",
+                    color = p.textPrimary,
+                    fontSize = 16.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.Medium,
+                )
                 Spacer(Modifier.height(4.dp))
-                Text("修改长期目标内容；阶段与轮次保持不变。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                Text(
+                    if (creating) "创建一个长期目标；智能体会在各轮自动续跑，直到完成、暂停或清除。" else "修改长期目标内容；阶段与轮次保持不变。",
+                    color = p.textTertiary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
                 Spacer(Modifier.height(12.dp))
                 Box(
                     modifier = Modifier
@@ -197,7 +212,7 @@ internal fun GoalEditDialog(
                 }
                 if (busy) {
                     Spacer(Modifier.height(8.dp))
-                    Text("正在保存目标…", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                    Text(if (creating) "正在创建目标…" else "正在保存目标…", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
                 }
                 error?.takeIf { it.isNotBlank() }?.let { message ->
                     Spacer(Modifier.height(8.dp))
@@ -217,7 +232,7 @@ internal fun GoalEditDialog(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "保存目标",
+                            if (creating) "创建目标" else "保存目标",
                             color = if (!busy && draft.trim().isNotEmpty()) p.primaryButtonText else p.textTertiary,
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
