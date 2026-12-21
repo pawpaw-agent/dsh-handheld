@@ -57,3 +57,27 @@ internal fun terminalInputAction(previous: String, current: String, sentinel: St
 
 private fun codePointCount(text: String): Int =
     if (text.isEmpty()) 0 else text.codePointCount(0, text.length)
+
+internal const val TERMINAL_BRACKETED_PASTE_START = "\u001b[200~"
+internal const val TERMINAL_BRACKETED_PASTE_END = "\u001b[201~"
+
+/**
+ * 将（经 emulator.paste 处理的）待发送文本切成符合 Host 输入帧大小的分片。
+ * 括号粘贴模式用 ESC[200~ / ESC[201~ 包裹；分片时首片保留开始标记、末片保留结束标记，避免标记被截断。
+ */
+internal fun terminalPasteFrames(encoded: String, maxChunkChars: Int = 2048): List<String> {
+    if (encoded.isEmpty()) return emptyList()
+    val limit = maxChunkChars.coerceAtLeast(1)
+    if (encoded.startsWith(TERMINAL_BRACKETED_PASTE_START) && encoded.endsWith(TERMINAL_BRACKETED_PASTE_END) &&
+        encoded.length >= TERMINAL_BRACKETED_PASTE_START.length + TERMINAL_BRACKETED_PASTE_END.length
+    ) {
+        val body = encoded.substring(TERMINAL_BRACKETED_PASTE_START.length, encoded.length - TERMINAL_BRACKETED_PASTE_END.length)
+        if (body.isEmpty()) return listOf(TERMINAL_BRACKETED_PASTE_START + TERMINAL_BRACKETED_PASTE_END)
+        val chunks = body.chunked(limit)
+        return chunks.mapIndexed { index, chunk ->
+            (if (index == 0) TERMINAL_BRACKETED_PASTE_START else "") + chunk +
+                (if (index == chunks.lastIndex) TERMINAL_BRACKETED_PASTE_END else "")
+        }
+    }
+    return encoded.chunked(limit)
+}

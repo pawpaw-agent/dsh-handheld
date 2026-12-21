@@ -435,13 +435,7 @@ internal fun NativeTerminalPanel(
         if (clip.itemCount <= 0) return
         val raw = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
         if (raw.isEmpty()) return
-        val normalized = raw.replace("\r\n", "\r").replace('\n', '\r')
-        var index = 0
-        while (index < normalized.length) {
-            val end = min(normalized.length, index + 2048)
-            engine.write(normalized.substring(index, end), typed = true)
-            index = end
-        }
+        engine.paste(raw)
         resetHiddenField()
     }
 

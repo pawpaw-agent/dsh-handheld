@@ -383,6 +383,7 @@ private class ResolvedStyle(val fg: Int, val bg: Int, val flags: Int)
 private class TerminalEmulatorCore {
     private val lock = Any()
     private var emulator: TerminalEmulator? = null
+    private var pasteCapture: StringBuilder? = null
     private var cols: Int = 80
     private var rows: Int = 24
     private var scrollback: Int = TerminalEnvironment.DEFAULT.scrollback
@@ -390,7 +391,14 @@ private class TerminalEmulatorCore {
 
     private fun createEngine(columns: Int, lineRows: Int): TerminalEmulator {
         val transcript = scrollback.coerceIn(TerminalEmulator.TERMINAL_TRANSCRIPT_ROWS_MIN, TerminalEmulator.TERMINAL_TRANSCRIPT_ROWS_MAX)
-        val output = TerminalEmulatorOutput { bytes -> replySink?.invoke(bytes) }
+        val output = TerminalEmulatorOutput { bytes ->
+            val capture = pasteCapture
+            if (capture != null) {
+                capture.append(String(bytes, StandardCharsets.UTF_8))
+            } else {
+                replySink?.invoke(bytes)
+            }
+        }
         return TerminalEmulator(output, columns.coerceAtLeast(2), lineRows.coerceAtLeast(1), transcript, TerminalNoopSessionClient())
     }
 
@@ -418,6 +426,19 @@ private class TerminalEmulatorCore {
             val fresh = createEngine(c, r)
             emulator = fresh
             if (screenUtf8.isNotEmpty()) fresh.append(screenUtf8, screenUtf8.size)
+        }
+    }
+
+    /** 用 Termux emulator 的 paste 规则生成本地应发送文本（去控制序列、换行→CR、按模式加括号粘贴标记）；不改本地屏幕。 */
+    fun pasteText(text: String): String? = synchronized(lock) {
+        val emulator = emulator ?: return null
+        val capture = StringBuilder()
+        pasteCapture = capture
+        try {
+            emulator.paste(text)
+            return capture.toString()
+        } finally {
+            pasteCapture = null
         }
     }
 
@@ -921,6 +942,25 @@ internal class TerminalEngine(
         synchronized(inputLock) {
             if (!canSendLocked()) return
             sendCommandLocked("write", data, typed, 0, 0)
+        }
+    }
+
+    /** 粘贴文本：使用镜像 emulator 的括号粘贴模式生成帧并发送到 PTY；不绕过输入预算。 */
+    fun paste(text: String) {
+        if (text.isEmpty()) return
+        synchronized(inputLock) {
+            if (!canSendLocked()) return
+            val encoded = core.pasteText(text) ?: return
+            val frames = terminalPasteFrames(encoded)
+            val env = _ui.value.environment ?: TerminalEnvironment.DEFAULT
+            val totalBytes = frames.sumOf { it.toByteArray(StandardCharsets.UTF_8).size }
+            if (inputBytes + totalBytes > env.maxInputBytes) {
+                failInputLocked("输入缓冲区已满")
+                return
+            }
+            for (frame in frames) {
+                sendCommandLocked("write", frame, true, 0, 0)
+            }
         }
     }
 
