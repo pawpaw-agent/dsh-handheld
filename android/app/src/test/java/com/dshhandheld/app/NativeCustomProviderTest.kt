@@ -154,4 +154,23 @@ class NativeCustomProviderTest {
             ).apiKey,
         )
     }
+
+    @Test
+    fun buildsCatalogProviderProfilePreservingExistingFields() {
+        val existing = org.json.JSONObject("""{"displayName":"OpenAI","headers":{"X-Test":"1"},"models":[{"id":"gpt-x"}]}""")
+        val empty = catalogProviderProfile(null, "", "OPENAI_API_KEY")
+        assertEquals(0, empty.length())
+        val kept = catalogProviderProfile(existing, " ", "OPENAI_API_KEY")
+        assertEquals("OpenAI", kept.getString("displayName"))
+        assertEquals("1", kept.getJSONObject("headers").getString("X-Test"))
+        assertFalse(kept.has("apiKeyEnv"))
+        val withKey = catalogProviderProfile(existing, " sk-test ", "OPENAI_API_KEY")
+        assertEquals("OPENAI_API_KEY", withKey.getString("apiKeyEnv"))
+        assertEquals("OpenAI", withKey.getString("displayName"))
+        assertEquals("gpt-x", withKey.getJSONArray("models").getJSONObject(0).getString("id"))
+        assertNull(catalogProviderKeyError(""))
+        assertNull(catalogProviderKeyError("sk-key"))
+        assertEquals("API 密钥不能包含空格或换行", catalogProviderKeyError("a b"))
+        assertTrue(catalogProviderKeyError("Bearer x")!!.contains("Bearer"))
+    }
 }

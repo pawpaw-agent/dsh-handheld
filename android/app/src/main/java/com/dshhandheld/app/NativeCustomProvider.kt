@@ -106,6 +106,28 @@ internal fun validateCustomProvider(
 }
 
 
+
+/** 内置目录 Provider 的最小 profile：保留已有高级字段；填写密钥时设置 apiKeyEnv，留空则仅物化空 profile。 */
+internal fun catalogProviderProfile(existing: JSONObject?, keyValue: String, keyRef: String): JSONObject {
+    val profile = existing?.let { JSONObject(it.toString()) } ?: JSONObject()
+    val key = keyValue.trim()
+    if (key.isNotEmpty()) profile.put("apiKeyEnv", keyRef.trim())
+    return profile
+}
+
+/** 目录 Provider 密钥校验（可留空使用环境认证）；返回可展示错误或 null。 */
+internal fun catalogProviderKeyError(keyValue: String): String? {
+    val key = keyValue.trim()
+    if (key.isEmpty()) return null
+    return when {
+        key.startsWith("Bearer ", ignoreCase = true) -> "请去掉开头的 Bearer 前缀，只填写纯 API 密钥"
+        (key.startsWith("\"") && key.endsWith("\"")) || (key.startsWith("'") && key.endsWith("'")) ->
+            "请去掉 API 密钥首尾的引号"
+        key.any { it.isWhitespace() } -> "API 密钥不能包含空格或换行"
+        else -> null
+    }
+}
+
 /** 编辑现有 provider 时保留表单未暴露的高级字段（headers/retry/模型元数据等），仅按表单更新基础字段。 */
 internal fun mergeCustomProviderProfile(
     existing: JSONObject?,

@@ -1491,6 +1491,7 @@ internal fun NativeSettingsScreen(
     var credentialEdit by remember { mutableStateOf<CredentialEditRequest?>(null) }
     var customProviderOpen by remember { mutableStateOf(false) }
     var customProviderEdit by remember { mutableStateOf<ProviderRowUi?>(null) }
+    var catalogProviderOpen by remember { mutableStateOf(false) }
     var presetGuide by remember { mutableStateOf<PresetGuideRequest?>(null) }
     var presetConfig by remember { mutableStateOf<PresetConfigRequest?>(null) }
     var fontSizeDraft by remember { mutableStateOf<Int?>(null) }
@@ -1802,6 +1803,7 @@ internal fun NativeSettingsScreen(
                                 }
                             },
                             onAddProvider = { customProviderOpen = true },
+                            onAddCatalogProvider = { catalogProviderOpen = true },
                         )
                         SettingsTab.Presets -> PresetsPage(
                             state = state,
@@ -1881,6 +1883,21 @@ internal fun NativeSettingsScreen(
                 onSaved = { ref, message ->
                     customProviderOpen = false
                     customProviderEdit = null
+                    showToast(message)
+                    scope.launch {
+                        state.loadModels()
+                        state.refreshAfterCredentialChange(ref)
+                    }
+                },
+            )
+        }
+        if (catalogProviderOpen) {
+            CatalogProviderAddOverlay(
+                activity = activity,
+                state = state,
+                onDismiss = { catalogProviderOpen = false },
+                onSaved = { ref, message ->
+                    catalogProviderOpen = false
                     showToast(message)
                     scope.launch {
                         state.loadModels()
@@ -3143,6 +3160,7 @@ private fun ModelsPage(
     onReload: () -> Unit,
     onReloadCredentials: () -> Unit,
     onAddProvider: () -> Unit,
+    onAddCatalogProvider: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     SettingsPage {
@@ -3218,11 +3236,24 @@ private fun ModelsPage(
         ) {
             Icon(painterResource(R.drawable.lucide_ic_plus), null, tint = p.textPrimary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("添加模型提供商", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+            Text("添加自定义模型 API", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(dashedShape)
+                .border(1.dp, p.borderL3, dashedShape)
+                .clickable(onClick = onAddCatalogProvider)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(painterResource(R.drawable.lucide_ic_plus), null, tint = p.textPrimary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("从内置目录添加提供商", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "可添加自定义模型 API 提供商；自定义提供商卡片点「编辑」可修改协议/Base URL/模型 ID 与密钥（保留高级字段）。模型名、上下文/输出上限、推理档位等模型级高级配置仍建议使用 Web 端。",
+            "可从内置目录选择 OpenAI、Anthropic 等已安装提供商并填写 API 密钥；也可添加自定义模型 API（自定义卡片点「编辑」可修改协议/Base URL/模型 ID 与密钥，保留高级字段）。模型名、上下文/输出上限、推理档位等模型级高级配置仍建议使用 Web 端。",
             color = p.textTertiary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
@@ -4708,6 +4739,237 @@ private fun CustomProviderAddOverlay(
                     } else {
                         "与 Web 端一致：配置写入 llm-pi-ai 的 providers.<id>，API 密钥写入受管凭据；不会显示在页面或日志中。"
                     },
+                    color = p.textTertiary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogProviderAddOverlay(
+    activity: NativeClientActivity,
+    state: NativeSettingsState,
+    onDismiss: () -> Unit,
+    onSaved: (keyRef: String, message: String) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val scope = rememberCoroutineScope()
+    fun profileOf(row: ProviderRowUi): JSONObject? =
+        jsonAt(state.value(row.settingsNs), row.settingsPath) as? JSONObject
+
+    val available = remember(state.providers) {
+        state.providers.filter { row ->
+            !row.isAccount && !row.declared && !row.active &&
+                row.settingsNs.isNotBlank() && row.settingsPath.isNotEmpty() &&
+                profileOf(row) == null
+        }
+    }
+    var selectedId by remember(available) { mutableStateOf(available.firstOrNull()?.provider) }
+    val selected = available.firstOrNull { it.provider == selectedId }
+    var apiKey by remember { mutableStateOf("") }
+    var revealKey by remember { mutableStateOf(false) }
+    var keyError by remember { mutableStateOf<String?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    BackHandler(onBack = { if (!busy) onDismiss() })
+
+    fun submit() {
+        val row = selected ?: return
+        if (busy) return
+        val checkedKey = catalogProviderKeyError(apiKey)
+        keyError = checkedKey
+        failure = null
+        if (checkedKey != null) return
+        busy = true
+        scope.launch {
+            try {
+                val key = apiKey.trim()
+                val keyRef = row.apiKeyEnv?.takeIf { it.isNotBlank() } ?: row.derivedKeyRef
+                val existing = profileOf(row)
+                val profile = catalogProviderProfile(existing, key, keyRef)
+                val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
+                if (written != null) {
+                    failure = "添加失败：" + written
+                    busy = false
+                    return@launch
+                }
+                if (key.isNotEmpty()) {
+                    val stored = rpcIo(activity, "credentials/set", JSONObject().put("ref", keyRef).put("value", key))
+                    busy = false
+                    if (stored.isFailure) {
+                        onSaved(
+                            keyRef,
+                            "提供商已添加，但 API 密钥保存失败：" + errorText(stored.exceptionOrNull()) + "；请在提供商列表点「编辑」补填密钥。",
+                        )
+                    } else {
+                        onSaved(keyRef, "已添加模型提供商：" + row.displayName)
+                    }
+                } else {
+                    busy = false
+                    onSaved(keyRef, "已添加模型提供商：" + row.displayName)
+                }
+            } catch (ce: CancellationException) {
+                busy = false
+                throw ce
+            } catch (t: Throwable) {
+                busy = false
+                failure = "添加失败：" + errorText(t)
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(p.bgBase)) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SettingsIconButton(
+                    iconRes = R.drawable.lucide_ic_x,
+                    contentDescription = "关闭",
+                    onClick = { if (!busy) onDismiss() },
+                    enabled = !busy,
+                    tint = p.textPrimary,
+                    size = 32.dp,
+                    iconSize = 18.dp,
+                )
+                Spacer(Modifier.width(4.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("从内置目录添加提供商", color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+                    Text("选择已安装目录中的提供商并填写 API 密钥", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 28.dp),
+            ) {
+                if (available.isEmpty()) {
+                    SettingsCard {
+                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                            Text("目录中的提供商都已添加。", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            Text("当前没有可添加的内置提供商；如需连接自定义端点，请返回使用「添加自定义模型 API」。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                            Spacer(Modifier.height(14.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                SettingsActionButton("返回", onClick = onDismiss, primary = false, height = 40.dp)
+                            }
+                        }
+                    }
+                    return@Column
+                }
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("提供商", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            available.forEach { row ->
+                                val active = row.provider == selectedId
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) p.selector else p.inputMajor)
+                                        .border(1.dp, if (active) p.accent else p.borderL2, RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !busy) {
+                                            selectedId = row.provider
+                                            keyError = null
+                                            failure = null
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SettingsDot(if (active) p.accent else p.textCaption)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            row.displayName,
+                                            color = p.textPrimary,
+                                            fontSize = 13.sp,
+                                            lineHeight = 20.sp,
+                                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (row.provider != row.displayName) {
+                                            Text("ID：" + row.provider, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    if (active) {
+                                        Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.accent, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                        selected?.let { row ->
+                            Spacer(Modifier.height(12.dp))
+                            Text("API 密钥（可选）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            ProviderFormInput(
+                                value = apiKey,
+                                onValueChange = { apiKey = it; keyError = null; failure = null },
+                                placeholder = "留空使用环境认证（如已配置环境变量）",
+                                enabled = !busy,
+                                hasError = keyError != null,
+                                visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailing = if (apiKey.isNotEmpty()) {
+                                    {
+                                        SettingsIconButton(
+                                            iconRes = if (revealKey) R.drawable.lucide_ic_eye_off else R.drawable.lucide_ic_eye,
+                                            contentDescription = if (revealKey) "隐藏密钥" else "显示密钥",
+                                            onClick = { revealKey = !revealKey },
+                                            tint = p.textSecondary,
+                                            size = 32.dp,
+                                            iconSize = 16.dp,
+                                            touchSize = 40.dp,
+                                        )
+                                    }
+                                } else null,
+                            )
+                            keyError?.let { FieldErrorText(it) }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "密钥将写入受管凭据 " + (row.apiKeyEnv ?: row.derivedKeyRef) + "；留空则只创建提供商配置并依赖环境认证。",
+                                color = p.textTertiary,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                            )
+                            failure?.takeIf { it.isNotBlank() }?.let { message ->
+                                Spacer(Modifier.height(10.dp))
+                                Text(message, color = p.error, fontSize = 13.sp, lineHeight = 20.sp)
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SettingsActionButton(
+                                    text = "取消",
+                                    onClick = onDismiss,
+                                    primary = false,
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    fillWidth = true,
+                                    height = 40.dp,
+                                )
+                                SettingsActionButton(
+                                    text = if (busy) "添加中…" else "添加",
+                                    onClick = { submit() },
+                                    primary = true,
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    fillWidth = true,
+                                    height = 40.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "内置目录提供商继承其端点、协议与模型；API 密钥写入受管凭据，不会显示在页面或日志中。模型级高级配置仍可在 Web 端调整。",
                     color = p.textTertiary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
