@@ -55,4 +55,41 @@ class NativePdfTextSearchRobolectricTest {
             file.delete()
         }
     }
+
+    @Test
+    fun readsPageTextForClipboardCopyAndReportsEmptyOrUnavailable() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        PDFBoxResourceLoader.init(context.applicationContext)
+        val file = File(context.cacheDir, "native-pdf-copy-test.pdf")
+        PDDocument().use { doc ->
+            val page = PDPage()
+            doc.addPage(page)
+            PDPageContentStream(doc, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(50f, 700f)
+                stream.showText("Text to copy")
+                stream.endText()
+            }
+            doc.addPage(PDPage())
+            doc.save(file)
+        }
+        try {
+            val text = readPdfPageText(context.applicationContext, file, 0)
+            assertTrue(text is PdfPageTextResult.Text)
+            assertTrue((text as PdfPageTextResult.Text).text.contains("Text to copy"))
+            assertTrue(readPdfPageText(context.applicationContext, file, 1) is PdfPageTextResult.Empty)
+            assertTrue(readPdfPageText(context.applicationContext, file, 99) is PdfPageTextResult.Empty)
+        } finally {
+            file.delete()
+        }
+
+        val broken = File(context.cacheDir, "native-pdf-copy-broken.bin")
+        broken.writeText("not a pdf")
+        try {
+            assertTrue(readPdfPageText(context.applicationContext, broken, 0) is PdfPageTextResult.Unavailable)
+        } finally {
+            broken.delete()
+        }
+    }
 }
