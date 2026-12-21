@@ -64,6 +64,7 @@ internal fun NativeAgentTeamPanel(
     val p = LocalDshPalette.current
     val scope = rememberCoroutineScope()
     var snapshot by remember(sessionId) { mutableStateOf<NativeAgentTeamSnapshot?>(null) }
+    var subagentNodes by remember(sessionId) { mutableStateOf<List<NativeSubagentNode>>(emptyList()) }
     var sessions by remember(sessionId) { mutableStateOf<Map<String, NativeSessionItem>>(emptyMap()) }
     var loading by remember(sessionId) { mutableStateOf(true) }
     var loadError by remember(sessionId) { mutableStateOf<String?>(null) }
@@ -78,15 +79,41 @@ internal fun NativeAgentTeamPanel(
             val raw = withContext(Dispatchers.IO) {
                 runCatching {
                     val projections = activity.loadSessionProjections(sessionId)
+                    val parsed = parseAgentTeamSnapshot(projections)
                     val all = activity.loadSessions(includeSubagents = true)
-                    projections to all
+                    val byId = all.associateBy { it.sessionId }
+                    val catalogs = LinkedHashMap<String, List<NativeSubagentCatalogEntry>>()
+                    catalogs[sessionId] = parsed?.subagents.orEmpty()
+                    // 递归读取子会话投影以展开多层子智能体；external 与未加载会话不读，限 24 次/刷新。
+                    val queue = java.util.ArrayDeque<NativeSubagentCatalogEntry>()
+                    catalogs[sessionId].orEmpty().forEach { entry ->
+                        if (entry.mode != "external" && byId.containsKey(entry.id)) queue.add(entry)
+                    }
+                    var reads = 0
+                    while (queue.isNotEmpty() && reads < 24) {
+                        val entry = queue.removeFirst()
+                        if (catalogs.containsKey(entry.id)) continue
+                        reads++
+                        val childCatalog = runCatching { activity.loadSessionProjections(entry.id) }
+                            .getOrNull()
+                            ?.let(::parseAgentTeamSnapshot)
+                            ?.subagents
+                            .orEmpty()
+                        catalogs[entry.id] = childCatalog
+                        childCatalog.forEach { child ->
+                            if (child.mode != "external" && byId.containsKey(child.id) && !catalogs.containsKey(child.id)) {
+                                queue.add(child)
+                            }
+                        }
+                    }
+                    Triple(parsed, all, flattenSubagentCatalog(sessionId, catalogs))
                 }.getOrNull()
             }
             if (raw != null) {
-                val parsed = parseAgentTeamSnapshot(raw.first)
-                snapshot = parsed
+                snapshot = raw.first
                 sessions = raw.second.associateBy { it.sessionId }
-                loadError = if (parsed == null) "无法读取会话投影（session/projections）" else null
+                subagentNodes = raw.third
+                loadError = if (raw.first == null) "无法读取会话投影（session/projections）" else null
                 loading = false
             } else {
                 loadError = "加载智能体团队信息失败，请检查 Host 连接后重试。"
@@ -209,13 +236,13 @@ internal fun NativeAgentTeamPanel(
                     Spacer(Modifier.height(12.dp))
                 }
 
-                if (snap.subagents.isNotEmpty()) {
-                    TeamSectionHeader("子智能体", snap.subagents.size)
+                if (subagentNodes.isNotEmpty()) {
+                    TeamSectionHeader("子智能体", subagentNodes.size)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (entry in snap.subagents) {
-                            val item = sessions[entry.id]
+                        for (node in subagentNodes) {
+                            val item = sessions[node.entry.id]
                             SubagentRow(
-                                entry = entry,
+                                node = node,
                                 running = item?.running == true,
                                 available = item != null,
                                 onClick = { if (item != null) onOpenSubagent(item) },
@@ -225,7 +252,7 @@ internal fun NativeAgentTeamPanel(
                     Spacer(Modifier.height(12.dp))
                 }
 
-                if (snap.team == null && snap.subagents.isEmpty()) {
+                if (snap.team == null && subagentNodes.isEmpty()) {
                     TeamNoticeCard(message = "当前会话没有共享任务或子智能体。", error = false, onRetry = { reloadKey++ })
                 }
             }
@@ -380,14 +407,19 @@ private fun TeamTaskRow(task: NativeAgentTeamTask, expanded: Boolean, onToggle: 
 
 @Composable
 private fun SubagentRow(
-    entry: NativeSubagentCatalogEntry,
+    node: NativeSubagentNode,
     running: Boolean,
     available: Boolean,
     onClick: () -> Unit,
 ) {
     val p = LocalDshPalette.current
+    val entry = node.entry
+    val indent = ((node.depth - 1).coerceIn(0, 3) * 10).dp
+    val secondaryParts = mutableListOf(subagentModeLabel(entry))
+    if (entry.name.isNotBlank() && entry.name != subagentDisplayName(entry)) secondaryParts += entry.name
+    if (node.ancestors.isNotEmpty()) secondaryParts += "来自：" + subagentAncestorLabel(node)
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.layer2)
+        Modifier.fillMaxWidth().padding(start = indent).clip(RoundedCornerShape(14.dp)).background(p.layer2)
             .border(1.dp, p.borderL2, RoundedCornerShape(14.dp))
             .clickable(enabled = available, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -404,7 +436,7 @@ private fun SubagentRow(
         Column(Modifier.weight(1f)) {
             Text(subagentDisplayName(entry), color = p.textPrimary, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                subagentModeLabel(entry) + if (entry.name.isNotBlank() && entry.name != subagentDisplayName(entry)) " · " + entry.name else "",
+                secondaryParts.joinToString(" · "),
                 color = p.textTertiary,
                 fontSize = 11.sp,
                 lineHeight = 15.sp,

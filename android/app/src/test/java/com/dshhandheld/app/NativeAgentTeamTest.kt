@@ -98,4 +98,36 @@ class NativeAgentTeamTest {
         assertEquals("智能体团队设置保存失败，请稍后重试。", agentTeamErrorMessage(null, null))
         assertFalse(parseAgentTeamSetEnvelope("bad").ok)
     }
+
+    @Test
+    fun flattensNestedSubagentCatalogDepthFirstWithPathsCyclesAndCaps() {
+        fun entry(id: String, mode: String, label: String = "", name: String = "") =
+            NativeSubagentCatalogEntry(id, 0L, mode, label, name)
+
+        val catalogs = mapOf(
+            "root" to listOf(entry("a", "continuable", "审查", "reviewer"), entry("ext", "external", "外部任务")),
+            "a" to listOf(entry("b", "one-shot", "测试"), entry("root", "continuable", "回环")),
+            "b" to listOf(entry("c", "continuable", "文档")),
+            "c" to listOf(entry("a", "continuable", "重复")),
+            "ext" to listOf(entry("hidden", "continuable", "不应展开")),
+        )
+        val flat = flattenSubagentCatalog("root", catalogs)
+        assertEquals(listOf("a", "b", "c", "ext"), flat.map { it.entry.id })
+        assertEquals(listOf(1, 2, 3, 1), flat.map { it.depth })
+        assertEquals(listOf("root", "a", "b", "root"), flat.map { it.parentId })
+        assertEquals(emptyList<String>(), flat[0].ancestors)
+        assertEquals(listOf("审查"), flat[1].ancestors)
+        assertEquals(listOf("审查", "测试"), flat[2].ancestors)
+        assertEquals("审查 / 测试", subagentAncestorLabel(flat[2]))
+
+        // external 的后代不展开；深度与总数上限生效。
+        assertEquals(listOf("a", "b", "ext"), flattenSubagentCatalog("root", catalogs, maxDepth = 2).map { it.entry.id })
+        assertEquals(listOf("a", "b"), flattenSubagentCatalog("root", catalogs, maxNodes = 2).map { it.entry.id })
+        // 重复 id 只出现一次；根目录为空时返回空。
+        val duplicate = mapOf(
+            "root" to listOf(entry("a", "continuable", "一"), entry("a", "continuable", "二")),
+        )
+        assertEquals(listOf("a"), flattenSubagentCatalog("root", duplicate).map { it.entry.id })
+        assertTrue(flattenSubagentCatalog("root", emptyMap()).isEmpty())
+    }
 }
