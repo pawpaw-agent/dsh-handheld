@@ -42,6 +42,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
@@ -248,19 +250,10 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                                     .drawWithContent {
                                         drawContent()
                                         if (!covered && cell != null) {
-                                            val stroke = 1.5.dp.toPx()
-                                            cell.borderTop?.let { color ->
-                                                drawLine(Color(color), Offset(0f, stroke / 2f), Offset(size.width, stroke / 2f), strokeWidth = stroke)
-                                            }
-                                            cell.borderRight?.let { color ->
-                                                drawLine(Color(color), Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), strokeWidth = stroke)
-                                            }
-                                            cell.borderBottom?.let { color ->
-                                                drawLine(Color(color), Offset(0f, size.height - stroke / 2f), Offset(size.width, size.height - stroke / 2f), strokeWidth = stroke)
-                                            }
-                                            cell.borderLeft?.let { color ->
-                                                drawLine(Color(color), Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), strokeWidth = stroke)
-                                            }
+                                            cell.borderTop?.let { drawSpreadsheetBorderSide(it, cell.borderTopStyle, 0) }
+                                            cell.borderRight?.let { drawSpreadsheetBorderSide(it, cell.borderRightStyle, 1) }
+                                            cell.borderBottom?.let { drawSpreadsheetBorderSide(it, cell.borderBottomStyle, 2) }
+                                            cell.borderLeft?.let { drawSpreadsheetBorderSide(it, cell.borderLeftStyle, 3) }
                                         }
                                     }
                                     .clickable(enabled = !covered && text.isNotEmpty()) { selectedCell = rowIndex to cellCol }
@@ -351,6 +344,33 @@ private fun spanColsWidth(startCol: Int, span: Int, widths: List<Dp>): Dp {
     return total
 }
 
+
+/** 按线型绘制单元格边框；side：0 上 / 1 右 / 2 下 / 3 左。Double 用两条 1dp 细线，虚线/点线用 PathEffect。 */
+private fun DrawScope.drawSpreadsheetBorderSide(colorValue: Int, style: SpreadsheetBorderStyle, side: Int) {
+    val color = Color(colorValue)
+    fun drawAt(distance: Float, strokeWidth: Float, effect: PathEffect?) {
+        when (side) {
+            0 -> drawLine(color, Offset(0f, distance), Offset(size.width, distance), strokeWidth = strokeWidth, pathEffect = effect)
+            1 -> drawLine(color, Offset(size.width - distance, 0f), Offset(size.width - distance, size.height), strokeWidth = strokeWidth, pathEffect = effect)
+            2 -> drawLine(color, Offset(0f, size.height - distance), Offset(size.width, size.height - distance), strokeWidth = strokeWidth, pathEffect = effect)
+            else -> drawLine(color, Offset(distance, 0f), Offset(distance, size.height), strokeWidth = strokeWidth, pathEffect = effect)
+        }
+    }
+    if (style == SpreadsheetBorderStyle.Double) {
+        drawAt(1.dp.toPx(), 1.dp.toPx(), null)
+        drawAt(3.5.dp.toPx(), 1.dp.toPx(), null)
+        return
+    }
+    val strokeWidth = when (style) {
+        SpreadsheetBorderStyle.Medium -> 2.5.dp.toPx()
+        SpreadsheetBorderStyle.Thick -> 3.5.dp.toPx()
+        else -> 1.5.dp.toPx()
+    }
+    val effect = spreadsheetBorderDashPattern(style)?.let { pattern ->
+        PathEffect.dashPathEffect(floatArrayOf(pattern[0].dp.toPx(), pattern[1].dp.toPx()), 0f)
+    }
+    drawAt(strokeWidth / 2f, strokeWidth, effect)
+}
 
 @Composable
 private fun SpreadsheetCellDialog(

@@ -18,6 +18,9 @@ import javax.xml.parsers.DocumentBuilderFactory
 /** 一个表格单元格；numeric 仅用于右对齐，error 用于错误值着色。 */
 internal enum class SpreadsheetAlign { Left, Center, Right }
 
+/** 单元格边框线型（基础 OOXML border style 的近似归类）。 */
+internal enum class SpreadsheetBorderStyle { Thin, Medium, Thick, Dashed, Dotted, Double }
+
 internal data class SpreadsheetCell(
     val text: String,
     val numeric: Boolean = false,
@@ -31,6 +34,10 @@ internal data class SpreadsheetCell(
     val borderRight: Int? = null,
     val borderBottom: Int? = null,
     val borderLeft: Int? = null,
+    val borderTopStyle: SpreadsheetBorderStyle = SpreadsheetBorderStyle.Thin,
+    val borderRightStyle: SpreadsheetBorderStyle = SpreadsheetBorderStyle.Thin,
+    val borderBottomStyle: SpreadsheetBorderStyle = SpreadsheetBorderStyle.Thin,
+    val borderLeftStyle: SpreadsheetBorderStyle = SpreadsheetBorderStyle.Thin,
     /** 条件格式数据条：占单元格宽度的 0..1（已含 minLength/maxLength 映射）；颜色/是否显示原值。 */
     val dataBarFraction: Float? = null,
     val dataBarColor: Int? = null,
@@ -902,9 +909,15 @@ private data class XlsxStyleCell(
     val borderRight: Int?,
     val borderBottom: Int?,
     val borderLeft: Int?,
+    val borderTopStyle: SpreadsheetBorderStyle = SpreadsheetBorderStyle.Thin,
+    val borderRightStyle: SpreadsheetBorderStyle = SpreadsheetBorderStyle.Thin,
+    val borderBottomStyle: SpreadsheetBorderStyle = SpreadsheetBorderStyle.Thin,
+    val borderLeftStyle: SpreadsheetBorderStyle = SpreadsheetBorderStyle.Thin,
 )
 
-private data class XlsxBorders(val top: Int?, val right: Int?, val bottom: Int?, val left: Int?)
+private data class XlsxBorderSide(val color: Int, val style: SpreadsheetBorderStyle)
+
+private data class XlsxBorders(val top: XlsxBorderSide?, val right: XlsxBorderSide?, val bottom: XlsxBorderSide?, val left: XlsxBorderSide?)
 
 
 internal data class SpreadsheetIconVisual(val glyph: String, val color: Int)
@@ -1073,11 +1086,12 @@ private fun parseStyles(bytes: ByteArray?, theme: XlsxTheme): XlsxStyles {
     val borders = ArrayList<XlsxBorders>()
     descendantsNamed(doc, "borders").firstOrNull()?.let { bordersElement ->
         directChildren(bordersElement, "border").forEach { border ->
-            fun side(name: String): Int? {
+            fun side(name: String): XlsxBorderSide? {
                 val element = directChildren(border, name).firstOrNull() ?: return null
                 val style = attr(element, "style")?.lowercase(Locale.ROOT)
                 if (style.isNullOrEmpty() || style == "none") return null
-                return parseExcelColor(directChildren(element, "color").firstOrNull(), theme) ?: 0xFF000000.toInt()
+                val color = parseExcelColor(directChildren(element, "color").firstOrNull(), theme) ?: 0xFF000000.toInt()
+                return XlsxBorderSide(color, parseSpreadsheetBorderStyle(style))
             }
             borders += XlsxBorders(side("top"), side("right"), side("bottom"), side("left"))
         }
@@ -1102,7 +1116,11 @@ private fun parseStyles(bytes: ByteArray?, theme: XlsxTheme): XlsxStyles {
             val code = customFormats[numFmtId] ?: builtinExcelNumberFormat(numFmtId) ?: "General"
             cells += XlsxStyleCell(
                 code, font?.bold == true, font?.italic == true, font?.color, fills.getOrNull(fillId), align,
-                border?.top, border?.right, border?.bottom, border?.left,
+                border?.top?.color, border?.right?.color, border?.bottom?.color, border?.left?.color,
+                border?.top?.style ?: SpreadsheetBorderStyle.Thin,
+                border?.right?.style ?: SpreadsheetBorderStyle.Thin,
+                border?.bottom?.style ?: SpreadsheetBorderStyle.Thin,
+                border?.left?.style ?: SpreadsheetBorderStyle.Thin,
             )
         }
     }
@@ -1197,6 +1215,22 @@ private fun parseCell(cell: Element, sharedStrings: List<String>, styles: XlsxSt
     }
 }
 
+private fun parseSpreadsheetBorderStyle(style: String): SpreadsheetBorderStyle = when (style) {
+    "medium" -> SpreadsheetBorderStyle.Medium
+    "thick" -> SpreadsheetBorderStyle.Thick
+    "double" -> SpreadsheetBorderStyle.Double
+    "dashed", "mediumdashed", "dashdot", "mediumdashdot", "dashdotdot", "mediumdashdotdot", "slantdashdot" ->
+        SpreadsheetBorderStyle.Dashed
+    "dotted" -> SpreadsheetBorderStyle.Dotted
+    else -> SpreadsheetBorderStyle.Thin
+}
+
+internal fun spreadsheetBorderDashPattern(style: SpreadsheetBorderStyle): FloatArray? = when (style) {
+    SpreadsheetBorderStyle.Dashed -> floatArrayOf(6f, 4f)
+    SpreadsheetBorderStyle.Dotted -> floatArrayOf(2f, 3f)
+    else -> null
+}
+
 private fun styleSpreadsheetCell(
     text: String,
     numeric: Boolean = false,
@@ -1215,6 +1249,10 @@ private fun styleSpreadsheetCell(
     borderRight = style?.borderRight,
     borderBottom = style?.borderBottom,
     borderLeft = style?.borderLeft,
+    borderTopStyle = style?.borderTopStyle ?: SpreadsheetBorderStyle.Thin,
+    borderRightStyle = style?.borderRightStyle ?: SpreadsheetBorderStyle.Thin,
+    borderBottomStyle = style?.borderBottomStyle ?: SpreadsheetBorderStyle.Thin,
+    borderLeftStyle = style?.borderLeftStyle ?: SpreadsheetBorderStyle.Thin,
 )
 
 /**
