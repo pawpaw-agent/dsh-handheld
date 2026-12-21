@@ -1956,6 +1956,26 @@ internal fun appendScheduleHistory(
 ): List<NativeScheduleHistoryRecord> = existing + older
 
 
+/** schedule/deliveryLimits 返回的新会话最小运行间隔（秒）。 */
+internal data class ScheduleDeliveryLimits(val newSessionIntervalSeconds: Int)
+
+internal fun parseScheduleDeliveryLimits(value: Any?): ScheduleDeliveryLimits? {
+    val obj = value as? JSONObject ?: return null
+    val seconds = obj.optLong("newSessionIntervalSeconds", -1L)
+    if (seconds <= 0L || seconds > Int.MAX_VALUE) return null
+    return ScheduleDeliveryLimits(seconds.toInt())
+}
+
+/** 最小运行间隔的移动端短文案：整小时用小时，整分钟用分钟，其余用秒。 */
+internal fun scheduleIntervalLabel(seconds: Int): String {
+    if (seconds <= 0) return "未知"
+    return when {
+        seconds % 3600 == 0 -> (seconds / 3600).toString() + " 小时"
+        seconds % 60 == 0 -> (seconds / 60).toString() + " 分钟"
+        else -> seconds.toString() + " 秒"
+    }
+}
+
 internal data class ScheduleDeleteInactiveOutcome(
     val deleted: Int = 0,
     val error: String? = null,
@@ -2642,6 +2662,28 @@ private fun AutoTaskDetail(
     var picker by remember(taskKey) { mutableStateOf<AutoPicker?>(null) }
     var cwdPickerOpen by remember(taskKey) { mutableStateOf(false) }
     var presetPickerOpen by remember(taskKey) { mutableStateOf(false) }
+    var deliveryLimits by remember(taskKey) { mutableStateOf<ScheduleDeliveryLimits?>(null) }
+    var deliveryLimitsLoading by remember(taskKey) { mutableStateOf(true) }
+    var deliveryLimitsError by remember(taskKey) { mutableStateOf<String?>(null) }
+    LaunchedEffect(taskKey) {
+        deliveryLimitsLoading = true
+        deliveryLimitsError = null
+        val call = withContext(Dispatchers.IO) {
+            scheduleRpc(activity, "schedule/deliveryLimits", JSONObject())
+        }
+        when (call) {
+            is AutoCall.Ok -> {
+                val limits = parseScheduleDeliveryLimits(call.value)
+                if (limits != null) {
+                    deliveryLimits = limits
+                } else {
+                    deliveryLimitsError = "无法读取运行间隔限制（响应格式异常）"
+                }
+            }
+            is AutoCall.Err -> deliveryLimitsError = "无法读取运行间隔限制：" + scheduleFailureMessage(call)
+        }
+        deliveryLimitsLoading = false
+    }
     var clockNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var historyLoading by remember(taskKey) { mutableStateOf(false) }
     var historyError by remember(taskKey) { mutableStateOf<String?>(null) }
@@ -3252,6 +3294,20 @@ private fun AutoTaskDetail(
                         lineHeight = 18.sp,
                         modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
                     )
+                    if (draft.targetKind == "new_once" || draft.targetKind == "new") {
+                        val limitText = when {
+                            deliveryLimits != null -> "最小运行间隔：" + scheduleIntervalLabel(deliveryLimits!!.newSessionIntervalSeconds)
+                            deliveryLimitsError != null -> deliveryLimitsError.orEmpty()
+                            else -> "正在读取运行间隔限制…"
+                        }
+                        Text(
+                            limitText,
+                            color = if (deliveryLimitsError != null) p.error else p.textTertiary,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
+                        )
+                    }
                     if (draft.targetKind != "session") {
                         Row(
                             Modifier.fillMaxWidth().padding(start = 2.dp, top = 4.dp, bottom = 4.dp),

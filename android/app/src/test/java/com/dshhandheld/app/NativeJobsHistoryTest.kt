@@ -68,4 +68,20 @@ class NativeJobsHistoryTest {
         assertTrue(scheduleHistoryPromptCanExpand("x".repeat(91)))
         assertFalse(scheduleHistoryPromptCanExpand("y".repeat(90)))
     }
+
+    @Test
+    fun parsesDeliveryLimitsAndFormatsInterval() {
+        assertEquals(60, parseScheduleDeliveryLimits(org.json.JSONObject("""{"newSessionIntervalSeconds":60}"""))!!.newSessionIntervalSeconds)
+        assertEquals(604800, parseScheduleDeliveryLimits(org.json.JSONObject("""{"newSessionIntervalSeconds":604800}"""))!!.newSessionIntervalSeconds)
+        assertNull(parseScheduleDeliveryLimits(null))
+        assertNull(parseScheduleDeliveryLimits("not-object"))
+        assertNull(parseScheduleDeliveryLimits(org.json.JSONObject("""{}""")))
+        assertNull(parseScheduleDeliveryLimits(org.json.JSONObject("""{"newSessionIntervalSeconds":0}""")))
+        assertNull(parseScheduleDeliveryLimits(org.json.JSONObject("""{"newSessionIntervalSeconds":-5}""")))
+        assertEquals("1 分钟", scheduleIntervalLabel(60))
+        assertEquals("15 分钟", scheduleIntervalLabel(900))
+        assertEquals("2 小时", scheduleIntervalLabel(7200))
+        assertEquals("59 秒", scheduleIntervalLabel(59))
+        assertEquals("未知", scheduleIntervalLabel(0))
+    }
 }
