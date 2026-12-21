@@ -21,14 +21,20 @@ import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import uniffi.dsh_core.RetryPhase
 import uniffi.dsh_core.RetrySnapshot
 
 /** Host 会话列表事件（api-session/added|removed|status|activity|error，或 events/ready 重连提示）。 */
 internal data class HostSessionEvent(val name: String, val args: JSONArray)
+
+/** 回合结束后等待空闲确认的窗口：避免 Goal 自动续跑/快速连续轮次每轮都弹通知。 */
+private const val TURN_NOTIFY_IDLE_GRACE_MS = 3_000L
 
 /**
  * Application 级单例：持有 **唯一的 SSH 隧道** 与 App 级事件流/通知协调。
@@ -192,11 +198,36 @@ class DshApp : Application() {
     internal val hostSessionEvents: SharedFlow<HostSessionEvent> = hostSessionEventFlow.asSharedFlow()
 
     /**
-     * 事件流报告的「正在跑」的会话；null = 当前没有在跑的一轮。
+     * 事件流报告的「正在跑」的会话集合与待发通知（均在主线程访问；事件线程只负责 post）。
      *
      * 这是**权威**回合状态：页面适配层移除后，它自己就是完整的一路来源。
+     * 用集合而非单个会话，多会话/子智能体并行时不会互相覆盖；回合结束后延迟 3s 确认仍空闲
+     * 才通知，Goal 自动续跑的下一轮会取消待发通知。
      */
-    @Volatile private var runningSession: String? = null
+    private val turnNotifyHandler = Handler(Looper.getMainLooper())
+    private val runningSessions = HashSet<String>()
+    private val pendingTurnNotifications = HashMap<String, Runnable>()
+
+    /** 通知点击的会话直达请求（MainActivity 写入，原生页消费后清空）。 */
+    private val _openSessionRequest = MutableStateFlow<String?>(null)
+    internal val openSessionRequest: StateFlow<String?> = _openSessionRequest.asStateFlow()
+
+    fun requestOpenSession(sessionId: String) {
+        val id = sessionId.trim()
+        if (id.isNotEmpty()) _openSessionRequest.value = id
+    }
+
+    fun clearOpenSessionRequest(sessionId: String) {
+        _openSessionRequest.compareAndSet(sessionId, null)
+    }
+
+    /** 取消所有尚未发出的回合完成通知（关闭通知开关时调用）。 */
+    fun cancelPendingTurnNotifications() {
+        turnNotifyHandler.post {
+            pendingTurnNotifications.values.forEach { turnNotifyHandler.removeCallbacks(it) }
+            pendingTurnNotifications.clear()
+        }
+    }
 
     /**
      * 按当前隧道同步事件订阅。
@@ -273,25 +304,39 @@ class DshApp : Application() {
     private val sessionNames = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun onHostTurnStatus(sessionId: String, running: Boolean) {
+        turnNotifyHandler.post { handleHostTurnStatusOnMain(sessionId, running) }
+    }
+
+    private fun handleHostTurnStatusOnMain(sessionId: String, running: Boolean) {
         if (running) {
-            if (runningSession == sessionId) return
-            runningSession = sessionId
-            DiagLog.i(TAG, "事件流报告回合开始（session=$sessionId）")
+            pendingTurnNotifications.remove(sessionId)?.let { pending ->
+                turnNotifyHandler.removeCallbacks(pending)
+                DiagLog.i(TAG, "回合重新开始，取消待发通知（session=$sessionId，可能是 Goal 自动续跑）")
+            }
+            if (runningSessions.add(sessionId)) {
+                DiagLog.i(TAG, "事件流报告回合开始（session=$sessionId）")
+            }
             return
         }
-        if (runningSession != sessionId) return
-        runningSession = null
-        val foreground = visibleActivities.get() > 0
-        DiagLog.i(TAG, "事件流报告回合结束（session=$sessionId，前台=$foreground）")
-        if (!turnNotifyEnabled()) return
-        if (foreground) { DiagLog.i(TAG, "App 在前台，不发通知"); return }
-        // C1：会话名现在由事件流的 `api-session/added` 提供（注入层移除后 App 自己订）。
-        // 取不到就退回「会话 …后6位」—— 多会话时至少能区分是哪一条跑完了，
-        // 比恒定的「回到 App 看结果」有用；也绝不显示空名。
-        val label = sessionNames[sessionId]?.takeIf { it.isNotBlank() }
-            ?: "会话 …${sessionId.takeLast(6)}"
-        DiagLog.i(TAG, "回合完成通知：会话=$sessionId 标签=$label（有名字=${sessionNames.containsKey(sessionId)}）")
-        Notifier.turnDone(this, label)
+        if (!runningSessions.remove(sessionId)) return
+        pendingTurnNotifications.remove(sessionId)?.let { turnNotifyHandler.removeCallbacks(it) }
+        DiagLog.i(TAG, "事件流报告回合结束（session=$sessionId，${TURN_NOTIFY_IDLE_GRACE_MS}ms 空闲确认后通知）")
+        val pending = Runnable {
+            pendingTurnNotifications.remove(sessionId)
+            if (sessionId in runningSessions) return@Runnable
+            val foreground = visibleActivities.get() > 0
+            if (!turnNotifyEnabled()) return@Runnable
+            if (foreground) { DiagLog.i(TAG, "App 在前台，不发通知"); return@Runnable }
+            // C1：会话名现在由事件流的 `api-session/added` 提供（注入层移除后 App 自己订）。
+            // 取不到就退回「会话 …后6位」—— 多会话时至少能区分是哪一条跑完了，
+            // 比恒定的「回到 App 看结果」有用；也绝不显示空名。
+            val label = sessionNames[sessionId]?.takeIf { it.isNotBlank() }
+                ?: "会话 …${sessionId.takeLast(6)}"
+            DiagLog.i(TAG, "回合完成通知：会话=$sessionId 标签=$label（有名字=${sessionNames.containsKey(sessionId)}）")
+            Notifier.turnDone(this, label, sessionId)
+        }
+        pendingTurnNotifications[sessionId] = pending
+        turnNotifyHandler.postDelayed(pending, TURN_NOTIFY_IDLE_GRACE_MS)
     }
 
     private fun notifyTunnelAlive(alive: Boolean) {

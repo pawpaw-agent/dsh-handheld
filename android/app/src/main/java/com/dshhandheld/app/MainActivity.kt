@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
             activity = this,
             app = app,
             prefs = prefs,
-            openWorkspace = { startActivity(Intent(this@MainActivity, NativeClientActivity::class.java)) },
+            openWorkspace = ::openWorkspace,
             pickKey = { runCatching { keyPicker.launch(arrayOf("*/*")) } },
             toggleNotify = ::toggleTurnNotify,
             copyDiagnostics = ::copyDiagnostics,
@@ -79,7 +79,31 @@ class MainActivity : ComponentActivity() {
                 }
             },
         )
+        handleNotificationIntent(intent)
         controller.start()
+    }
+
+    private fun openWorkspace() {
+        startActivity(Intent(this@MainActivity, NativeClientActivity::class.java))
+    }
+
+    /** 通知携带的会话 id 暂存在 DshApp，等原生页加载会话后消费；清掉 extra 防止重建重放。 */
+    private fun handleNotificationIntent(intent: Intent?) {
+        val sessionId = intent?.getStringExtra(Notifier.EXTRA_SESSION_ID)?.trim().orEmpty()
+        if (sessionId.isEmpty()) return
+        (application as? DshApp)?.requestOpenSession(sessionId)
+        intent?.removeExtra(Notifier.EXTRA_SESSION_ID)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val hadSession = intent.getStringExtra(Notifier.EXTRA_SESSION_ID).orEmpty().isNotBlank()
+        handleNotificationIntent(intent)
+        if (!hadSession) return
+        // 隧道仍活着就直接回到原生页；隧道已断开时停留在连接屏（待重新连接成功后
+        // finishConnected 会打开原生页，期间打开的会话 id 留在 DshApp 等待消费）。
+        if ((application as? DshApp)?.liveTunnel() != null) openWorkspace()
     }
 
     override fun onResume() {
