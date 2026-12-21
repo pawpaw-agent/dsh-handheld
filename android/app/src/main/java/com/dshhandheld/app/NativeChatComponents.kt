@@ -10,11 +10,14 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -37,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,10 +50,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -62,6 +68,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /** 复制按钮：点击后短暂变为 check（约 1.5s），对齐 web IconActions / 代码块复制反馈。 */
 @Composable
@@ -233,6 +240,15 @@ private fun ChatImageTile(
 }
 
 /** 全屏图片预览（web ImageLightbox）：适应屏幕、点击背景/左上关闭、返回键关闭。 */
+internal const val IMAGE_LIGHTBOX_MIN_ZOOM = 1f
+internal const val IMAGE_LIGHTBOX_MAX_ZOOM = 6f
+
+internal fun lightboxZoomAfter(current: Float, gestureZoom: Float, maxZoom: Float = IMAGE_LIGHTBOX_MAX_ZOOM): Float =
+    (current * gestureZoom).coerceIn(IMAGE_LIGHTBOX_MIN_ZOOM, maxZoom.coerceAtLeast(IMAGE_LIGHTBOX_MIN_ZOOM))
+
+internal fun lightboxPanLimit(zoom: Float, extentPx: Float): Float =
+    ((zoom - 1f).coerceAtLeast(0f) * extentPx.coerceAtLeast(0f) * 0.5f)
+
 /** 共享全屏图片 lightbox（web ImageLightbox）：暗遮罩 + 居中 Fit + 右上关闭，点击遮罩/返回关闭；附件图与 Markdown 图片共用。 */
 @Composable
 internal fun ImageLightboxDialog(
@@ -254,20 +270,90 @@ internal fun ImageLightboxDialog(
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
-            Box(
-                Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 56.dp)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
+            val density = LocalDensity.current
+            BoxWithConstraints(
+                Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 56.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap,
-                        contentDescription = alt.ifBlank { "图片预览" },
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 900.dp),
-                        contentScale = ContentScale.Fit,
-                    )
-                } else if (loading) {
-                    CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                val wPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                val hPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                var zoom by remember(bitmap) { mutableFloatStateOf(1f) }
+                var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+                Box(
+                    Modifier.fillMaxSize()
+                        .pointerInput(bitmap, wPx, hPx) {
+                            detectTransformGestures { _, pan, gestureZoom, _ ->
+                                val next = lightboxZoomAfter(zoom, gestureZoom)
+                                zoom = next
+                                if (next <= 1.01f) {
+                                    offset = Offset.Zero
+                                } else {
+                                    val maxX = lightboxPanLimit(next, wPx)
+                                    val maxY = lightboxPanLimit(next, hPx)
+                                    offset = Offset(
+                                        (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                        (offset.y + pan.y).coerceIn(-maxY, maxY),
+                                    )
+                                }
+                            }
+                        }
+                        .pointerInput(bitmap) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (zoom > 1.01f) {
+                                        zoom = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        zoom = 2f
+                                        offset = Offset.Zero
+                                    }
+                                },
+                                onTap = {},
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = alt.ifBlank { "图片预览" },
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 900.dp).graphicsLayer {
+                                scaleX = zoom
+                                scaleY = zoom
+                                translationX = offset.x
+                                translationY = offset.y
+                            },
+                            contentScale = ContentScale.Fit,
+                        )
+                    } else if (loading) {
+                        CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                    }
+                    if (bitmap != null && zoom > 1.01f) {
+                        Row(
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                                .clip(RoundedCornerShape(20.dp)).background(Color(0xCC1A1A1E))
+                                .border(0.5.dp, Color(0x44FFFFFF), RoundedCornerShape(20.dp))
+                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                ((zoom * 100f).roundToInt()).toString() + "%",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                            )
+                            Text(
+                                "重置",
+                                color = p.accent,
+                                fontSize = 12.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                    zoom = 1f
+                                    offset = Offset.Zero
+                                }.padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                 }
             }
             MobIconButton(
