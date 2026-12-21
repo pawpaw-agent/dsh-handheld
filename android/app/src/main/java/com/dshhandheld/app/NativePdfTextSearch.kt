@@ -109,3 +109,25 @@ internal class PdfTextSearcher(context: Context, file: File) : Closeable {
         runCatching { document?.close() }
     }
 }
+
+/** 单页文本复制结果：有文本 / 此页为空（或页码越界）/ 整份 PDF 文本提取不可用。 */
+internal sealed interface PdfPageTextResult {
+    data class Text(val text: String) : PdfPageTextResult
+    data object Empty : PdfPageTextResult
+    data object Unavailable : PdfPageTextResult
+}
+
+/** 在 IO 线程按页提取文本，供预览 HUD 的「复制本页」使用；每次调用独立打开并关闭文档。 */
+internal fun readPdfPageText(context: Context, file: File, pageIndex: Int): PdfPageTextResult {
+    val searcher = PdfTextSearcher(context, file)
+    return try {
+        if (!searcher.available) {
+            PdfPageTextResult.Unavailable
+        } else {
+            val text = searcher.pageText(pageIndex)
+            if (text.isNullOrBlank()) PdfPageTextResult.Empty else PdfPageTextResult.Text(text)
+        }
+    } finally {
+        searcher.close()
+    }
+}

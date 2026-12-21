@@ -1,5 +1,8 @@
 package com.dshhandheld.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
@@ -1039,11 +1042,49 @@ internal fun PdfPreviewBody(
     }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var zoom by remember(loader) { mutableFloatStateOf(1f) }
     var pageJumpOpen by remember(loader) { mutableStateOf(false) }
     var searchOpen by remember(loader) { mutableStateOf(false) }
+    var copyBusy by remember(loader) { mutableStateOf(false) }
+    var copyHint by remember(loader) { mutableStateOf<String?>(null) }
     val currentPage by remember(loader) {
         derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, loader.pageCount) }
+    }
+    LaunchedEffect(copyHint) {
+        if (copyHint != null) {
+            delay(1800)
+            copyHint = null
+        }
+    }
+    fun copyCurrentPageText() {
+        if (copyBusy) return
+        val pageIndex = currentPage - 1
+        copyBusy = true
+        copyHint = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { readPdfPageText(context, file, pageIndex) }
+            }
+            copyBusy = false
+            val copied = result.getOrNull()
+            when {
+                result.isFailure -> copyHint = "复制失败：" + (result.exceptionOrNull()?.message ?: "未知错误")
+                copied is PdfPageTextResult.Unavailable -> copyHint = "无法读取此 PDF 的文本（可能已加密或损坏）"
+                copied is PdfPageTextResult.Empty -> copyHint = "此页没有可复制的文本"
+                copied is PdfPageTextResult.Text -> {
+                    val outcome = runCatching {
+                        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        manager.setPrimaryClip(ClipData.newPlainText("PDF 第 " + (pageIndex + 1) + " 页", copied.text))
+                    }
+                    copyHint = outcome.fold(
+                        onSuccess = { "已复制第 " + (pageIndex + 1) + " 页文本" },
+                        onFailure = { "复制失败：" + (it.message ?: "未知错误") },
+                    )
+                }
+                else -> copyHint = "此页没有可复制的文本"
+            }
+        }
     }
     BoxWithConstraints(modifier.fillMaxSize().background(p.bgSidebar)) {
         val containerPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -1117,9 +1158,26 @@ internal fun PdfPreviewBody(
             Text("搜索", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                 searchOpen = true
             }.padding(horizontal = 8.dp, vertical = 8.dp))
+            Text(
+                if (copyBusy) "复制中…" else "复制本页",
+                color = if (copyBusy) p.textTertiary else p.accent,
+                fontSize = 12.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !copyBusy) { copyCurrentPageText() }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+            )
             Text(currentPage.toString() + " / " + loader.pageCount, color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                 pageJumpOpen = true
             }.padding(horizontal = 6.dp, vertical = 8.dp))
+        }
+        copyHint?.let { message ->
+            Box(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(p.primaryButton)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(message, color = p.primaryButtonText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
         }
     }
     if (pageJumpOpen) {
