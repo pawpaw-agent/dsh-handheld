@@ -84,4 +84,15 @@ class NativeJobsHistoryTest {
         assertEquals("59 秒", scheduleIntervalLabel(59))
         assertEquals("未知", scheduleIntervalLabel(0))
     }
+
+    @Test
+    fun decidesAutomationLivePollOutcome() {
+        assertEquals(AutomationLivePollOutcome.UNCHANGED, automationLivePollOutcome("t1", true, "t1"))
+        assertEquals(AutomationLivePollOutcome.UNCHANGED, automationLivePollOutcome(null, true, null))
+        assertEquals(AutomationLivePollOutcome.REFRESH, automationLivePollOutcome("t1", true, "t2"))
+        assertEquals(AutomationLivePollOutcome.REFRESH, automationLivePollOutcome("t1", true, null))
+        assertEquals(AutomationLivePollOutcome.REFRESH, automationLivePollOutcome(null, true, "t2"))
+        assertEquals(AutomationLivePollOutcome.MISSING, automationLivePollOutcome("t1", false, null))
+        assertEquals(AutomationLivePollOutcome.MISSING, automationLivePollOutcome(null, false, null))
+    }
 }
