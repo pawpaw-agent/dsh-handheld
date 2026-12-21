@@ -4456,6 +4456,9 @@ private fun CustomProviderAddOverlay(
     var discoverSearch by remember(editingRow?.provider) { mutableStateOf("") }
     var discoverLoading by remember(editingRow?.provider) { mutableStateOf(false) }
     var discoveredMeta by remember(editingRow?.provider) { mutableStateOf<Map<String, DiscoveredModel>>(emptyMap()) }
+    var modelEdits by remember(editingRow?.provider) { mutableStateOf<Map<String, ModelAdvancedFields>>(emptyMap()) }
+    var modelEditorOpen by remember(editingRow?.provider) { mutableStateOf(false) }
+    var modelEditorInitial by remember(editingRow?.provider) { mutableStateOf<Map<String, ModelAdvancedFields>>(emptyMap()) }
 
     BackHandler(onBack = { if (!busy) onDismiss() })
 
@@ -4488,9 +4491,9 @@ private fun CustomProviderAddOverlay(
                 val keyRef = row?.apiKeyEnv?.takeIf { it.isNotBlank() } ?: deriveCustomProviderKeyRef(normalizedRoute)
                 val profile = if (row != null) {
                     val existing = jsonAt(state.value(row.settingsNs), row.settingsPath) as? JSONObject
-                    mergeCustomProviderProfile(existing, input, keyRef, discoveredMeta)
+                    mergeCustomProviderProfile(existing, input, keyRef, discoveredMeta, modelEdits)
                 } else {
-                    customProviderProfile(input, discoveredMeta)
+                    customProviderProfile(input, discoveredMeta, modelEdits)
                 }
                 val ns = row?.settingsNs ?: CUSTOM_PROVIDER_NAMESPACE
                 val path = row?.settingsPath ?: listOf("providers", normalizedRoute)
@@ -4772,7 +4775,31 @@ private fun CustomProviderAddOverlay(
                         )
                         errors.models?.let { FieldErrorText(it) }
                         Spacer(Modifier.height(3.dp))
-                        Text("每行一个，也可用逗号分隔；「获取可用模型」并更新列表时会把模型名称、上下文/输出上限与输入类型一并写入 models；推理档位、兼容性等其余高级配置仍可在 Web 端调整。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        Text("每行一个，也可用逗号分隔；「获取可用模型」并更新列表时会把模型名称、上下文/输出上限与输入类型一并写入 models；也可点下方「编辑模型高级参数」逐模型调整名称、上下文/输出上限与输入类型；推理档位、兼容性等其余高级配置仍可在 Web 端调整。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            SettingsActionButton(
+                                text = "编辑模型高级参数",
+                                onClick = {
+                                    val ids = parseCustomProviderModelIds(modelsText)
+                                    if (ids.isEmpty()) {
+                                        failure = "请先填写至少一个模型 ID，再编辑高级参数。"
+                                    } else {
+                                        failure = null
+                                        val profile = editingRow?.let { row ->
+                                            jsonAt(state.value(row.settingsNs), row.settingsPath) as? JSONObject
+                                        }
+                                        modelEditorInitial = ids.associateWith { id ->
+                                            initialModelAdvancedFields(profile, id, discoveredMeta[id], modelEdits[id])
+                                        }
+                                        modelEditorOpen = true
+                                    }
+                                },
+                                primary = false,
+                                enabled = !busy,
+                                height = 32.dp,
+                            )
+                        }
 
                         failure?.takeIf { it.isNotBlank() }?.let { message ->
                             Spacer(Modifier.height(12.dp))
@@ -4837,6 +4864,216 @@ private fun CustomProviderAddOverlay(
                     discoverOpen = false
                 },
             )
+        }
+        if (modelEditorOpen) {
+            ModelAdvancedEditorSheet(
+                initial = modelEditorInitial,
+                onDismiss = { modelEditorOpen = false },
+                onApply = { edited ->
+                    modelEdits = edited
+                    modelEditorOpen = false
+                },
+            )
+        }
+    }
+}
+
+private data class ModelAdvancedDraft(
+    val name: String,
+    val contextText: String,
+    val maxText: String,
+    val input: Set<String>,
+)
+
+@Composable
+private fun ModelAdvancedEditorSheet(
+    initial: Map<String, ModelAdvancedFields>,
+    onDismiss: () -> Unit,
+    onApply: (Map<String, ModelAdvancedFields>) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    fun toDraft(fields: ModelAdvancedFields): ModelAdvancedDraft = ModelAdvancedDraft(
+        name = fields.name.orEmpty(),
+        contextText = fields.contextWindow?.toString().orEmpty(),
+        maxText = fields.maxTokens?.toString().orEmpty(),
+        input = fields.input.orEmpty().filter { it == "text" || it == "image" }.toSet(),
+    )
+    val ids = remember(initial) { initial.keys.toList() }
+    var drafts by remember(initial) { mutableStateOf(initial.mapValues { toDraft(it.value) }) }
+    var selectedId by remember(initial) { mutableStateOf(ids.firstOrNull()) }
+    var error by remember(initial) { mutableStateOf<String?>(null) }
+    val selected = selectedId?.let { drafts[it] }
+
+    fun updateSelected(transform: (ModelAdvancedDraft) -> ModelAdvancedDraft) {
+        val id = selectedId ?: return
+        val current = drafts[id] ?: return
+        drafts = drafts + (id to transform(current))
+        error = null
+    }
+
+    fun applyEdits() {
+        val output = LinkedHashMap<String, ModelAdvancedFields>()
+        for (id in ids) {
+            val draft = drafts[id] ?: continue
+            val contextText = draft.contextText.trim()
+            val maxText = draft.maxText.trim()
+            val context = if (contextText.isEmpty()) null else parseModelTokenCapacity(contextText)
+            if (contextText.isNotEmpty() && context == null) {
+                selectedId = id
+                error = "模型 " + id + "：上下文窗口必须是正数，例如 131072、256K 或 1M。"
+                return
+            }
+            val maxTokens = if (maxText.isEmpty()) null else parseModelTokenCapacity(maxText)
+            if (maxText.isNotEmpty() && maxTokens == null) {
+                selectedId = id
+                error = "模型 " + id + "：最大输出 token 必须是正数，例如 8192、64K 或 1M。"
+                return
+            }
+            output[id] = ModelAdvancedFields(
+                name = draft.name.trim().takeIf { it.isNotEmpty() },
+                contextWindow = context,
+                maxTokens = maxTokens,
+                input = draft.input.takeIf { it.isNotEmpty() }?.sorted(),
+            )
+        }
+        onApply(output)
+    }
+
+    Box(Modifier.fillMaxSize().background(p.scrim).padding(20.dp), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 400.dp).heightIn(max = 620.dp)
+                .clip(RoundedCornerShape(24.dp)).background(p.layer2)
+                .border(1.dp, p.borderL2, RoundedCornerShape(24.dp)).padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("模型高级参数", color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                SettingsIconButton(
+                    iconRes = R.drawable.lucide_ic_x,
+                    contentDescription = "关闭",
+                    onClick = onDismiss,
+                    tint = p.textSecondary,
+                    size = 32.dp,
+                    iconSize = 18.dp,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text("逐模型设置显示名称、上下文/输出上限与输入类型；留空恢复提供商/目录默认，推理档位、兼容性等其余字段保持不变。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+            if (ids.isEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text("请先在模型 ID 中填写至少一个模型。", color = p.textSecondary, fontSize = 13.sp)
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    SettingsActionButton("关闭", onClick = onDismiss, primary = true, height = 40.dp)
+                }
+                return@Column
+            }
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 132.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(ids, key = { it }) { id ->
+                    val active = id == selectedId
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                            .background(if (active) p.selector else p.inputMajor)
+                            .border(1.dp, if (active) p.accent else p.borderL2, RoundedCornerShape(10.dp))
+                            .clickable { selectedId = id; error = null }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(id, color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = if (active) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (active) {
+                            Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.accent, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+            selected?.let { draft ->
+                Spacer(Modifier.height(10.dp))
+                Text("显示名称（留空使用模型 ID）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                ProviderFormInput(
+                    value = draft.name,
+                    onValueChange = { value -> updateSelected { it.copy(name = value) } },
+                    placeholder = "留空使用模型 ID",
+                    enabled = true,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text("上下文窗口（留空继承默认）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                ProviderFormInput(
+                    value = draft.contextText,
+                    onValueChange = { value -> updateSelected { it.copy(contextText = value) } },
+                    placeholder = "例如 131072、256K、1M",
+                    enabled = true,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text("最大输出 token（留空继承默认）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                ProviderFormInput(
+                    value = draft.maxText,
+                    onValueChange = { value -> updateSelected { it.copy(maxText = value) } },
+                    placeholder = "例如 8192、64K、1M",
+                    enabled = true,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text("输入类型（可多选；全不选恢复继承）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("text" to "文本", "image" to "图片").forEach { (value, label) ->
+                        val checked = value in draft.input
+                        Row(
+                            modifier = Modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(10.dp))
+                                .background(if (checked) p.selector else p.inputMajor)
+                                .border(1.dp, if (checked) p.accent else p.borderL2, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    updateSelected { current ->
+                                        current.copy(input = if (checked) current.input - value else current.input + value)
+                                    }
+                                }.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.dp))
+                                    .background(if (checked) p.accent else Color.Transparent)
+                                    .border(1.dp, if (checked) p.accent else p.borderL3, RoundedCornerShape(4.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (checked) Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.primaryButtonText, modifier = Modifier.size(11.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(label, color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
+                        }
+                    }
+                }
+                error?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingsActionButton(
+                        text = "取消",
+                        onClick = onDismiss,
+                        primary = false,
+                        enabled = true,
+                        modifier = Modifier.weight(1f),
+                        fillWidth = true,
+                        height = 40.dp,
+                    )
+                    SettingsActionButton(
+                        text = "应用",
+                        onClick = { applyEdits() },
+                        primary = true,
+                        enabled = true,
+                        modifier = Modifier.weight(1f),
+                        fillWidth = true,
+                        height = 40.dp,
+                    )
+                }
+            }
         }
     }
 }
