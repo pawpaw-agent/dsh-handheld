@@ -11,6 +11,9 @@ internal data class HtmlInlineStyle(
     val background: Int? = null,
     /** 仅接受绝对 CSS 长度 px/pt/sp，限制在 8..48sp；em/rem/%/关键字等忽略。 */
     val fontSizeSp: Float? = null,
+    /** line-height 绝对 px/pt/sp 或 unitless/百分比倍数；两者互斥，后声明者覆盖。 */
+    val lineHeightSp: Float? = null,
+    val lineHeightMultiplier: Float? = null,
     val bold: Boolean = false,
     val italic: Boolean = false,
     val underline: Boolean = false,
@@ -27,6 +30,14 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         color = overlay.color ?: base.color,
         background = overlay.background ?: base.background,
         fontSizeSp = overlay.fontSizeSp ?: base.fontSizeSp,
+        lineHeightSp = when {
+            overlay.lineHeightSp != null || overlay.lineHeightMultiplier != null -> overlay.lineHeightSp
+            else -> base.lineHeightSp
+        },
+        lineHeightMultiplier = when {
+            overlay.lineHeightSp != null || overlay.lineHeightMultiplier != null -> overlay.lineHeightMultiplier
+            else -> base.lineHeightMultiplier
+        },
         bold = base.bold || overlay.bold,
         italic = base.italic || overlay.italic,
         underline = base.underline || overlay.underline,
@@ -104,6 +115,32 @@ internal fun parseCssFontSizeSp(raw: String?): Float? {
     return size.coerceIn(8f, 48f)
 }
 
+internal fun parseCssLineHeightSp(raw: String?): Float? {
+    val matched = Regex("^(\\d+(?:\\.\\d+)?)(px|pt|sp)$").matchEntire(raw?.trim()?.lowercase().orEmpty()) ?: return null
+    val number = matched.groupValues[1].toFloatOrNull() ?: return null
+    val size = when (matched.groupValues[2]) {
+        "px" -> number
+        "pt" -> number * 4f / 3f
+        "sp" -> number
+        else -> return null
+    }
+    if (!size.isFinite()) return null
+    return size.coerceIn(10f, 72f)
+}
+
+internal fun parseCssLineHeightMultiplier(raw: String?): Float? {
+    val value = raw?.trim()?.lowercase().orEmpty()
+    if (value.isEmpty()) return null
+    val number = if (value.endsWith("%")) {
+        value.dropLast(1).toFloatOrNull()?.div(100f)
+    } else {
+        if (Regex("^\\d+(?:\\.\\d+)?$").matchEntire(value) == null) return null
+        value.toFloatOrNull()
+    } ?: return null
+    if (!number.isFinite()) return null
+    return number.takeIf { it in 0.8f..3.0f }
+}
+
 internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
     var style = HtmlInlineStyle()
     raw.orEmpty().split(';').forEach { declaration ->
@@ -116,6 +153,15 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
             "color" -> parseCssColorValue(value)?.let { style = style.copy(color = it) }
             "background-color", "background" -> parseCssColorValue(value)?.let { style = style.copy(background = it) }
             "font-size" -> parseCssFontSizeSp(value)?.let { style = style.copy(fontSizeSp = it) }
+            "line-height" -> {
+                val absolute = parseCssLineHeightSp(value)
+                if (absolute != null) {
+                    style = style.copy(lineHeightSp = absolute, lineHeightMultiplier = null)
+                } else {
+                    val multiplier = parseCssLineHeightMultiplier(value)
+                    if (multiplier != null) style = style.copy(lineHeightSp = null, lineHeightMultiplier = multiplier)
+                }
+            }
             "font-weight" -> {
                 val weight = value.toIntOrNull()
                 if (value == "bold" || value == "bolder" || (weight != null && weight >= 600)) {

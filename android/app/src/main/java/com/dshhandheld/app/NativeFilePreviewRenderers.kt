@@ -468,7 +468,12 @@ internal fun HtmlPreviewBody(
         } else if (body.children().isEmpty() && body.text().isBlank()) {
             Text("空页面", color = p.textTertiary, fontSize = 13.sp)
         } else {
-            HtmlBlockChildren(body.childNodes(), onOpenUrl = onOpenUrl, imageContext = imageContext)
+            HtmlBlockChildren(
+                body.childNodes(),
+                onOpenUrl = onOpenUrl,
+                imageContext = imageContext,
+                inheritedStyle = parseHtmlStyleAttribute(body.attr("style")),
+            )
         }
         PreviewLoadMoreFooter(eof, loadingMore, moreError, onLoadMore)
     }
@@ -480,13 +485,31 @@ private fun HtmlBlockChildren(
     onOpenUrl: (String) -> Unit,
     imageContext: MarkdownImageContext?,
     modifier: Modifier = Modifier,
+    inheritedStyle: HtmlInlineStyle = HtmlInlineStyle(),
 ) {
     val p = LocalDshPalette.current
+    val textSize = inheritedStyle.fontSizeSp ?: 14f
+    val textLineHeight = htmlLineHeightSp(inheritedStyle, textSize, 1.64f)
+    val textAlign = htmlAlignOf(inheritedStyle) ?: TextAlign.Start
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         nodes.forEach { node ->
             when (node) {
                 is Element -> HtmlBlock(node, onOpenUrl, imageContext)
-                is TextNode -> if (node.text().isNotBlank()) Text(node.text().trim(), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp)
+                is TextNode -> if (node.text().isNotBlank()) {
+                    val normalized = node.text().trim().replace(Regex("\\s+"), " ")
+                    val styled = buildAnnotatedString {
+                        val pushed = pushHtmlInlineStyle(this, inheritedStyle)
+                        append(normalized)
+                        if (pushed) pop()
+                    }
+                    Text(
+                        styled,
+                        color = p.textPrimary,
+                        fontSize = textSize.sp,
+                        lineHeight = textLineHeight.sp,
+                        textAlign = textAlign,
+                    )
+                }
             }
         }
     }
@@ -570,12 +593,17 @@ private fun pushHtmlInlineStyle(out: AnnotatedString.Builder, style: HtmlInlineS
     return true
 }
 
-private fun htmlTextAlign(el: Element): TextAlign? = when (parseHtmlStyleAttribute(el.attr("style")).align) {
+private fun htmlAlignOf(style: HtmlInlineStyle): TextAlign? = when (style.align) {
     "center" -> TextAlign.Center
     "right" -> TextAlign.End
     "left" -> TextAlign.Start
     else -> null
 }
+
+private fun htmlTextAlign(el: Element): TextAlign? = htmlAlignOf(parseHtmlStyleAttribute(el.attr("style")))
+
+private fun htmlLineHeightSp(style: HtmlInlineStyle, fontSizeSp: Float, defaultScale: Float): Float =
+    style.lineHeightSp ?: style.lineHeightMultiplier?.let { fontSizeSp * it } ?: (fontSizeSp * defaultScale)
 
 private fun htmlInlineAnnotated(el: Element, p: DshPalette, onOpenUrl: (String) -> Unit): AnnotatedString =
     buildAnnotatedString {
@@ -597,8 +625,10 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         "h6" -> HtmlHeadingBlock(el, 13.sp, 20.sp, p, onOpenUrl, imageContext)
         "p" -> {
             val images = el.select("img")
-            val paragraphAlign = htmlTextAlign(el) ?: TextAlign.Start
-            val paragraphSize = parseHtmlStyleAttribute(el.attr("style")).fontSizeSp ?: 14f
+            val paragraphStyle = parseHtmlStyleAttribute(el.attr("style"))
+            val paragraphAlign = htmlAlignOf(paragraphStyle) ?: TextAlign.Start
+            val paragraphSize = paragraphStyle.fontSizeSp ?: 14f
+            val paragraphLineHeight = htmlLineHeightSp(paragraphStyle, paragraphSize, 1.64f)
             if (images.isNotEmpty()) {
                 val withoutImages = el.clone().also { clone -> clone.select("img").remove() }
                 val hasText = withoutImages.text().isNotBlank()
@@ -608,7 +638,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                             htmlInlineAnnotated(withoutImages, p, onOpenUrl),
                             color = p.textPrimary,
                             fontSize = paragraphSize.sp,
-                            lineHeight = (paragraphSize * 1.64f).sp,
+                            lineHeight = paragraphLineHeight.sp,
                             textAlign = paragraphAlign,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -622,7 +652,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                     htmlInlineAnnotated(el, p, onOpenUrl),
                     color = p.textPrimary,
                     fontSize = paragraphSize.sp,
-                    lineHeight = (paragraphSize * 1.64f).sp,
+                    lineHeight = paragraphLineHeight.sp,
                     textAlign = paragraphAlign,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -635,7 +665,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         }
         "blockquote" -> Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
             Box(Modifier.width(2.dp).fillMaxHeight().background(p.borderL3))
-            Box(Modifier.padding(start = 10.dp).weight(1f)) { HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext) }
+            Box(Modifier.padding(start = 10.dp).weight(1f)) { HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = parseHtmlStyleAttribute(el.attr("style"))) }
         }
         "ul", "ol" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val ordered = el.tagName().equals("ol", ignoreCase = true)
@@ -663,14 +693,15 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         }
         "table" -> HtmlTable(el, onOpenUrl, imageContext)
         "hr" -> Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
-        "div", "section", "article", "main", "header", "footer" -> HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext)
+        "div", "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption" ->
+            HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = parseHtmlStyleAttribute(el.attr("style")))
         "img" -> HtmlBlockImage(el, imageContext, linkUrl = htmlAnchorHref(el), onOpenUrl = onOpenUrl)
         "a", "span", "strong", "b", "em", "i", "u", "s", "code" ->
             Text(buildAnnotatedString { htmlInline(el, p, this, onOpenUrl) }, color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         else -> if (el.children().isEmpty()) {
             Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         } else {
-            HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext)
+            HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = parseHtmlStyleAttribute(el.attr("style")))
         }
     }
 }
@@ -784,9 +815,13 @@ private fun HtmlHeadingBlock(
     val text = withoutImages.text()
     val styled = htmlInlineAnnotated(withoutImages, p, onOpenUrl)
     val align = htmlTextAlign(el) ?: TextAlign.Start
-    val blockFontSize = parseHtmlStyleAttribute(el.attr("style")).fontSizeSp
-    val headingSize = blockFontSize?.sp ?: fontSize
-    val headingLineHeight = blockFontSize?.let { (it * 1.35f).sp } ?: lineHeight
+    val blockStyle = parseHtmlStyleAttribute(el.attr("style"))
+    val blockFontSize = blockStyle.fontSizeSp
+    val headingSizeValue = blockFontSize ?: fontSize.value
+    val defaultHeadingLine = if (blockFontSize != null) blockFontSize * 1.35f else lineHeight.value
+    val headingLineValue = blockStyle.lineHeightSp ?: blockStyle.lineHeightMultiplier?.let { headingSizeValue * it } ?: defaultHeadingLine
+    val headingSize = headingSizeValue.sp
+    val headingLineHeight = headingLineValue.sp
     if (images.isEmpty()) {
         HtmlHeading(styled, headingSize, headingLineHeight, p, align)
     } else {
