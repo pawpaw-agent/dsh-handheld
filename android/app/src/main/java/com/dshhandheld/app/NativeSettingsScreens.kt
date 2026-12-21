@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1488,6 +1489,7 @@ internal fun NativeSettingsScreen(
     var confirmRequest by remember { mutableStateOf<ConfirmRequest?>(null) }
     var infoRequest by remember { mutableStateOf<InfoRequest?>(null) }
     var credentialEdit by remember { mutableStateOf<CredentialEditRequest?>(null) }
+    var customProviderOpen by remember { mutableStateOf(false) }
     var presetGuide by remember { mutableStateOf<PresetGuideRequest?>(null) }
     var presetConfig by remember { mutableStateOf<PresetConfigRequest?>(null) }
     var fontSizeDraft by remember { mutableStateOf<Int?>(null) }
@@ -1794,7 +1796,7 @@ internal fun NativeSettingsScreen(
                                     if (err != null) showToast(err)
                                 }
                             },
-                            onInfo = { title, body -> infoRequest = InfoRequest(title, body) },
+                            onAddProvider = { customProviderOpen = true },
                         )
                         SettingsTab.Presets -> PresetsPage(
                             state = state,
@@ -1862,6 +1864,21 @@ internal fun NativeSettingsScreen(
                 onChanged = { ref, info, changed ->
                     if (info != null) state.applyCredential(ref, info)
                     if (changed) scope.launch { state.refreshAfterCredentialChange(ref) }
+                },
+            )
+        }
+        if (customProviderOpen) {
+            CustomProviderAddOverlay(
+                activity = activity,
+                state = state,
+                onDismiss = { customProviderOpen = false },
+                onCreated = { ref, message ->
+                    customProviderOpen = false
+                    showToast(message)
+                    scope.launch {
+                        state.loadModels()
+                        state.refreshAfterCredentialChange(ref)
+                    }
                 },
             )
         }
@@ -3118,7 +3135,7 @@ private fun ModelsPage(
     onRequestDelete: (ProviderRowUi) -> Unit,
     onReload: () -> Unit,
     onReloadCredentials: () -> Unit,
-    onInfo: (String, String) -> Unit,
+    onAddProvider: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     SettingsPage {
@@ -3187,12 +3204,7 @@ private fun ModelsPage(
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(dashedShape)
                 .border(1.dp, p.borderL3, dashedShape)
-                .clickable {
-                    onInfo(
-                        "添加模型提供商",
-                        "原生端暂未提供添加或编辑提供商配置的完整流程。\n\n可在 Web 端「设置 → 模型」中添加自定义模型 API，或直接编辑主机配置文件；已有提供商可点「编辑」填写或更换 API 密钥。",
-                    )
-                }
+                .clickable(onClick = onAddProvider)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -3203,7 +3215,7 @@ private fun ModelsPage(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "自定义模型 API 的完整增删改与协议设置请使用 Web 端；原生端支持查看提供商与编辑 API 密钥。",
+            "可添加自定义模型 API 提供商并填写 API 密钥；模型显示名、上下文/输出上限、推理档位等高级配置仍建议使用 Web 端。",
             color = p.textTertiary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
@@ -4361,6 +4373,336 @@ private fun CredentialEditorOverlay(
                 Text("密钥只写入受管凭据，不会显示在页面或日志中。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
             }
         }
+    }
+}
+
+// ── 添加自定义模型提供商（最小表单，对齐 Web CustomProviderCard）──────────
+
+@Composable
+private fun CustomProviderAddOverlay(
+    activity: NativeClientActivity,
+    state: NativeSettingsState,
+    onDismiss: () -> Unit,
+    onCreated: (keyRef: String, message: String) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val scope = rememberCoroutineScope()
+    var route by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
+    var protocol by remember { mutableStateOf(CUSTOM_PROVIDER_PROTOCOLS.first()) }
+    var baseUrl by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf("") }
+    var revealKey by remember { mutableStateOf(false) }
+    var modelsText by remember { mutableStateOf("") }
+    var errors by remember { mutableStateOf(CustomProviderErrors()) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    BackHandler(onBack = { if (!busy) onDismiss() })
+
+    fun takenRoutes(): Set<String> {
+        val taken = state.providers.map { it.provider }.toMutableSet()
+        state.value(CUSTOM_PROVIDER_NAMESPACE)?.optJSONObject("providers")?.keys()?.forEach { taken += it }
+        return taken
+    }
+
+    fun submit() {
+        if (busy) return
+        val input = CustomProviderInput(
+            route = route,
+            displayName = displayName,
+            protocol = protocol,
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            modelsText = modelsText,
+        )
+        val checked = validateCustomProvider(input, takenRoutes())
+        errors = checked
+        failure = null
+        if (!checked.ok) return
+        busy = true
+        scope.launch {
+            try {
+                val profile = customProviderProfile(input)
+                val normalizedRoute = input.route.trim()
+                val written = state.writeSet(CUSTOM_PROVIDER_NAMESPACE, listOf("providers", normalizedRoute), profile)
+                if (written != null) {
+                    failure = "添加失败：" + written
+                    busy = false
+                    return@launch
+                }
+                val key = input.apiKey.trim()
+                val keyRef = deriveCustomProviderKeyRef(normalizedRoute)
+                if (key.isNotEmpty()) {
+                    val stored = rpcIo(activity, "credentials/set", JSONObject().put("ref", keyRef).put("value", key))
+                    busy = false
+                    if (stored.isFailure) {
+                        onCreated(
+                            keyRef,
+                            "提供商已添加，但 API 密钥保存失败：" + errorText(stored.exceptionOrNull()) + "；请在提供商列表点「编辑」补填密钥。",
+                        )
+                    } else {
+                        onCreated(keyRef, "已添加模型提供商：" + input.displayName.trim().ifBlank { normalizedRoute })
+                    }
+                } else {
+                    busy = false
+                    onCreated(keyRef, "已添加模型提供商：" + input.displayName.trim().ifBlank { normalizedRoute })
+                }
+            } catch (ce: CancellationException) {
+                busy = false
+                throw ce
+            } catch (t: Throwable) {
+                busy = false
+                failure = "添加失败：" + errorText(t)
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(p.bgBase)) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SettingsIconButton(
+                    iconRes = R.drawable.lucide_ic_x,
+                    contentDescription = "关闭",
+                    onClick = { if (!busy) onDismiss() },
+                    enabled = !busy,
+                    tint = p.textPrimary,
+                    size = 32.dp,
+                    iconSize = 18.dp,
+                )
+                Spacer(Modifier.width(4.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("添加模型提供商", color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+                    Text("自定义模型 API（OpenAI / Anthropic / Gemini 兼容）", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 28.dp),
+            ) {
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("Provider ID（必填）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
+                        ProviderFormInput(
+                            value = route,
+                            onValueChange = { route = it; errors = errors.copy(route = null); failure = null },
+                            placeholder = "acme-gateway",
+                            enabled = !busy,
+                            hasError = errors.route != null,
+                        )
+                        errors.route?.let { FieldErrorText(it) }
+                        Spacer(Modifier.height(3.dp))
+                        Text("小写字母开头，仅小写字母、数字和连字符；保存后作为 providers 的 CLI/API 路由 ID。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+
+                        Spacer(Modifier.height(12.dp))
+                        Text("显示名称（可选）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
+                        ProviderFormInput(
+                            value = displayName,
+                            onValueChange = { displayName = it; failure = null },
+                            placeholder = route.ifBlank { "显示在模型选择器中的名称" },
+                            enabled = !busy,
+                        )
+
+                        Spacer(Modifier.height(12.dp))
+                        Text("API 协议", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CUSTOM_PROVIDER_PROTOCOLS.forEach { option ->
+                                val selected = option == protocol
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) p.selector else p.inputMajor)
+                                        .border(1.dp, if (selected) p.accent else p.borderL2, RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !busy) {
+                                            protocol = option
+                                            errors = errors.copy(protocol = null)
+                                            failure = null
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SettingsDot(if (selected) p.accent else p.textCaption)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        customProviderProtocolLabel(option),
+                                        color = p.textPrimary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    if (selected) {
+                                        Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.accent, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                        errors.protocol?.let { FieldErrorText(it) }
+
+                        Spacer(Modifier.height(12.dp))
+                        Text("Base URL（必填）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
+                        ProviderFormInput(
+                            value = baseUrl,
+                            onValueChange = { baseUrl = it; errors = errors.copy(baseUrl = null); failure = null },
+                            placeholder = if (protocol == "anthropic-messages") "https://api.anthropic.com" else "https://api.example.com/v1",
+                            enabled = !busy,
+                            hasError = errors.baseUrl != null,
+                        )
+                        errors.baseUrl?.let { FieldErrorText(it) }
+
+                        Spacer(Modifier.height(12.dp))
+                        Text("API 密钥", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
+                        ProviderFormInput(
+                            value = apiKey,
+                            onValueChange = { apiKey = it; errors = errors.copy(apiKey = null); failure = null },
+                            placeholder = if (protocol == "google-generative-ai") "Google Gemini 协议必填" else "可留空，稍后在提供商卡片补填",
+                            enabled = !busy,
+                            hasError = errors.apiKey != null,
+                            visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailing = if (apiKey.isNotEmpty()) {
+                                {
+                                    SettingsIconButton(
+                                        iconRes = if (revealKey) R.drawable.lucide_ic_eye_off else R.drawable.lucide_ic_eye,
+                                        contentDescription = if (revealKey) "隐藏密钥" else "显示密钥",
+                                        onClick = { revealKey = !revealKey },
+                                        tint = p.textSecondary,
+                                        size = 32.dp,
+                                        iconSize = 16.dp,
+                                        touchSize = 40.dp,
+                                    )
+                                }
+                            } else null,
+                        )
+                        errors.apiKey?.let { FieldErrorText(it) }
+                        Spacer(Modifier.height(3.dp))
+                        Text("填写后会派生 apiKeyEnv 并写入 DSH 受管凭据，不回显；Google Gemini 协议必填。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+
+                        Spacer(Modifier.height(12.dp))
+                        Text("模型 ID（至少一个）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
+                        ProviderFormInput(
+                            value = modelsText,
+                            onValueChange = { modelsText = it; errors = errors.copy(models = null); failure = null },
+                            placeholder = "model-a\nmodel-b",
+                            enabled = !busy,
+                            hasError = errors.models != null,
+                            singleLine = false,
+                            minLines = 3,
+                            maxLines = 6,
+                        )
+                        errors.models?.let { FieldErrorText(it) }
+                        Spacer(Modifier.height(3.dp))
+                        Text("每行一个，也可用逗号分隔；每个模型只写入 id，其余参数使用路由默认值（详细模型配置可后续在 Web 端调整）。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+
+                        failure?.takeIf { it.isNotBlank() }?.let { message ->
+                            Spacer(Modifier.height(12.dp))
+                            Text(message, color = p.error, fontSize = 13.sp, lineHeight = 20.sp)
+                        }
+
+                        Spacer(Modifier.height(16.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SettingsActionButton(
+                                text = "取消",
+                                onClick = onDismiss,
+                                primary = false,
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                                fillWidth = true,
+                                height = 40.dp,
+                            )
+                            SettingsActionButton(
+                                text = if (busy) "添加中…" else "添加",
+                                onClick = { submit() },
+                                primary = true,
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                                fillWidth = true,
+                                height = 40.dp,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "与 Web 端一致：配置写入 llm-pi-ai 的 providers.<id>，API 密钥写入受管凭据；不会显示在页面或日志中。",
+                    color = p.textTertiary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldErrorText(message: String) {
+    val p = LocalDshPalette.current
+    Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
+}
+
+@Composable
+private fun ProviderFormInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    enabled: Boolean,
+    hasError: Boolean = false,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 6,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val p = LocalDshPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(shape).background(p.inputMajor)
+            .border(1.dp, if (hasError) p.errorBorder else if (focused) p.accent else p.borderL3, shape)
+            .padding(start = 12.dp, end = if (trailing != null) 4.dp else 12.dp),
+        verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
+            interactionSource = interaction,
+            textStyle = TextStyle(color = p.textPrimary, fontSize = 15.sp, lineHeight = 22.sp),
+            cursorBrush = SolidColor(p.accent),
+            visualTransformation = visualTransformation,
+            modifier = Modifier.weight(1f).padding(vertical = if (singleLine) 12.dp else 10.dp),
+            decorationBox = { inner ->
+                Box(contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart) {
+                    if (value.isEmpty()) {
+                        Text(
+                            placeholder,
+                            color = p.textTertiary,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            maxLines = if (singleLine) 1 else 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+        trailing?.invoke()
     }
 }
 
