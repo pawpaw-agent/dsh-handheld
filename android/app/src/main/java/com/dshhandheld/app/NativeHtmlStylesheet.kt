@@ -5,11 +5,12 @@ import java.util.Locale
 
 /*
  * HTML 预览的安全样式表子集（无 JS/CSS 引擎）：
- *  - 选择器：标签 / .class / #id 连写复合，以及后代（空格）与直接子代（>）组合；
- *  - 不支持兄弟（+ ~）、伪类（:）、属性（[]）、通配符（*）与 @media 等 at-rule；
+ *  - 选择器：标签 / .class / #id 连写复合，以及后代（空格）、直接子代（>）、相邻兄弟（+）、通用兄弟（~）组合；
+ *    支持结构伪类 :first-child / :last-child / :only-child / :empty；
+ *  - 不支持其他伪类（含函数伪类）、属性（[]）、通配符（*）与 @media 等 at-rule；
  *  - 声明文本仅由 parseHtmlStyleAttribute 消费白名单属性（颜色/背景/粗斜体/下划线/删除线/对齐），
  *    其余声明保留在 style 属性中但不执行（url()/expression()/var() 均被忽略）；
- *  - 级联：按 specificity 升序、同权重按出现顺序拼接；原有内联 style 最后覆盖；
+ *  - 级联：按 specificity 升序、同权重按出现顺序拼接（伪类按 class 计 10 分）；原有内联 style 最后覆盖；
  *  - 继承：父级有效样式中的 color / font-weight / font-style / text-decoration / text-align 下传到子元素
  *    （background 不继承；子级自身声明覆盖继承值）。
  */
@@ -18,6 +19,7 @@ internal data class HtmlCssCompound(
     val tag: String?,
     val id: String?,
     val classes: List<String>,
+    val pseudos: List<String> = emptyList(),
 ) {
     fun matches(element: Element): Boolean {
         if (tag != null && element.tagName().lowercase() != tag) return false
@@ -26,11 +28,26 @@ internal data class HtmlCssCompound(
             val present = element.classNames()
             if (!classes.all { it in present }) return false
         }
+        if (pseudos.isNotEmpty() && !matchesPseudos(element)) return false
         return true
     }
 
+    private fun matchesPseudos(element: Element): Boolean {
+        val parent = element.parent()
+        val index = element.elementSiblingIndex()
+        return pseudos.all { pseudo ->
+            when (pseudo) {
+                "first-child" -> index == 0
+                "last-child" -> parent != null && index == parent.children().size - 1
+                "only-child" -> parent != null && parent.children().size == 1
+                "empty" -> element.children().isEmpty() && element.text().isEmpty()
+                else -> false
+            }
+        }
+    }
+
     val specificity: Int
-        get() = (if (id != null) 100 else 0) + classes.size * 10 + (if (tag != null) 1 else 0)
+        get() = (if (id != null) 100 else 0) + (classes.size + pseudos.size) * 10 + (if (tag != null) 1 else 0)
 }
 
 /** combinatorFromPrev: null（首个复合选择器）、" "（后代）或 ">"（直接子代）。 */
@@ -50,26 +67,53 @@ internal data class HtmlCssSelector(
         var index = parts.lastIndex - 1
         while (index >= 0) {
             val combinator = parts[index + 1].combinatorFromPrev
-            if (combinator == ">") {
-                val parent = current.parent() ?: return false
-                if (!parts[index].compound.matches(parent)) return false
-                current = parent
-            } else {
-                var ancestor: Element? = current.parent()
-                var found: Element? = null
-                while (ancestor != null) {
-                    if (parts[index].compound.matches(ancestor)) {
-                        found = ancestor
-                        break
-                    }
-                    ancestor = ancestor.parent()
+            when (combinator) {
+                ">" -> {
+                    val parent = current.parent() ?: return false
+                    if (!parts[index].compound.matches(parent)) return false
+                    current = parent
                 }
-                if (found == null) return false
-                current = found
+                "+" -> {
+                    val sibling = previousElementSibling(current) ?: return false
+                    if (!parts[index].compound.matches(sibling)) return false
+                    current = sibling
+                }
+                "~" -> {
+                    var sibling = previousElementSibling(current)
+                    var found: Element? = null
+                    while (sibling != null) {
+                        if (parts[index].compound.matches(sibling)) {
+                            found = sibling
+                            break
+                        }
+                        sibling = previousElementSibling(sibling)
+                    }
+                    if (found == null) return false
+                    current = found
+                }
+                else -> {
+                    var ancestor: Element? = current.parent()
+                    var found: Element? = null
+                    while (ancestor != null) {
+                        if (parts[index].compound.matches(ancestor)) {
+                            found = ancestor
+                            break
+                        }
+                        ancestor = ancestor.parent()
+                    }
+                    if (found == null) return false
+                    current = found
+                }
             }
             index--
         }
         return true
+    }
+
+    private fun previousElementSibling(element: Element): Element? {
+        val parent = element.parent() ?: return null
+        val index = element.elementSiblingIndex()
+        return if (index > 0) parent.children()[index - 1] else null
     }
 }
 
@@ -79,41 +123,55 @@ internal data class HtmlCssRule(
     val order: Int,
 )
 
+private val HTML_CSS_SUPPORTED_PSEUDOS = setOf("first-child", "last-child", "only-child", "empty")
+
 private fun parseHtmlCssCompound(token: String): HtmlCssCompound? {
     if (token.isEmpty()) return null
-    val match = Regex("""^([A-Za-z][A-Za-z0-9-]*)?((?:\.[A-Za-z0-9_-]+)*)((?:#[A-Za-z0-9_-]+)*)$""").matchEntire(token) ?: return null
-    val tag = match.groupValues[1].lowercase().takeIf { it.isNotEmpty() }
-    val classes = Regex("""\.[A-Za-z0-9_-]+""").findAll(match.groupValues[2]).map { it.value.substring(1) }.toList()
-    val id = Regex("""#[A-Za-z0-9_-]+""").findAll(match.groupValues[3]).map { it.value.substring(1) }.lastOrNull()
-    if (tag == null && classes.isEmpty() && id == null) return null
-    return HtmlCssCompound(tag = tag, id = id, classes = classes)
+    val pseudos = Regex(""":([A-Za-z][A-Za-z0-9-]*)""").findAll(token).map { it.groupValues[1] }.toList()
+    if (pseudos.any { it !in HTML_CSS_SUPPORTED_PSEUDOS }) return null
+    val base = Regex(""":[A-Za-z][A-Za-z0-9-]*""").replace(token, "")
+    if (base.contains(':')) return null
+    val tag: String?
+    val classes: List<String>
+    val id: String?
+    if (base.isEmpty()) {
+        tag = null
+        classes = emptyList()
+        id = null
+    } else {
+        val match = Regex("""^([A-Za-z][A-Za-z0-9-]*)?((?:\.[A-Za-z0-9_-]+)*)((?:#[A-Za-z0-9_-]+)*)$""").matchEntire(base) ?: return null
+        tag = match.groupValues[1].lowercase().takeIf { it.isNotEmpty() }
+        classes = Regex("""\.[A-Za-z0-9_-]+""").findAll(match.groupValues[2]).map { it.value.substring(1) }.toList()
+        id = Regex("""#[A-Za-z0-9_-]+""").findAll(match.groupValues[3]).map { it.value.substring(1) }.lastOrNull()
+    }
+    if (tag == null && classes.isEmpty() && id == null && pseudos.isEmpty()) return null
+    return HtmlCssCompound(tag = tag, id = id, classes = classes, pseudos = pseudos)
 }
 
 private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
     val text = raw.trim()
     if (text.isEmpty()) return null
-    if (text.any { it in "+~[:()@*\"'\\" }) return null
+    if (text.any { it == '[' || it == '(' || it == ')' || it == '@' || it == '*' || it == '"' || it == '\'' || it == '\\' }) return null
     val parts = ArrayList<HtmlCssPart>()
     var pendingCombinator: String? = null
     var i = 0
     while (i < text.length) {
         while (i < text.length && text[i].isWhitespace()) i++
         if (i >= text.length) break
-        if (text[i] == '>') {
-            if (parts.isEmpty() || pendingCombinator == ">") return null
-            pendingCombinator = ">"
+        if (text[i] == '>' || text[i] == '+' || text[i] == '~') {
+            if (parts.isEmpty() || pendingCombinator != null) return null
+            pendingCombinator = text[i].toString()
             i++
             continue
         }
         val start = i
-        while (i < text.length && !text[i].isWhitespace() && text[i] != '>') i++
+        while (i < text.length && !text[i].isWhitespace() && text[i] != '>' && text[i] != '+' && text[i] != '~') i++
         val compound = parseHtmlCssCompound(text.substring(start, i)) ?: return null
         if (parts.isEmpty()) {
             if (pendingCombinator != null) return null
             parts += HtmlCssPart(compound = compound, combinatorFromPrev = null)
         } else {
-            val combinator = if (pendingCombinator == ">") ">" else " "
-            parts += HtmlCssPart(compound = compound, combinatorFromPrev = combinator)
+            parts += HtmlCssPart(compound = compound, combinatorFromPrev = pendingCombinator ?: " ")
             pendingCombinator = null
         }
     }
