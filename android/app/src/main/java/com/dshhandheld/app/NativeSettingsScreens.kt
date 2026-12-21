@@ -1494,6 +1494,7 @@ internal fun NativeSettingsScreen(
     var customProviderOpen by remember { mutableStateOf(false) }
     var customProviderEdit by remember { mutableStateOf<ProviderRowUi?>(null) }
     var catalogProviderOpen by remember { mutableStateOf(false) }
+    var catalogProviderEdit by remember { mutableStateOf<ProviderRowUi?>(null) }
     var presetGuide by remember { mutableStateOf<PresetGuideRequest?>(null) }
     var presetConfig by remember { mutableStateOf<PresetConfigRequest?>(null) }
     var fontSizeDraft by remember { mutableStateOf<Int?>(null) }
@@ -1788,6 +1789,8 @@ internal fun NativeSettingsScreen(
                             onEditProvider = { row ->
                                 if (row.declared && row.settingsPath.isNotEmpty()) {
                                     customProviderEdit = row
+                                } else if (!row.declared && !row.isAccount && row.settingsNs.isNotBlank() && row.settingsPath.isNotEmpty()) {
+                                    catalogProviderEdit = row
                                 } else {
                                     credentialEdit = CredentialEditRequest(
                                         ref = row.apiKeyEnv ?: row.derivedKeyRef,
@@ -1893,13 +1896,15 @@ internal fun NativeSettingsScreen(
                 },
             )
         }
-        if (catalogProviderOpen) {
+        if (catalogProviderOpen || catalogProviderEdit != null) {
             CatalogProviderAddOverlay(
                 activity = activity,
                 state = state,
-                onDismiss = { catalogProviderOpen = false },
+                editingRow = catalogProviderEdit,
+                onDismiss = { catalogProviderOpen = false; catalogProviderEdit = null },
                 onSaved = { ref, message ->
                     catalogProviderOpen = false
+                    catalogProviderEdit = null
                     showToast(message)
                     scope.launch {
                         state.loadModels()
@@ -5006,20 +5011,26 @@ private fun CatalogProviderAddOverlay(
     state: NativeSettingsState,
     onDismiss: () -> Unit,
     onSaved: (keyRef: String, message: String) -> Unit,
+    editingRow: ProviderRowUi? = null,
 ) {
     val p = LocalDshPalette.current
     val scope = rememberCoroutineScope()
+    val editing = editingRow != null
     fun profileOf(row: ProviderRowUi): JSONObject? =
         jsonAt(state.value(row.settingsNs), row.settingsPath) as? JSONObject
 
-    val available = remember(state.providers) {
-        state.providers.filter { row ->
-            !row.isAccount && !row.declared && !row.active &&
-                row.settingsNs.isNotBlank() && row.settingsPath.isNotEmpty() &&
-                profileOf(row) == null
+    val available = remember(state.providers, editingRow?.provider) {
+        if (editingRow != null) {
+            listOf(editingRow)
+        } else {
+            state.providers.filter { row ->
+                !row.isAccount && !row.declared && !row.active &&
+                    row.settingsNs.isNotBlank() && row.settingsPath.isNotEmpty() &&
+                    profileOf(row) == null
+            }
         }
     }
-    var selectedId by remember(available) { mutableStateOf(available.firstOrNull()?.provider) }
+    var selectedId by remember(available) { mutableStateOf(editingRow?.provider ?: available.firstOrNull()?.provider) }
     val selected = available.firstOrNull { it.provider == selectedId }
     var apiKey by remember { mutableStateOf("") }
     var revealKey by remember { mutableStateOf(false) }
@@ -5041,11 +5052,16 @@ private fun CatalogProviderAddOverlay(
             try {
                 val key = apiKey.trim()
                 val keyRef = row.apiKeyEnv?.takeIf { it.isNotBlank() } ?: row.derivedKeyRef
+                if (editing && key.isEmpty()) {
+                    busy = false
+                    onSaved(keyRef, "未填写新的 API 密钥，配置未修改")
+                    return@launch
+                }
                 val existing = profileOf(row)
                 val profile = catalogProviderProfile(existing, key, keyRef)
                 val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                 if (written != null) {
-                    failure = "添加失败：" + written
+                    failure = (if (editing) "保存失败：" else "添加失败：") + written
                     busy = false
                     return@launch
                 }
@@ -5055,10 +5071,11 @@ private fun CatalogProviderAddOverlay(
                     if (stored.isFailure) {
                         onSaved(
                             keyRef,
-                            "提供商已添加，但 API 密钥保存失败：" + errorText(stored.exceptionOrNull()) + "；请在提供商列表点「编辑」补填密钥。",
+                            (if (editing) "提供商已保存，但 API 密钥保存失败：" else "提供商已添加，但 API 密钥保存失败：") +
+                                errorText(stored.exceptionOrNull()) + "；请在提供商列表点「编辑」重新填写密钥。",
                         )
                     } else {
-                        onSaved(keyRef, "已添加模型提供商：" + row.displayName)
+                        onSaved(keyRef, (if (editing) "已更新模型提供商：" else "已添加模型提供商：") + row.displayName)
                     }
                 } else {
                     busy = false
@@ -5069,7 +5086,7 @@ private fun CatalogProviderAddOverlay(
                 throw ce
             } catch (t: Throwable) {
                 busy = false
-                failure = "添加失败：" + errorText(t)
+                failure = (if (editing) "保存失败：" else "添加失败：") + errorText(t)
             }
         }
     }
@@ -5091,8 +5108,19 @@ private fun CatalogProviderAddOverlay(
                 )
                 Spacer(Modifier.width(4.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("从内置目录添加提供商", color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
-                    Text("选择已安装目录中的提供商并填写 API 密钥", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                    Text(
+                        if (editing) "编辑模型提供商" else "从内置目录添加提供商",
+                        color = p.textPrimary,
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        if (editing) "更新 API 密钥并保留已有配置" else "选择已安装目录中的提供商并填写 API 密钥",
+                        color = p.textTertiary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
                 }
             }
             Column(
@@ -5156,12 +5184,18 @@ private fun CatalogProviderAddOverlay(
                         }
                         selected?.let { row ->
                             Spacer(Modifier.height(12.dp))
-                            Text("API 密钥（可选）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (editing) "API 密钥（留空保持现有）" else "API 密钥（可选）",
+                                color = p.textPrimary,
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
                             Spacer(Modifier.height(4.dp))
                             ProviderFormInput(
                                 value = apiKey,
                                 onValueChange = { apiKey = it; keyError = null; failure = null },
-                                placeholder = "留空使用环境认证（如已配置环境变量）",
+                                placeholder = if (editing) "留空保持现有密钥；填写则替换" else "留空使用环境认证（如已配置环境变量）",
                                 enabled = !busy,
                                 hasError = keyError != null,
                                 visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -5182,7 +5216,11 @@ private fun CatalogProviderAddOverlay(
                             keyError?.let { FieldErrorText(it) }
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                "密钥将写入受管凭据 " + (row.apiKeyEnv ?: row.derivedKeyRef) + "；留空则只创建提供商配置并依赖环境认证。",
+                                if (editing) {
+                                    "填写后会将密钥写入受管凭据 " + (row.apiKeyEnv ?: row.derivedKeyRef) + "，并确保 profile 的 apiKeyEnv 指向该凭据；留空保留现有配置。关闭后可再次编辑。"
+                                } else {
+                                    "密钥将写入受管凭据 " + (row.apiKeyEnv ?: row.derivedKeyRef) + "；留空则只创建提供商配置并依赖环境认证。"
+                                },
                                 color = p.textTertiary,
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp,
@@ -5207,7 +5245,7 @@ private fun CatalogProviderAddOverlay(
                                     height = 40.dp,
                                 )
                                 SettingsActionButton(
-                                    text = if (busy) "添加中…" else "添加",
+                                    text = if (editing) (if (busy) "保存中…" else "保存") else (if (busy) "添加中…" else "添加"),
                                     onClick = { submit() },
                                     primary = true,
                                     enabled = !busy,
