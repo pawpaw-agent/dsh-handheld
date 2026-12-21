@@ -344,6 +344,101 @@ class NativeSpreadsheetModelTest {
         assertEquals("50", b2.text)
     }
 
+    private fun iconSetFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Icons" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+                <row r="1"><c r="A1"><v>10</v></c><c r="B1"><v>1</v></c><c r="C1"><v>25</v></c><c r="D1" t="inlineStr"><is><t>text</t></is></c></row>
+                <row r="2"><c r="A2"><v>50</v></c><c r="B2"><v>2</v></c><c r="C2"><v>75</v></c><c r="D2"><v>1</v></c></row>
+                <row r="3"><c r="A3"><v>90</v></c><c r="B3"><v>3</v></c><c r="C3"><v>150</v></c></row>
+            </sheetData>
+            <conditionalFormatting sqref="A1:A3"><cfRule type="iconSet" priority="1"><iconSet iconSet="3Arrows">
+                <cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/>
+            </iconSet></cfRule></conditionalFormatting>
+            <conditionalFormatting sqref="B1:B3"><cfRule type="iconSet" priority="1"><iconSet iconSet="3TrafficLights1" showValue="0" reverse="1">
+                <cfvo type="num" val="1"/><cfvo type="num" val="2"/><cfvo type="num" val="3"/>
+            </iconSet></cfRule></conditionalFormatting>
+            <conditionalFormatting sqref="C1:C3"><cfRule type="iconSet" priority="1"><iconSet iconSet="3Symbols">
+                <cfvo type="num" val="0"/><cfvo type="num" val="50"/><cfvo type="num" val="100"/>
+            </iconSet></cfRule></conditionalFormatting>
+            <conditionalFormatting sqref="D1:D2"><cfRule type="iconSet" priority="1"><iconSet iconSet="3Arrows">
+                <cfvo type="num" val="0"/><cfvo type="num" val="0"/><cfvo type="num" val="1"/>
+            </iconSet></cfRule></conditionalFormatting>
+            <conditionalFormatting sqref="D2"><cfRule type="iconSet" priority="2"><iconSet iconSet="9Bogus">
+                <cfvo type="num" val="0"/>
+            </iconSet></cfRule></conditionalFormatting>
+            </worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun appliesIconSetConditionalFormatting() {
+        val result = parseXlsx(iconSetFixture()) as XlsxParseResult.Ok
+        val sheet = result.workbook.sheets[0]
+        // 3Arrows + percent 0/33/67：10→低(0)、50→中(1)、90→高(2)。
+        val a1 = sheet.rows[0][0]
+        val a2 = sheet.rows[1][0]
+        val a3 = sheet.rows[2][0]
+        assertEquals("3Arrows", a1.iconSet)
+        assertEquals(0, a1.iconSetLevel)
+        assertEquals(1, a2.iconSetLevel)
+        assertEquals(2, a3.iconSetLevel)
+        assertEquals(3, a1.iconSetCount)
+        assertTrue(a1.iconSetShowValue)
+
+        // 3TrafficLights1 + showValue=0 + reverse=1：数值仍保留，级别反转 2/1/0，默认不显示原值。
+        val b1 = sheet.rows[0][1]
+        val b2 = sheet.rows[1][1]
+        val b3 = sheet.rows[2][1]
+        assertEquals("3TrafficLights1", b1.iconSet)
+        assertEquals(2, b1.iconSetLevel)
+        assertEquals(1, b2.iconSetLevel)
+        assertEquals(0, b3.iconSetLevel)
+        assertFalse(b1.iconSetShowValue)
+        assertEquals("1", b1.text)
+
+        // 3Symbols 数值阈值 0/50/100。
+        assertEquals("3Symbols", sheet.rows[0][2].iconSet)
+        assertEquals(0, sheet.rows[0][2].iconSetLevel)
+        assertEquals(1, sheet.rows[1][2].iconSetLevel)
+        assertEquals(2, sheet.rows[2][2].iconSetLevel)
+
+        // 文本单元格不套图标；未知 iconSet 名被忽略，但同范围合法规则仍生效。
+        assertNull(sheet.rows[0][3].iconSet)
+        assertEquals("3Arrows", sheet.rows[1][3].iconSet)
+        assertEquals(2, sheet.rows[1][3].iconSetLevel)
+    }
+
+    @Test
+    fun mapsIconSetVisualGlyphsAndColors() {
+        assertEquals("↓", spreadsheetIconVisual("3Arrows", 0, 3).glyph)
+        assertEquals("→", spreadsheetIconVisual("3Arrows", 1, 3).glyph)
+        assertEquals("↑", spreadsheetIconVisual("3Arrows", 2, 3).glyph)
+        assertEquals(0xFFC00000.toInt(), spreadsheetIconVisual("3Arrows", 0, 3).color)
+        assertEquals(0xFFBF9000.toInt(), spreadsheetIconVisual("3Arrows", 1, 3).color)
+        assertEquals(0xFF00A050.toInt(), spreadsheetIconVisual("3Arrows", 2, 3).color)
+        assertEquals("●", spreadsheetIconVisual("3TrafficLights1", 1, 3).glyph)
+        assertEquals(0xFFC00000.toInt(), spreadsheetIconVisual("3TrafficLights1", 0, 3).color)
+        assertEquals(0xFF00A050.toInt(), spreadsheetIconVisual("3TrafficLights2", 0, 3).color)
+        assertEquals(0xFFC00000.toInt(), spreadsheetIconVisual("3TrafficLights2", 2, 3).color)
+        assertEquals("✓", spreadsheetIconVisual("3Symbols", 2, 3).glyph)
+        assertEquals("×", spreadsheetIconVisual("3Signs", 0, 3).glyph)
+        assertEquals("★", spreadsheetIconVisual("4Rating", 2, 4).glyph)
+        assertEquals("●", spreadsheetIconVisual("5Quarters", 4, 5).glyph)
+        assertEquals("⚑", spreadsheetIconVisual("3Flags", 0, 3).glyph)
+        assertEquals(0xFF9E9E9E.toInt(), spreadsheetIconVisual("3ArrowsGray", 0, 3).color)
+        // 越界级别钳制到合法范围。
+        assertEquals("↑", spreadsheetIconVisual("3Arrows", 99, 3).glyph)
+        assertEquals("↓", spreadsheetIconVisual("3Arrows", -5, 3).glyph)
+        // 阈值判定直接单测。
+        assertEquals(0, iconSetLevelFor(1.0, listOf(0.0, 33.0, 67.0)))
+        assertEquals(1, iconSetLevelFor(50.0, listOf(0.0, 33.0, 67.0)))
+        assertEquals(2, iconSetLevelFor(100.0, listOf(0.0, 33.0, 67.0)))
+    }
+
     @Test
     fun rejectsBrokenZipAndMissingWorkbook() {
         assertTrue(parseXlsx(byteArrayOf(1, 2, 3, 4)) is XlsxParseResult.Error)
