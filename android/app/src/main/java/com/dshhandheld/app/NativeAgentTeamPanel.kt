@@ -60,6 +60,7 @@ internal fun NativeAgentTeamPanel(
     isRootSession: Boolean,
     onClose: () -> Unit,
     onOpenSubagent: (NativeSessionItem) -> Unit,
+    onToast: (String) -> Unit = {},
 ) {
     val p = LocalDshPalette.current
     val scope = rememberCoroutineScope()
@@ -73,6 +74,9 @@ internal fun NativeAgentTeamPanel(
     var toggleError by remember(sessionId) { mutableStateOf<String?>(null) }
     var confirmDisable by remember(sessionId) { mutableStateOf(false) }
     var expandedTaskId by remember(sessionId) { mutableStateOf<String?>(null) }
+    var stopTarget by remember(sessionId) { mutableStateOf<NativeSessionItem?>(null) }
+    var stopBusy by remember(sessionId) { mutableStateOf(false) }
+    var stopError by remember(sessionId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(sessionId, reloadKey, activity.clientGeneration) {
         while (isActive) {
@@ -121,6 +125,29 @@ internal fun NativeAgentTeamPanel(
             }
             if (!isActive) break
             delay(3_000)
+        }
+    }
+
+    fun stopSubagent() {
+        val target = stopTarget ?: return
+        if (stopBusy) return
+        stopBusy = true
+        stopError = null
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) { activity.cancelSession(target.sessionId) }
+                parseSubagentStopError(raw)?.let { throw IllegalStateException(it) }
+                stopTarget = null
+                stopBusy = false
+                onToast("已请求停止子智能体")
+                reloadKey++
+            } catch (ce: CancellationException) {
+                stopBusy = false
+                throw ce
+            } catch (t: Throwable) {
+                stopBusy = false
+                stopError = "停止失败：" + (t.message ?: t.javaClass.simpleName)
+            }
         }
     }
 
@@ -245,6 +272,12 @@ internal fun NativeAgentTeamPanel(
                                 node = node,
                                 running = item?.running == true,
                                 available = item != null,
+                                onStop = if (item != null && item.running) {
+                                    {
+                                        stopError = null
+                                        stopTarget = item
+                                    }
+                                } else null,
                                 onClick = {
                                     if (item != null) {
                                         // 会话列表偶尔缺 origin/parent 字段时用目录树信息补齐，保证子会话面包屑能返回父会话。
@@ -310,6 +343,22 @@ internal fun NativeAgentTeamPanel(
                 }
             }
         }
+    }
+
+    stopTarget?.let { target ->
+        MobConfirmDialog(
+            title = "停止子智能体？",
+            body = subagentStopConfirmBody(target.title, target.sessionId),
+            confirmText = if (stopBusy) "正在停止…" else "停止",
+            onConfirm = { if (!stopBusy) stopSubagent() },
+            onDismiss = { if (!stopBusy) { stopTarget = null; stopError = null } },
+            danger = true,
+            extra = {
+                stopError?.takeIf { it.isNotBlank() }?.let { message ->
+                    Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+            },
+        )
     }
 }
 
@@ -421,6 +470,7 @@ private fun SubagentRow(
     running: Boolean,
     available: Boolean,
     onClick: () -> Unit,
+    onStop: (() -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
     val entry = node.entry
@@ -453,6 +503,10 @@ private fun SubagentRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (running && onStop != null) {
+            MobIconButton(R.drawable.lucide_ic_stop_circle, "停止子智能体", onStop, tint = p.error, size = 28.dp, iconSize = 16.dp)
+            Spacer(Modifier.width(2.dp))
         }
         if (available) {
             Icon(painterResource(R.drawable.lucide_ic_chevron_right), "打开子智能体会话", tint = p.textTertiary, modifier = Modifier.size(15.dp))

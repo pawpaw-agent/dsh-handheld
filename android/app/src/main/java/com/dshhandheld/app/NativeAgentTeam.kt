@@ -40,6 +40,18 @@ internal data class NativeAgentTeamSnapshot(
     val subagents: List<NativeSubagentCatalogEntry>,
 )
 
+/** 停止子智能体确认框正文：优先显示子会话标题，空标题回退 sessionId。 */
+internal fun subagentStopConfirmBody(title: String, sessionId: String): String =
+    "将停止子会话「" + title.trim().ifBlank { sessionId.trim() } + "」当前正在进行的回合；会话与历史保留，不会归档。"
+
+/** 解析 session/cancel envelope：成功返回 null；失败返回 Host message 或「停止请求被拒绝」；非 JSON 返回格式异常。 */
+internal fun parseSubagentStopError(raw: String?): String? {
+    val env = runCatching { JSONObject(raw.orEmpty()) }.getOrNull() ?: return "停止响应格式异常"
+    if (env.optBoolean("ok", false)) return null
+    val message = env.optJSONObject("error")?.optString("message").orEmpty().trim()
+    return message.ifBlank { "停止请求被拒绝" }
+}
+
 /** 递归展开后的子智能体节点：depth 从 1 起；ancestors 为祖先显示名（不含根会话）。 */
 internal data class NativeSubagentNode(
     val entry: NativeSubagentCatalogEntry,
