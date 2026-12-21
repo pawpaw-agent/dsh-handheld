@@ -426,13 +426,13 @@ class NativeClientActivity : ComponentActivity() {
             )
         }
 
-    fun loadSessions(): List<NativeSessionItem> = authed { c ->
+    fun loadSessions(includeSubagents: Boolean = false): List<NativeSessionItem> = authed { c ->
         val root = JSONObject(c.sessionList())
         val items = root.optJSONArray("items") ?: JSONArray()
         val result = ArrayList<NativeSessionItem>(items.length())
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
-            parseSessionSummary(item)?.takeIf { it.origin != "subagent" }?.let { result += it }
+            parseSessionSummary(item)?.takeIf { includeSubagents || it.origin != "subagent" }?.let { result += it }
         }
         result.sortedByDescending { it.updatedAt }
     }
