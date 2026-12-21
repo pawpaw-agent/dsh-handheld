@@ -407,4 +407,60 @@ class HtmlStylesheetTest {
         assertEquals(listOf(11), rules[0].selectors.map { it.specificity })
         assertEquals(listOf(10), rules[1].selectors.map { it.specificity })
     }
+
+    @Test
+    fun supportsIsWhereAndFunctionalPseudoSpecificity() {
+        val rules = parseHtmlStyleSheet(
+            """ :is(.a, #id) { color:red; } :where(.b) { font-weight:bold; } :not(.c) { font-style:italic; } div:is(.x, span) { color:blue; } :is(.a, .b) { color:green; } :where(.c, #id) { color:black; } """,
+        )
+        assertEquals(6, rules.size)
+        assertEquals(listOf(100), rules[0].selectors.map { it.specificity })
+        assertEquals(listOf(0), rules[1].selectors.map { it.specificity })
+        assertEquals(listOf(10), rules[2].selectors.map { it.specificity })
+        assertEquals(listOf(11), rules[3].selectors.map { it.specificity })
+        assertEquals(listOf(10), rules[4].selectors.map { it.specificity })
+        assertEquals(listOf(0), rules[5].selectors.map { it.specificity })
+        assertTrue(rules[0].selectors[0].matches(org.jsoup.Jsoup.parseBodyFragment("<p class=\"a\">A</p>").selectFirst("p")!!))
+        val body = sanitizeHtmlPreview(
+            """<style>
+            :is(.hot, #special) { color: red; }
+            :where(.quiet) { font-weight: bold; }
+            p:not(.skip) { font-style: italic; }
+            h2:is(.lead, .alt) { color: blue; }
+            :where(.w1, .w2) { background-color: yellow; }
+            :is(p.skip) { color: green; }
+            </style>
+            <p id="special" class="skip">Special</p>
+            <p class="hot">Hot</p>
+            <p class="quiet">Quiet</p>
+            <h2 class="lead">Lead</h2>
+            <div class="w2 quiet">Quiet2</div>
+            <p class="skip">Skip</p>""",
+        )!!
+        val special = parseHtmlStyleAttribute(body.selectFirst("#special")!!.attr("style"))
+        assertEquals(0xFFFF0000.toInt(), special.color)
+        assertFalse(special.bold)
+        assertFalse(special.italic)
+        val hot = parseHtmlStyleAttribute(body.select("p").first { it.text() == "Hot" }.attr("style"))
+        assertEquals(0xFFFF0000.toInt(), hot.color)
+        assertTrue(hot.italic)
+        assertFalse(hot.bold)
+        val quiet = parseHtmlStyleAttribute(body.select("p").first { it.text() == "Quiet" }.attr("style"))
+        assertTrue(quiet.bold)
+        assertTrue(quiet.italic)
+        assertNull(quiet.color)
+        val lead = parseHtmlStyleAttribute(body.selectFirst("h2")!!.attr("style"))
+        assertEquals(0xFF0000FF.toInt(), lead.color)
+        assertFalse(lead.italic)
+        assertFalse(lead.bold)
+        val quiet2 = parseHtmlStyleAttribute(body.selectFirst("div")!!.attr("style"))
+        assertTrue(quiet2.bold)
+        assertFalse(quiet2.italic)
+        assertEquals(0xFFFFFF00.toInt(), quiet2.background)
+        assertNull(quiet2.color)
+        val skip = parseHtmlStyleAttribute(body.select("p").first { it.text() == "Skip" }.attr("style"))
+        assertEquals(0xFF008000.toInt(), skip.color)
+        assertFalse(skip.italic)
+        assertFalse(skip.bold)
+    }
 }
