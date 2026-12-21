@@ -53,7 +53,7 @@ internal fun deriveCustomProviderKeyRef(route: String): String =
 internal fun parseCustomProviderModelIds(raw: String): List<String> =
     raw.split(Regex("[,\n，]+")).map { it.trim() }.filter { it.isNotEmpty() }
 
-private fun isHttpUrl(value: String): Boolean = runCatching {
+internal fun isHttpUrl(value: String): Boolean = runCatching {
     val uri = URI(value)
     val scheme = uri.scheme?.lowercase(Locale.ROOT)
     (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
@@ -125,6 +125,60 @@ internal fun catalogProviderKeyError(keyValue: String): String? {
             "请去掉 API 密钥首尾的引号"
         key.any { it.isWhitespace() } -> "API 密钥不能包含空格或换行"
         else -> null
+    }
+}
+
+/** `llm/discoverModels` 返回的一个候选模型。 */
+internal data class DiscoveredModel(
+    val id: String,
+    val name: String? = null,
+    val contextWindow: Long? = null,
+    val maxTokens: Long? = null,
+)
+
+internal data class ModelDiscoveryOutcome(
+    val models: List<DiscoveredModel> = emptyList(),
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
+internal fun parseModelDiscoveryEnvelope(raw: String?): ModelDiscoveryOutcome {
+    val root = runCatching { JSONObject(raw.orEmpty()) }.getOrNull()
+        ?: return ModelDiscoveryOutcome(errorMessage = "响应格式异常")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        return ModelDiscoveryOutcome(
+            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() },
+            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+        )
+    }
+    val array = root.optJSONArray("value") ?: return ModelDiscoveryOutcome()
+    val models = buildList {
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val id = item.optString("id").trim()
+            if (id.isEmpty()) continue
+            add(
+                DiscoveredModel(
+                    id = id,
+                    name = item.optString("name").trim().takeIf { it.isNotEmpty() },
+                    contextWindow = item.optLong("contextWindow").takeIf { it > 0 },
+                    maxTokens = item.optLong("maxTokens").takeIf { it > 0 },
+                ),
+            )
+        }
+    }.distinctBy { it.id }
+    return ModelDiscoveryOutcome(models = models)
+}
+
+internal fun modelDiscoveryErrorMessage(code: String?, message: String?): String {
+    val detail = message?.trim().orEmpty()
+    return when {
+        code.isNullOrBlank() && detail.isEmpty() -> "获取模型失败，请稍后重试。"
+        code == "llm/model-discovery-rejected" -> detail.ifBlank { "提供商拒绝或模型列表获取失败" }
+        detail.isNotEmpty() && code.isNullOrBlank() -> detail
+        code != null && detail.isNotEmpty() -> detail + "（" + code + "）"
+        else -> code ?: "获取模型失败，请稍后重试。"
     }
 }
 

@@ -173,4 +173,26 @@ class NativeCustomProviderTest {
         assertEquals("API 密钥不能包含空格或换行", catalogProviderKeyError("a b"))
         assertTrue(catalogProviderKeyError("Bearer x")!!.contains("Bearer"))
     }
+
+    @Test
+    fun parsesDiscoveredModelsAndErrors() {
+        val ok = parseModelDiscoveryEnvelope("""{"ok":true,"value":[{"id":"gpt-a","name":"GPT A","contextWindow":128000,"maxTokens":8192},{"id":"gpt-b","contextWindow":0},{"id":""}]}""")
+        assertNull(ok.errorCode)
+        assertEquals(2, ok.models.size)
+        assertEquals("gpt-a", ok.models[0].id)
+        assertEquals("GPT A", ok.models[0].name)
+        assertEquals(128000L, ok.models[0].contextWindow)
+        assertEquals(8192L, ok.models[0].maxTokens)
+        assertNull(ok.models[1].name)
+        assertNull(ok.models[1].contextWindow)
+        assertTrue(parseModelDiscoveryEnvelope("""{"ok":true,"value":[]}""").models.isEmpty())
+        val rejected = parseModelDiscoveryEnvelope("""{"ok":false,"error":{"code":"llm/model-discovery-rejected","message":"401 Unauthorized"}}""")
+        assertEquals("llm/model-discovery-rejected", rejected.errorCode)
+        assertEquals("401 Unauthorized", rejected.errorMessage)
+        assertEquals("401 Unauthorized", modelDiscoveryErrorMessage(rejected.errorCode, rejected.errorMessage))
+        assertEquals("提供商拒绝或模型列表获取失败", modelDiscoveryErrorMessage("llm/model-discovery-rejected", null))
+        assertEquals("获取模型失败，请稍后重试。", modelDiscoveryErrorMessage(null, null))
+        assertEquals("boom（gateway/internal）", modelDiscoveryErrorMessage("gateway/internal", "boom"))
+        assertTrue(parseModelDiscoveryEnvelope("not-json").errorMessage != null)
+    }
 }
