@@ -164,9 +164,11 @@ internal fun NativeMobileChatScreen(
     var goalActionBusy by remember(session.sessionId) { mutableStateOf(false) }
     var goalEditOpen by remember(session.sessionId) { mutableStateOf(false) }
     var goalDraft by remember(session.sessionId) { mutableStateOf("") }
+    var goalEditMaxRounds by remember(session.sessionId) { mutableStateOf("") }
     var goalEditError by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var goalCreateOpen by remember(session.sessionId) { mutableStateOf(false) }
     var goalCreateDraft by remember(session.sessionId) { mutableStateOf("") }
+    var goalCreateMaxRounds by remember(session.sessionId) { mutableStateOf("") }
     var goalCreateError by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var goalCompleteConfirm by remember(session.sessionId) { mutableStateOf(false) }
     var goalReloadKey by remember(session.sessionId) { mutableIntStateOf(0) }
@@ -220,12 +222,19 @@ internal fun NativeMobileChatScreen(
         val current = goal ?: return
         val objective = goalDraft.trim()
         if (objective.isEmpty() || goalActionBusy) return
+        val roundsText = goalEditMaxRounds.trim()
+        val roundsValidation = goalMaxRoundsInputError(roundsText)
+        if (roundsValidation != null) {
+            goalEditError = roundsValidation
+            return
+        }
+        val rounds = parseGoalMaxRoundsInput(roundsText)?.takeIf { it != current.maxGoalRounds }
         goalActionBusy = true
         goalEditError = null
         scope.launch {
             try {
                 val raw = withContext(Dispatchers.IO) {
-                    activity.goalEdit(session.sessionId, current.id, current.revision, objective)
+                    activity.goalEdit(session.sessionId, current.id, current.revision, objective, rounds)
                 }
                 val outcome = parseGoalMutationEnvelope(raw)
                 if (outcome.ok) {
@@ -253,12 +262,19 @@ internal fun NativeMobileChatScreen(
     fun submitGoalCreate() {
         val objective = goalCreateDraft.trim()
         if (objective.isEmpty() || goalActionBusy) return
+        val roundsText = goalCreateMaxRounds.trim()
+        val roundsValidation = goalMaxRoundsInputError(roundsText)
+        if (roundsValidation != null) {
+            goalCreateError = roundsValidation
+            return
+        }
+        val rounds = parseGoalMaxRoundsInput(roundsText)
         goalActionBusy = true
         goalCreateError = null
         scope.launch {
             try {
                 val raw = withContext(Dispatchers.IO) {
-                    activity.goalCreate(session.sessionId, objective)
+                    activity.goalCreate(session.sessionId, objective, rounds)
                 }
                 val outcome = parseGoalMutationEnvelope(raw)
                 if (outcome.ok) {
@@ -1419,6 +1435,7 @@ internal fun NativeMobileChatScreen(
                     error = goalError,
                     onEdit = {
                         goalDraft = currentGoal.objective
+                        goalEditMaxRounds = currentGoal.maxGoalRounds.toString()
                         goalEditError = null
                         goalError = null
                         goalEditOpen = true
@@ -1519,6 +1536,7 @@ internal fun NativeMobileChatScreen(
                         ChatMenuItem(R.drawable.lucide_ic_sparkle, "设定目标") {
                             menuOpen = false
                             goalCreateDraft = ""
+                            goalCreateMaxRounds = ""
                             goalCreateError = null
                             goalCreateOpen = true
                         }
@@ -1599,6 +1617,8 @@ internal fun NativeMobileChatScreen(
         error = goalEditError,
         onDismiss = { if (!goalActionBusy) { goalEditOpen = false; goalEditError = null } },
         onSave = { submitGoalEdit() },
+        maxRoundsDraft = goalEditMaxRounds,
+        onMaxRoundsChange = { goalEditMaxRounds = it; goalEditError = null },
     )
     GoalEditDialog(
         visible = goalCreateOpen,
@@ -1609,6 +1629,8 @@ internal fun NativeMobileChatScreen(
         onDismiss = { if (!goalActionBusy) { goalCreateOpen = false; goalCreateError = null } },
         onSave = { submitGoalCreate() },
         creating = true,
+        maxRoundsDraft = goalCreateMaxRounds,
+        onMaxRoundsChange = { goalCreateMaxRounds = it; goalCreateError = null },
     )
     if (goalCompleteConfirm) {
         MobConfirmDialog(

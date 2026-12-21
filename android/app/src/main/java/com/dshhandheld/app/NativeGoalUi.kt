@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +30,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -149,8 +151,12 @@ internal fun GoalEditDialog(
     onDismiss: () -> Unit,
     onSave: () -> Unit,
     creating: Boolean = false,
+    maxRoundsDraft: String = "",
+    onMaxRoundsChange: (String) -> Unit = {},
 ) {
     val p = LocalDshPalette.current
+    val roundsError = goalMaxRoundsInputError(maxRoundsDraft)
+    val canSave = !busy && draft.trim().isNotEmpty() && roundsError == null
     ChatFadeDialog(
         visible = visible,
         onDismissRequest = { if (!busy) onDismiss() },
@@ -177,7 +183,7 @@ internal fun GoalEditDialog(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (creating) "创建一个长期目标；智能体会在各轮自动续跑，直到完成、暂停或清除。" else "修改长期目标内容；阶段与轮次保持不变。",
+                    if (creating) "创建一个长期目标；智能体会在各轮自动续跑，直到完成、暂停或清除。" else "修改长期目标内容与轮次上限；阶段保持不变。",
                     color = p.textTertiary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -210,6 +216,54 @@ internal fun GoalEditDialog(
                         },
                     )
                 }
+                Spacer(Modifier.height(12.dp))
+                Text("轮次上限（正整数，可选）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.inputMajor)
+                        .border(1.dp, if (roundsError != null) p.error else p.borderL4, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    BasicTextField(
+                        value = maxRoundsDraft,
+                        onValueChange = onMaxRoundsChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, color = p.textPrimary),
+                        cursorBrush = SolidColor(p.accent),
+                        decorationBox = { inner ->
+                            Box {
+                                if (maxRoundsDraft.isEmpty()) {
+                                    Text(
+                                        if (creating) "留空使用 Host 默认（256）" else "留空保持当前上限",
+                                        color = p.textTertiary,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                }
+                roundsError?.let { message ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    if (creating) "留空使用 Host 默认轮次上限（256）；填写后目标会在达到该轮次后停止自动续跑。" else "留空保持当前轮次上限不变；调大后可为已耗尽轮次的目标恢复续跑。",
+                    color = p.textTertiary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
                 if (busy) {
                     Spacer(Modifier.height(8.dp))
                     Text(if (creating) "正在创建目标…" else "正在保存目标…", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
@@ -226,14 +280,14 @@ internal fun GoalEditDialog(
                         modifier = Modifier
                             .height(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (!busy && draft.trim().isNotEmpty()) p.primaryButton else p.elevated)
-                            .clickable(enabled = !busy && draft.trim().isNotEmpty(), onClick = onSave)
+                            .background(if (canSave) p.primaryButton else p.elevated)
+                            .clickable(enabled = canSave, onClick = onSave)
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             if (creating) "创建目标" else "保存目标",
-                            color = if (!busy && draft.trim().isNotEmpty()) p.primaryButtonText else p.textTertiary,
+                            color = if (canSave) p.primaryButtonText else p.textTertiary,
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                             fontWeight = FontWeight.Medium,

@@ -106,6 +106,21 @@ internal fun goalCanPause(goal: NativeGoalView?): Boolean =
 internal fun goalCanResume(goal: NativeGoalView?): Boolean =
     goal != null && (goal.phase == "paused" || goal.phase == "blocked" || (goal.phase == "active" && goal.activation == "disarmed"))
 
+/** 轮次上限输入校验：允许留空（使用/保持默认）；非空必须为不小于 1 的整数。 */
+internal fun goalMaxRoundsInputError(raw: String): String? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    val value = text.toIntOrNull()
+    return if (value != null && value >= 1) null else "轮次上限需为不小于 1 的整数。"
+}
+
+/** 解析轮次上限输入；空白返回 null（Host 默认或保持当前），非法输入在调用前已由 goalMaxRoundsInputError 拦截。 */
+internal fun parseGoalMaxRoundsInput(raw: String): Int? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    return text.toIntOrNull()?.takeIf { it >= 1 }
+}
+
 /** 进行中/暂停/受阻目标都可标记完成并停止续跑；已完成目标不再提供。 */
 internal fun goalCanComplete(goal: NativeGoalView?): Boolean =
     goal != null && goal.phase != "complete" && goalPhaseLabel(goal) != null
