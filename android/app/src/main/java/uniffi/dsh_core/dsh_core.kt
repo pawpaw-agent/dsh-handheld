@@ -757,7 +757,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_download_file(
     ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_download_route(
+    ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_events_stream(
+    ): Int
+    external fun uniffi_dsh_core_checksum_method_dshclient_fetch_route_text(
     ): Int
     external fun uniffi_dsh_core_checksum_method_dshclient_file_upload(
     ): Int
@@ -960,8 +964,12 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_download_file(`ptr`: Long,`absolutePath`: RustBuffer.ByValue,`version`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,`maxBytes`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_dsh_core_fn_method_dshclient_download_route(`ptr`: Long,`route`: RustBuffer.ByValue,`destPath`: RustBuffer.ByValue,`maxBytes`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_events_stream(`ptr`: Long,uniffi_out_err: Pointer,
     ): Long
+    external fun uniffi_dsh_core_fn_method_dshclient_fetch_route_text(`ptr`: Long,`route`: RustBuffer.ByValue,`maxBytes`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_file_upload(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`dataBase64`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_dsh_core_fn_method_dshclient_job_follow(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`jobId`: RustBuffer.ByValue,`from`: Int,uniffi_out_err: Pointer,
@@ -1285,7 +1293,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_download_file() and 0xFFFF) != 53029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_download_route() and 0xFFFF) != 12166) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_events_stream() and 0xFFFF) != 23617) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_dsh_core_checksum_method_dshclient_fetch_route_text() and 0xFFFF) != 17614) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_dsh_core_checksum_method_dshclient_file_upload() and 0xFFFF) != 655) {
@@ -1976,9 +1990,21 @@ public interface DshClientInterface {
     fun `downloadFile`(`absolutePath`: kotlin.String, `version`: kotlin.String, `destPath`: kotlin.String, `maxBytes`: kotlin.Long): kotlin.String
 
     /**
+     * Download a same-Host binary route (for example /api/session.export?sessionId=...)
+     * atomically to dest_path using the API session cookie.
+     */
+    fun `downloadRoute`(`route`: kotlin.String, `destPath`: kotlin.String, `maxBytes`: kotlin.Long): kotlin.String
+
+    /**
      * Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
      */
     fun `eventsStream`(): DshStream
+
+    /**
+     * Fetch a same-Host text route (for example /api/session.markdown?sessionId=...).
+     * Returns the response body as UTF-8 text and enforces a hard byte cap.
+     */
+    fun `fetchRouteText`(`route`: kotlin.String, `maxBytes`: kotlin.Long): kotlin.String
 
     /**
      * Stage one file for a Session; returns `{receiptId, file}` JSON.
@@ -2559,6 +2585,27 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
 
 
     /**
+     * Download a same-Host binary route (for example /api/session.export?sessionId=...)
+     * atomically to dest_path using the API session cookie.
+     */
+    @Throws(DshException::class)override fun `downloadRoute`(`route`: kotlin.String, `destPath`: kotlin.String, `maxBytes`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_download_route(
+        it,
+
+        FfiConverterString.lower(`route`),
+        FfiConverterString.lower(`destPath`),
+        FfiConverterLong.lower(`maxBytes`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Open the global forwarded-event stream (`$events`) used for waterfalls like approvals/questions.
      */
     @Throws(DshException::class)override fun `eventsStream`(): DshStream {
@@ -2568,6 +2615,26 @@ open class DshClient: Disposable, AutoCloseable, DshClientInterface
     UniffiLib.uniffi_dsh_core_fn_method_dshclient_events_stream(
         it,
         _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Fetch a same-Host text route (for example /api/session.markdown?sessionId=...).
+     * Returns the response body as UTF-8 text and enforces a hard byte cap.
+     */
+    @Throws(DshException::class)override fun `fetchRouteText`(`route`: kotlin.String, `maxBytes`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(DshException) { _status ->
+    UniffiLib.uniffi_dsh_core_fn_method_dshclient_fetch_route_text(
+        it,
+
+        FfiConverterString.lower(`route`),
+        FfiConverterLong.lower(`maxBytes`),_status)
 }
     }
     )

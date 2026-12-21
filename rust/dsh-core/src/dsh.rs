@@ -55,6 +55,28 @@ fn fail(message: impl Into<String>) -> DshError {
     DshError::Failed { detail: message.into() }
 }
 
+/// Validate a same-Host GET route such as /api/session.markdown?... and build its URL.
+fn build_host_route_url(base: &str, route: &str) -> Result<reqwest::Url, DshError> {
+    let route = route.trim();
+    if route.is_empty()
+        || route.as_bytes().contains(&0u8)
+        || !route.starts_with("/api/")
+        || route.starts_with("//")
+        || route.contains("://")
+        || route.split('/').any(|part| part == "..")
+        || route.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(fail("invalid host route"));
+    }
+    let base_url = reqwest::Url::parse(base).map_err(|e| fail(format!("invalid base URL: {e}")))?;
+    let url = reqwest::Url::parse(&format!("{}{}", base.trim_end_matches('/'), route))
+        .map_err(|e| fail(format!("invalid host route URL: {e}")))?;
+    if url.origin() != base_url.origin() {
+        return Err(fail("host route escaped the Host origin"));
+    }
+    Ok(url)
+}
+
 fn protocol_error(message: impl Into<String>) -> DshError {
     DshError::Protocol { detail: message.into() }
 }
@@ -1429,6 +1451,157 @@ impl DshClient {
         }
         Ok(json!({ "dest": dest_path, "bytes": total, "contentType": content_type }).to_string())
     }
+
+    /// Fetch a same-Host text route (for example /api/session.markdown?sessionId=...).
+    /// Returns the response body as UTF-8 text and enforces a hard byte cap.
+    pub fn fetch_route_text(&self, route: String, max_bytes: i64) -> Result<String, DshError> {
+        self.ensure_open()?;
+        let (base, cookie, client, runtime) = self.connection();
+        let url = build_host_route_url(&base, &route)?;
+        let mut response = runtime
+            .block_on(async {
+                client
+                    .get(url.clone())
+                    .header(COOKIE, &cookie)
+                    .send()
+                    .await
+            })
+            .map_err(|e| transport_error("route fetch failed", e))?;
+        for _ in 0..2 {
+            if response.status() != StatusCode::FOUND && response.status() != StatusCode::SEE_OTHER {
+                break;
+            }
+            let Some(location) = response.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
+                return Err(fail("route fetch redirect without location"));
+            };
+            let next = reqwest::Url::parse(location)
+                .or_else(|_| reqwest::Url::parse(&format!("{}/{}", base, location.trim_start_matches('/'))))
+                .map_err(|e| fail(format!("invalid redirect URL: {e}")))?;
+            if next.origin() != reqwest::Url::parse(&base).map(|u| u.origin()).unwrap_or(next.origin().clone()) {
+                return Err(fail("route fetch redirected to a different origin"));
+            }
+            response = runtime
+                .block_on(async {
+                    client
+                        .get(next.clone())
+                        .header(COOKIE, &cookie)
+                        .send()
+                        .await
+                })
+                .map_err(|e| transport_error("route fetch redirect failed", e))?;
+        }
+        let status = response.status();
+        if !status.is_success() {
+            return Err(http_error(status, format!("route fetch HTTP {}", status.as_u16())));
+        }
+        if max_bytes > 0 {
+            if let Some(length) = response.content_length() {
+                if length > max_bytes as u64 {
+                    return Err(fail(format!("route response exceeds {max_bytes} bytes")));
+                }
+            }
+        }
+        let body: Result<Vec<u8>, DshError> = runtime.block_on(async {
+            let mut stream = response.bytes_stream();
+            let mut out: Vec<u8> = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| transport_error("route fetch read failed", e))?;
+                if max_bytes > 0 && out.len().saturating_add(chunk.len()) > max_bytes as usize {
+                    return Err(fail(format!("route response exceeds {max_bytes} bytes")));
+                }
+                out.extend_from_slice(&chunk);
+            }
+            Ok(out)
+        });
+        let body = body?;
+        String::from_utf8(body).map_err(|_| protocol_error("route response is not valid UTF-8"))
+    }
+
+    /// Download a same-Host binary route (for example /api/session.export?sessionId=...)
+    /// atomically to dest_path using the API session cookie.
+    pub fn download_route(&self, route: String, dest_path: String, max_bytes: i64) -> Result<String, DshError> {
+        self.ensure_open()?;
+        if dest_path.trim().is_empty() || dest_path.as_bytes().contains(&0u8) {
+            return Err(fail("invalid destination path"));
+        }
+        let (base, cookie, client, runtime) = self.connection();
+        let mut url = build_host_route_url(&base, &route)?;
+        let mut response = None;
+        for _ in 0..2 {
+            let resp = runtime
+                .block_on(async {
+                    client
+                        .get(url.clone())
+                        .header(COOKIE, &cookie)
+                        .send()
+                        .await
+                })
+                .map_err(|e| transport_error("route download failed", e))?;
+            if resp.status() == StatusCode::FOUND || resp.status() == StatusCode::SEE_OTHER {
+                if let Some(location) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) {
+                    let next = reqwest::Url::parse(location)
+                        .or_else(|_| reqwest::Url::parse(&format!("{}/{}", base, location.trim_start_matches('/'))))
+                        .map_err(|e| fail(format!("invalid redirect URL: {e}")))?;
+                    if next.origin() != reqwest::Url::parse(&base).map(|u| u.origin()).unwrap_or(next.origin().clone()) {
+                        return Err(fail("route download redirected to a different origin"));
+                    }
+                    url = next;
+                    continue;
+                }
+            }
+            response = Some(resp);
+            break;
+        }
+        let response = response.ok_or_else(|| fail("route download redirect without location"))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(http_error(status, format!("route download HTTP {}", status.as_u16())));
+        }
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let dest = PathBuf::from(&dest_path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| fail(format!("create download dir failed: {e}")))?;
+        }
+        let tmp = download_temp_path(&dest);
+        let mut file = std::fs::File::create(&tmp).map_err(|e| fail(format!("create download temp failed: {e}")))?;
+        let stream_result: Result<u64, DshError> = runtime.block_on(async {
+            let mut stream = response.bytes_stream();
+            let mut total: u64 = 0;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| transport_error("route download read failed", e))?;
+                total = total.saturating_add(chunk.len() as u64);
+                if max_bytes > 0 && total > max_bytes as u64 {
+                    return Err(fail(format!("route download exceeds {max_bytes} bytes")));
+                }
+                file.write_all(&chunk).map_err(|e| fail(format!("write download failed: {e}")))?;
+            }
+            Ok(total)
+        });
+        let flush_result = file.flush().map_err(|e| fail(format!("write download failed: {e}")));
+        drop(file);
+        let total = match stream_result {
+            Ok(total) => total,
+            Err(error) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(error);
+            }
+        };
+        if let Err(error) = flush_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(fail(format!("finalize download failed: {e}")));
+        }
+        Ok(json!({ "dest": dest_path, "bytes": total, "contentType": content_type }).to_string())
+    }
+
     // ── settings / models / presets / cotTranslation ──────────────
 
     /// Read the settings document metadata/namespaces (settings/describe).
@@ -3587,6 +3760,63 @@ mod tests {
         assert_eq!(created_schedule["error"]["code"], "schedule_conflict");
         let history: Value = serde_json::from_str(&client.schedule_history("id1".into(), 20).unwrap()).unwrap();
         assert_eq!(history["ok"], true);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn host_route_validation_accepts_only_same_origin_api_routes() {
+        let base = "http://127.0.0.1:3080";
+        let ok = build_host_route_url(base, "/api/session.markdown?sessionId=s1").unwrap();
+        assert_eq!(ok.host_str(), Some("127.0.0.1"));
+        assert_eq!(ok.path(), "/api/session.markdown");
+        assert_eq!(ok.query(), Some("sessionId=s1"));
+        assert!(build_host_route_url(base, "/api/session.export?sessionId=s1&includeDescendants=true").is_ok());
+        assert!(build_host_route_url(base, "").is_err());
+        assert!(build_host_route_url(base, "/api/../secret").is_err());
+        assert!(build_host_route_url(base, "/other").is_err());
+        assert!(build_host_route_url(base, "https://evil.example/api/x").is_err());
+        assert!(build_host_route_url(base, "//evil.example/api/x").is_err());
+        assert!(build_host_route_url(base, "/api/x y").is_err());
+    }
+
+    #[test]
+    fn fetch_route_text_and_download_route_use_session_cookie() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (headers, _) = read_request(&mut stream);
+            assert!(headers.starts_with("GET /connect?token=secret&interactions=answer"), "{headers}");
+            respond(&mut stream, 302, "Set-Cookie: dsh-auth-test=abc123; Path=/; HttpOnly\r\n", "");
+            let (mut stream, _) = listener.accept().unwrap();
+            let (headers, _) = read_request(&mut stream);
+            assert!(headers.starts_with("GET /api/session.markdown?sessionId=s1 "), "{headers}");
+            assert!(headers.to_lowercase().contains("cookie: dsh-auth-test=abc123"), "{headers}");
+            respond(&mut stream, 200, "Content-Type: text/markdown; charset=utf-8\r\n", "# hello\n");
+            let (mut stream, _) = listener.accept().unwrap();
+            let (headers, _) = read_request(&mut stream);
+            assert!(headers.starts_with("GET /api/session.export?sessionId=s1&includeDescendants=true "), "{headers}");
+            assert!(headers.to_lowercase().contains("cookie: dsh-auth-test=abc123"), "{headers}");
+            respond(&mut stream, 200, "Content-Type: application/zip\r\n", "PK-fake");
+        });
+        let client = DshClient::connect(format!("http://127.0.0.1:{port}"), "secret".into(), "answer".into()).unwrap();
+        let markdown = client.fetch_route_text("/api/session.markdown?sessionId=s1".into(), 1024).unwrap();
+        assert_eq!(markdown, "# hello\n");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dest = std::env::temp_dir().join(format!("dsh-route-{}-{stamp}.zip", std::process::id()));
+        let dest_text = dest.to_string_lossy().to_string();
+        let result: Value = serde_json::from_str(&client
+            .download_route("/api/session.export?sessionId=s1&includeDescendants=true".into(), dest_text.clone(), 1024)
+            .unwrap())
+            .unwrap();
+        assert_eq!(result["bytes"], 7);
+        assert_eq!(result["contentType"], "application/zip");
+        assert_eq!(result["dest"], dest_text);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"PK-fake");
+        let _ = std::fs::remove_file(&dest);
         server.join().unwrap();
     }
 }
