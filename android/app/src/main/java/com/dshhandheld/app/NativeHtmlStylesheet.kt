@@ -205,9 +205,15 @@ private fun cssColorHex(color: Int): String {
     return "#" + String.format(Locale.ROOT, "%06X", rgb)
 }
 
+private fun cssFontSizeHex(size: Float): String {
+    val text = if (size == size.toInt().toFloat()) size.toInt().toString() else String.format(Locale.ROOT, "%.2f", size).trimEnd('0').trimEnd('.')
+    return text + "px"
+}
+
 private fun inheritedCssDeclarations(parent: HtmlInlineStyle): String {
     val out = ArrayList<String>()
     parent.color?.let { out += "color: " + cssColorHex(it) }
+    parent.fontSizeSp?.let { out += "font-size: " + cssFontSizeHex(it) }
     parent.align?.let { out += "text-align: $it" }
     if (parent.bold) out += "font-weight: bold"
     if (parent.italic) out += "font-style: italic"
