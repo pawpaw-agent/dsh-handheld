@@ -79,6 +79,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -425,6 +426,8 @@ private fun htmlSafelist(): Safelist = Safelist()
     // 链接仅允许 http/https/mailto；图片允许 http/https 与相对工作区路径（不加载 CSS/JS/iframe）。
     .addAttributes("a", "href")
     .addAttributes("img", "src", "alt")
+    // style 属性保留给安全内联样式解析器（仅颜色/背景色/粗斜体/下划线/删除线/文本对齐）；不执行 CSS/JS。
+    .addAttributes(":all", "style")
     .addProtocols("a", "href", "http", "https", "mailto")
     .addProtocols("img", "src", "http", "https")
     .preserveRelativeLinks(true)
@@ -480,53 +483,97 @@ private fun HtmlBlockChildren(
     }
 }
 
-private fun htmlInline(node: Node, p: DshPalette, out: AnnotatedString.Builder, onOpenUrl: (String) -> Unit) {
+private fun htmlInline(
+    node: Node,
+    p: DshPalette,
+    out: AnnotatedString.Builder,
+    onOpenUrl: (String) -> Unit,
+    inherited: HtmlInlineStyle = HtmlInlineStyle(),
+) {
     when (node) {
         is TextNode -> out.append(node.text().replace(Regex("\\s+"), " "))
-        is Element -> when (node.tagName().lowercase()) {
-            "br" -> out.append("\n")
-            "strong", "b" -> {
-                out.pushStyle(SpanStyle(fontWeight = FontWeight.Bold)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }; out.pop()
-            }
-            "em", "i" -> {
-                out.pushStyle(SpanStyle(fontStyle = FontStyle.Italic)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }; out.pop()
-            }
-            "code" -> {
-                out.pushStyle(SpanStyle(fontFamily = DshCodeFontFamily, background = p.inlineCodeBg)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }; out.pop()
-            }
-            "a" -> {
-                val href = node.attr("href").trim()
-                val linkStyle = SpanStyle(color = p.link, textDecoration = TextDecoration.Underline)
-                if (href.isNotEmpty()) {
-                    val link = LinkAnnotation.Url(
-                        url = href,
-                        styles = TextLinkStyles(style = linkStyle),
-                        linkInteractionListener = { onOpenUrl(href) },
-                    )
-                    out.pushLink(link)
-                    node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }
-                    out.pop()
-                } else {
-                    out.pushStyle(linkStyle)
-                    node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }
-                    out.pop()
+        is Element -> {
+            val style = mergeHtmlInlineStyle(inherited, parseHtmlStyleAttribute(node.attr("style")))
+            val pushed = pushHtmlInlineStyle(out, style)
+            when (node.tagName().lowercase()) {
+                "br" -> out.append("\n")
+                "strong", "b" -> {
+                    out.pushStyle(SpanStyle(fontWeight = FontWeight.Bold)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
                 }
-            }
-            "img" -> {
-                val alt = node.attr("alt").trim()
-                if (alt.isNotEmpty()) {
-                    out.pushStyle(SpanStyle(color = p.textTertiary, fontStyle = FontStyle.Italic))
-                    out.append("[图片: " + alt + "]")
-                    out.pop()
+                "em", "i" -> {
+                    out.pushStyle(SpanStyle(fontStyle = FontStyle.Italic)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
                 }
+                "code" -> {
+                    out.pushStyle(SpanStyle(fontFamily = DshCodeFontFamily, background = p.inlineCodeBg)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
+                }
+                "a" -> {
+                    val href = node.attr("href").trim()
+                    val linkStyle = SpanStyle(color = p.link, textDecoration = TextDecoration.Underline)
+                    if (href.isNotEmpty()) {
+                        val link = LinkAnnotation.Url(
+                            url = href,
+                            styles = TextLinkStyles(style = linkStyle),
+                            linkInteractionListener = { onOpenUrl(href) },
+                        )
+                        out.pushLink(link)
+                        node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }
+                        out.pop()
+                    } else {
+                        out.pushStyle(linkStyle)
+                        node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }
+                        out.pop()
+                    }
+                }
+                "img" -> {
+                    val alt = node.attr("alt").trim()
+                    if (alt.isNotEmpty()) {
+                        out.pushStyle(SpanStyle(color = p.textTertiary, fontStyle = FontStyle.Italic))
+                        out.append("[图片: " + alt + "]")
+                        out.pop()
+                    }
+                }
+                else -> node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }
             }
-            else -> node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl) }
+            if (pushed) out.pop()
         }
     }
 }
 
+/** 把安全内联样式压入 AnnotatedString（空样式/仅对齐不压入）；调用方负责 pop。 */
+private fun pushHtmlInlineStyle(out: AnnotatedString.Builder, style: HtmlInlineStyle): Boolean {
+    if (!htmlInlineStyleHasSpan(style)) return false
+    val decoration = when {
+        style.underline && style.strikeThrough -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+        style.underline -> TextDecoration.Underline
+        style.strikeThrough -> TextDecoration.LineThrough
+        else -> null
+    }
+    out.pushStyle(
+        SpanStyle(
+            color = style.color?.let { Color(it) } ?: Color.Unspecified,
+            background = style.background?.let { Color(it) } ?: Color.Unspecified,
+            fontWeight = if (style.bold) FontWeight.Bold else null,
+            fontStyle = if (style.italic) FontStyle.Italic else null,
+            textDecoration = decoration,
+        ),
+    )
+    return true
+}
+
+private fun htmlTextAlign(el: Element): TextAlign? = when (parseHtmlStyleAttribute(el.attr("style")).align) {
+    "center" -> TextAlign.Center
+    "right" -> TextAlign.End
+    "left" -> TextAlign.Start
+    else -> null
+}
+
 private fun htmlInlineAnnotated(el: Element, p: DshPalette, onOpenUrl: (String) -> Unit): AnnotatedString =
-    buildAnnotatedString { el.childNodes().forEach { node -> htmlInline(node, p, this, onOpenUrl) } }
+    buildAnnotatedString {
+        val style = parseHtmlStyleAttribute(el.attr("style"))
+        val pushed = pushHtmlInlineStyle(this, style)
+        el.childNodes().forEach { node -> htmlInline(node, p, this, onOpenUrl, style) }
+        if (pushed) pop()
+    }
 
 @Composable
 private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: MarkdownImageContext?) {
@@ -540,19 +587,20 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         "h6" -> HtmlHeadingBlock(el, 13.sp, 20.sp, p, onOpenUrl, imageContext)
         "p" -> {
             val images = el.select("img")
+            val paragraphAlign = htmlTextAlign(el) ?: TextAlign.Start
             if (images.isNotEmpty()) {
                 val withoutImages = el.clone().also { clone -> clone.select("img").remove() }
                 val hasText = withoutImages.text().isNotBlank()
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (hasText) {
-                        Text(htmlInlineAnnotated(withoutImages, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
+                        Text(htmlInlineAnnotated(withoutImages, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, textAlign = paragraphAlign, modifier = Modifier.fillMaxWidth())
                     }
                     images.forEach { image ->
                         HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
                     }
                 }
             } else {
-                Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
+                Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, textAlign = paragraphAlign, modifier = Modifier.fillMaxWidth())
             }
         }
         "pre" -> SelectionContainer {
@@ -709,11 +757,13 @@ private fun HtmlHeadingBlock(
     val images = el.select("img")
     val withoutImages = if (images.isNotEmpty()) el.clone().also { clone -> clone.select("img").remove() } else el
     val text = withoutImages.text()
+    val styled = htmlInlineAnnotated(withoutImages, p, onOpenUrl)
+    val align = htmlTextAlign(el) ?: TextAlign.Start
     if (images.isEmpty()) {
-        HtmlHeading(text, fontSize, lineHeight, p)
+        HtmlHeading(styled, fontSize, lineHeight, p, align)
     } else {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (text.isNotBlank()) HtmlHeading(text, fontSize, lineHeight, p)
+            if (text.isNotBlank()) HtmlHeading(styled, fontSize, lineHeight, p, align)
             images.forEach { image ->
                 HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
             }
@@ -722,8 +772,14 @@ private fun HtmlHeadingBlock(
 }
 
 @Composable
-private fun HtmlHeading(text: String, fontSize: androidx.compose.ui.unit.TextUnit, lineHeight: androidx.compose.ui.unit.TextUnit, p: DshPalette) {
-    Text(text, color = p.textPrimary, fontSize = fontSize, lineHeight = lineHeight, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth())
+private fun HtmlHeading(
+    text: AnnotatedString,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit,
+    p: DshPalette,
+    align: TextAlign,
+) {
+    Text(text, color = p.textPrimary, fontSize = fontSize, lineHeight = lineHeight, fontWeight = FontWeight.Bold, textAlign = align, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
@@ -744,6 +800,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                         Box(Modifier.width(150.dp).border(0.5.dp, p.borderL1).padding(horizontal = 8.dp, vertical = 6.dp)) {
                             if (cell != null) {
                                 val images = cell.select("img")
+                                val cellAlign = htmlTextAlign(cell) ?: TextAlign.Start
                                 if (images.isEmpty()) {
                                     Text(
                                         text = htmlInlineAnnotated(cell, p, onOpenUrl),
@@ -751,6 +808,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                                         fontSize = 13.sp,
                                         lineHeight = 19.sp,
                                         fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                                        textAlign = cellAlign,
                                     )
                                 } else {
                                     val withoutImages = cell.clone().also { clone -> clone.select("img").remove() }
@@ -762,6 +820,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                                                 fontSize = 13.sp,
                                                 lineHeight = 19.sp,
                                                 fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                                                textAlign = cellAlign,
                                             )
                                         }
                                         images.forEach { image ->
