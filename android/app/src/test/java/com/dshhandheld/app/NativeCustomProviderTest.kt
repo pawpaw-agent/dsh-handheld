@@ -176,14 +176,16 @@ class NativeCustomProviderTest {
 
     @Test
     fun parsesDiscoveredModelsAndErrors() {
-        val ok = parseModelDiscoveryEnvelope("""{"ok":true,"value":[{"id":"gpt-a","name":"GPT A","contextWindow":128000,"maxTokens":8192},{"id":"gpt-b","contextWindow":0},{"id":""}]}""")
+        val ok = parseModelDiscoveryEnvelope("""{"ok":true,"value":[{"id":"gpt-a","name":"GPT A","contextWindow":128000,"maxTokens":8192,"inputModalities":["text","image"]},{"id":"gpt-b","contextWindow":0},{"id":""}]}""")
         assertNull(ok.errorCode)
         assertEquals(2, ok.models.size)
         assertEquals("gpt-a", ok.models[0].id)
         assertEquals("GPT A", ok.models[0].name)
         assertEquals(128000L, ok.models[0].contextWindow)
         assertEquals(8192L, ok.models[0].maxTokens)
+        assertEquals(listOf("text", "image"), ok.models[0].inputModalities)
         assertNull(ok.models[1].name)
+        assertNull(ok.models[1].inputModalities)
         assertNull(ok.models[1].contextWindow)
         assertTrue(parseModelDiscoveryEnvelope("""{"ok":true,"value":[]}""").models.isEmpty())
         val rejected = parseModelDiscoveryEnvelope("""{"ok":false,"error":{"code":"llm/model-discovery-rejected","message":"401 Unauthorized"}}""")
@@ -194,5 +196,46 @@ class NativeCustomProviderTest {
         assertEquals("获取模型失败，请稍后重试。", modelDiscoveryErrorMessage(null, null))
         assertEquals("boom（gateway/internal）", modelDiscoveryErrorMessage("gateway/internal", "boom"))
         assertTrue(parseModelDiscoveryEnvelope("not-json").errorMessage != null)
+    }
+
+    @Test
+    fun appliesDiscoveredMetadataToProfilesPreservingAdvancedFields() {
+        val existing = org.json.JSONObject("""{"displayName":"Acme","models":[{"id":"m1","name":"Old","reasoningEfforts":{"high":"high"},"compat":{"x":1}},{"id":"m2","contextWindow":5}]}""")
+        val input = CustomProviderInput(route = "acme", displayName = "Acme", protocol = "openai-completions", baseUrl = "https://x.example", apiKey = "", modelsText = "m1\nm2\nm3")
+        val meta = mapOf(
+            "m1" to DiscoveredModel("m1", "New", 1000, 200, listOf("text", "image")),
+            "m2" to DiscoveredModel("m2", null, 0, 200),
+            "m3" to DiscoveredModel("m3", "M3", 300, null, listOf("text")),
+        )
+        val merged = mergeCustomProviderProfile(existing, input, deriveCustomProviderKeyRef("acme"), meta)
+        val models = merged.getJSONArray("models")
+        assertEquals(3, models.length())
+        val m1 = models.getJSONObject(0)
+        assertEquals("New", m1.getString("name"))
+        assertEquals(1000, m1.getInt("contextWindow"))
+        assertEquals(200, m1.getInt("maxTokens"))
+        assertEquals("image", m1.getJSONArray("input").getString(1))
+        assertEquals("high", m1.getJSONObject("reasoningEfforts").getString("high"))
+        assertEquals(1, m1.getJSONObject("compat").getInt("x"))
+        val m2 = models.getJSONObject(1)
+        assertEquals(5, m2.getInt("contextWindow"))
+        assertEquals(200, m2.getInt("maxTokens"))
+        assertFalse(m2.has("name"))
+        val m3 = models.getJSONObject(2)
+        assertEquals("M3", m3.getString("name"))
+        assertEquals(300, m3.getInt("contextWindow"))
+        assertFalse(m3.has("maxTokens"))
+        assertEquals("text", m3.getJSONArray("input").getString(0))
+        assertEquals("Acme", merged.getString("displayName"))
+        assertFalse(merged.has("apiKeyEnv"))
+        val created = customProviderProfile(
+            CustomProviderInput(route = "new", protocol = "anthropic-messages", baseUrl = "https://y.example", modelsText = "d1\nd2"),
+            mapOf("d1" to DiscoveredModel("d1", "D1", 64, 8, listOf("text"))),
+        )
+        val createdModels = created.getJSONArray("models")
+        assertEquals("D1", createdModels.getJSONObject(0).getString("name"))
+        assertEquals(64, createdModels.getJSONObject(0).getInt("contextWindow"))
+        assertEquals("text", createdModels.getJSONObject(0).getJSONArray("input").getString(0))
+        assertEquals(1, createdModels.getJSONObject(1).length())
     }
 }
