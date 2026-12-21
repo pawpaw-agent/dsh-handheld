@@ -141,6 +141,33 @@ class NativeSpreadsheetViewTest {
     }
 
     @Test
+    fun verticalMergedCellSpansRowsAndDialogUsesRangeReference() {
+        val workbook = SpreadsheetWorkbook(
+            sheets = listOf(
+                SpreadsheetSheet(
+                    name = "Vertical",
+                    rows = listOf(
+                        listOf(SpreadsheetCell("Span"), SpreadsheetCell("X")),
+                        listOf(SpreadsheetCell(""), SpreadsheetCell("Y")),
+                        listOf(SpreadsheetCell("Z"), SpreadsheetCell("W")),
+                    ),
+                    merges = listOf(SpreadsheetMerge(0, 1, 0, 0)),
+                ),
+            ),
+        )
+        show { SpreadsheetPreviewBody(workbook) }
+        composeRule.waitUntil(5_000) { hasText("Span") }
+        assertEquals(1, composeRule.onAllNodesWithText("Span").fetchSemanticsNodes().size)
+        assertTrue(hasText("X"))
+        assertTrue(hasText("Y"))
+        assertTrue(hasText("Z"))
+        assertTrue(hasText("W"))
+        composeRule.onNodeWithText("Span").performClick()
+        composeRule.waitUntil(5_000) { hasText("A1:A2") }
+        assertTrue(hasText("复制内容"))
+    }
+
+    @Test
     fun styledBordersStillRenderCellContent() {
         val workbook = SpreadsheetWorkbook(
             sheets = listOf(

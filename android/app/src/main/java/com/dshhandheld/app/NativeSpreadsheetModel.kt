@@ -140,6 +140,34 @@ internal fun parseXlsx(
 }
 
 
+
+/** 为垂直合并分组连续行：返回按起始行排序的块；任何跨行合并都不会被块边界切开。 */
+internal fun spreadsheetRowBlocks(merges: List<SpreadsheetMerge>, rowCount: Int): List<IntRange> {
+    if (rowCount <= 0) return emptyList()
+    val vertical = merges.filter { it.rowEnd > it.rowStart }
+    val blocks = ArrayList<IntRange>()
+    var start = 0
+    while (start < rowCount) {
+        var end = start
+        var grew = true
+        while (grew) {
+            grew = false
+            for (merge in vertical) {
+                if (merge.rowStart <= end && merge.rowEnd > end) {
+                    val next = merge.rowEnd.coerceAtMost(rowCount - 1)
+                    if (next > end) {
+                        end = next
+                        grew = true
+                    }
+                }
+            }
+        }
+        blocks += start..end
+        start = end + 1
+    }
+    return blocks
+}
+
 /** 0 起的列号 → Excel 列字母（0=A, 25=Z, 26=AA）。 */
 internal fun spreadsheetColumnLabel(index: Int): String {
     var n = index + 1

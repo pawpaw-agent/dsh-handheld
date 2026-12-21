@@ -107,6 +107,11 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **xlsx 垂直合并单元格（rowspan）（2026-12-21，feat/xlsx-vertical-merge）**：表格预览不再只支持横向合并；垂直合并单元格现在真正跨行显示为一个单元格。
+  - **模型**：新增 `spreadsheetRowBlocks(merges, rowCount)`：把所有跨行合并（`rowEnd > rowStart`）涉及的连续行合并成块；重叠/链式合并继续扩展块范围，水平合并忽略；`rowEnd` 钳制到表尾；普通表每行仍是单独块。
+  - **渲染**：`SpreadsheetTable` 按 `rowBlocks` 作为 LazyColumn items，每个块用固定高度的 Box 包裹多行 Column；行内跳过属于垂直合并（含跨行+跨列）的列，块内按合并锚点用 `Modifier.offset` 叠加一个 `SpreadsheetCellView` overlay，宽=跨列宽、高=跨行行高之和；抽取共用 `SpreadsheetCellView`（条纹背景、数据条、边框线型、图标集、对齐/字号/截断、点击选中）同时服务行内与 overlay；行头与其余单元格保持原布局；点击合并区域选中锚点，查看弹窗显示完整合并范围（如 A1:A2）。
+  - **测试/验证**：`NativeSpreadsheetModelTest` 新增 1 项（重叠链分组 0..0/1..1/2..5/6..6、水平合并不分组、越界 rowEnd 钳制、空合并/空表）；`NativeSpreadsheetViewTest` 新增 1 项（垂直合并 `Span` 只显示一次、相邻单元格可见、点击后弹窗引用 A1:A2）；既有 `mergedCellShowsOnceAndDialogUsesRangeReference` 含垂直合并继续通过；全量 Android **257 项**单测、Roborazzi verify、assembleDebug、comments check、`git diff --check` 通过；既有 golden 无变化；Rust 未改。
+  - **限制/后续**：含垂直合并的行块会在单个 Lazy item 内一次性组合该块全部行（普通表仍逐行懒加载；极高跨行合并可能增加首屏组合量）；合并区域只绘制锚点单元格的边框（被合并覆盖的邻格边框仍不合并）；overlay 垂直居中（沿用单元格内容对齐方式）；仍不支持 xlsx 插入/删除行列；视觉效果未做截图 golden/真实 Excel/真机验证。
 - **Agent Teams 子智能体递归目录（2026-12-21，feat/team-subagent-tree）**：多智能体面板从仅展示直接子项，补齐为递归展开所有可达后代（对齐 Web 展平 Subagents）。
   - **模型**：`NativeAgentTeam` 新增 `NativeSubagentNode(entry, parentId, depth, ancestors)` 与 `flattenSubagentCatalog(rootId, catalogs, maxDepth=6, maxNodes=100)`：DFS 先序展平；根会话 id 预先放入 seen 防回环，重复 entry id 跳过；`external` 不展开后代；`ancestors` 记录祖先显示名（不含根）；`subagentAncestorLabel` 生成「A / B」路径。
   - **面板**：`NativeAgentTeamPanel` 每轮刷新（3s/手动/重连）除根 `session/projections` 与 `session/list(includeSubagents=true)` 外，按 BFS 读取非 external 且存在于会话列表的子会话 `session/projections`（每次刷新最多 24 个、去重、跳过已读/未知会话），收集各自 `subagentCatalog` 后调用 `flattenSubagentCatalog`；`SubagentRow` 改为接收节点：按 `depth` 左缩进（最大 30dp），显示 label/name、模式、`来自：祖先路径`，运行中 spinner 仍按子会话 `running`；点击本地存在的子会话仍打开该会话；共享任务/团队开关逻辑不变。

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -147,6 +148,10 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
         }
         map
     }
+    val rowBlocks = remember(sheet) { spreadsheetRowBlocks(sheet.merges, rows) }
+    val verticalMerges = remember(sheet) { sheet.merges.filter { it.rowEnd > it.rowStart } }
+    fun rowHeightFor(index: Int): Dp = sheet.rowHeights.getOrNull(index)?.takeIf { it > 0f }
+        ?.let { (it * 1.333f).dp.coerceIn(42.dp, 240.dp) } ?: defaultRowHeight
 
     Box(modifier.fillMaxSize().horizontalScroll(horizontal)) {
         Column(Modifier.width(totalWidth).fillMaxHeight()) {
@@ -175,138 +180,69 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                 modifier = Modifier.fillMaxWidth().weight(1f).testTag("native-spreadsheet-grid"),
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
-                items(rows) { rowIndex ->
-                    val row = sheet.rows.getOrNull(rowIndex).orEmpty()
-                    val rowHeight = sheet.rowHeights.getOrNull(rowIndex)?.takeIf { it > 0f }
-                        ?.let { (it * 1.333f).dp.coerceIn(42.dp, 240.dp) } ?: defaultRowHeight
-                    Row(Modifier.fillMaxWidth().height(rowHeight)) {
-                        Box(
-                            modifier = Modifier.width(rowHeaderWidth).fillMaxHeight().background(p.bgSidebar)
-                                .border(0.5.dp, p.borderL1),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = (rowIndex + 1).toString(),
-                                color = p.textTertiary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                            )
-                        }
-                        var col = 0
-                        while (col < cols) {
-                            val merge = mergeByCell[rowIndex to col]
-                            val spanCols = if (merge != null) (merge.colEnd - merge.colStart + 1).coerceAtMost(cols - col) else 1
-                            val spanWidth = spanColsWidth(col, spanCols, colWidths)
-                            val covered = merge != null && (rowIndex > merge.rowStart || col > merge.colStart)
-                            val cell = if (covered) null else row.getOrNull(col)
-                            val cellCol = col
-                            val text = cell?.text.orEmpty()
-                            val numeric = cell?.numeric == true
-                            val error = cell?.error == true
-                            val defaultBg = if ((if (merge != null) merge.rowStart else rowIndex) % 2 == 1) p.bgBase else p.bgBase.copy(alpha = 0.6f)
-                            val fill = if (covered) null else cell?.fillColor?.let { Color(it) }
-                            val icon = if (!covered && cell?.iconSet != null) {
-                                spreadsheetIconVisual(cell.iconSet, cell.iconSetLevel, cell.iconSetCount)
-                            } else {
-                                null
-                            }
-                            val showText = !covered && text.isNotEmpty() && cell?.dataBarShowValue != false &&
-                                (cell?.iconSet == null || cell.iconSetShowValue)
-                            val valueColor = when {
-                                error -> p.error
-                                cell?.textColor != null -> Color(cell.textColor)
-                                else -> p.textPrimary
-                            }
-                            val valueWeight = if (cell?.bold == true) FontWeight.SemiBold else FontWeight.Normal
-                            val valueStyle = if (cell?.italic == true) FontStyle.Italic else FontStyle.Normal
-                            val valueMaxLines = if (rowHeight >= 56.dp) 3 else 2
-                            val alignment = when (cell?.align) {
-                                SpreadsheetAlign.Left -> Alignment.CenterStart
-                                SpreadsheetAlign.Center -> Alignment.Center
-                                SpreadsheetAlign.Right -> Alignment.CenterEnd
-                                null -> if (numeric) Alignment.CenterEnd else Alignment.CenterStart
-                            }
-                            val textAlign = when (cell?.align) {
-                                SpreadsheetAlign.Left -> TextAlign.Start
-                                SpreadsheetAlign.Center -> TextAlign.Center
-                                SpreadsheetAlign.Right -> TextAlign.End
-                                null -> if (numeric) TextAlign.End else TextAlign.Start
-                            }
-                            Box(
-                                modifier = Modifier.width(spanWidth).fillMaxHeight()
-                                    .background(fill ?: defaultBg)
-                                    .drawBehind {
-                                        val fraction = if (covered) null else cell?.dataBarFraction
-                                        val barColor = if (covered) null else cell?.dataBarColor
-                                        if (fraction != null && barColor != null && fraction > 0f) {
-                                            drawRect(
-                                                color = Color(barColor).copy(alpha = 0.42f),
-                                                topLeft = Offset(0f, 0f),
-                                                size = Size(size.width * fraction.coerceIn(0f, 1f), size.height),
-                                            )
-                                        }
-                                    }
-                                    .border(0.5.dp, p.borderL1)
-                                    .drawWithContent {
-                                        drawContent()
-                                        if (!covered && cell != null) {
-                                            cell.borderTop?.let { drawSpreadsheetBorderSide(it, cell.borderTopStyle, 0) }
-                                            cell.borderRight?.let { drawSpreadsheetBorderSide(it, cell.borderRightStyle, 1) }
-                                            cell.borderBottom?.let { drawSpreadsheetBorderSide(it, cell.borderBottomStyle, 2) }
-                                            cell.borderLeft?.let { drawSpreadsheetBorderSide(it, cell.borderLeftStyle, 3) }
-                                        }
-                                    }
-                                    .clickable(enabled = !covered && text.isNotEmpty()) { selectedCell = rowIndex to cellCol }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                contentAlignment = alignment,
-                            ) {
-                                if (icon != null) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = when (alignment) {
-                                            Alignment.CenterStart -> Arrangement.Start
-                                            Alignment.Center -> Arrangement.Center
-                                            else -> Arrangement.End
-                                        },
-                                        verticalAlignment = Alignment.CenterVertically,
+                items(rowBlocks, key = { it.first }) { block ->
+                    val blockHeight = block.fold(0.dp) { acc, index -> acc + rowHeightFor(index) }
+                    Box(Modifier.fillMaxWidth().height(blockHeight)) {
+                        Column(Modifier.fillMaxWidth()) {
+                            for (rowIndex in block) {
+                                val row = sheet.rows.getOrNull(rowIndex).orEmpty()
+                                val rowHeight = rowHeightFor(rowIndex)
+                                Row(Modifier.fillMaxWidth().height(rowHeight)) {
+                                    Box(
+                                        modifier = Modifier.width(rowHeaderWidth).fillMaxHeight().background(p.bgSidebar)
+                                            .border(0.5.dp, p.borderL1),
+                                        contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            text = icon.glyph,
-                                            color = Color(icon.color),
-                                            fontSize = 13.sp,
-                                            lineHeight = 17.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            text = (rowIndex + 1).toString(),
+                                            color = p.textTertiary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
                                         )
-                                        if (showText) {
-                                            Spacer(Modifier.width(3.dp))
-                                            Text(
-                                                text = text,
-                                                color = valueColor,
-                                                fontSize = 12.sp,
-                                                lineHeight = 17.sp,
-                                                fontWeight = valueWeight,
-                                                fontStyle = valueStyle,
-                                                textAlign = TextAlign.Start,
-                                                maxLines = valueMaxLines,
-                                                overflow = TextOverflow.Ellipsis,
+                                    }
+                                    var col = 0
+                                    while (col < cols) {
+                                        val merge = mergeByCell[rowIndex to col]
+                                        val spanCols = if (merge != null) (merge.colEnd - merge.colStart + 1).coerceAtMost(cols - col) else 1
+                                        if (merge != null && merge.rowEnd > merge.rowStart) {
+                                            // 垂直合并（含跨行又跨列）由本行块末尾的 overlay 统一绘制，行内跳过占位。
+                                            col += spanCols
+                                            continue
+                                        }
+                                        val covered = merge != null && col > merge.colStart
+                                        if (!covered) {
+                                            SpreadsheetCellView(
+                                                cell = row.getOrNull(col),
+                                                width = spanColsWidth(col, spanCols, colWidths),
+                                                height = rowHeight,
+                                                rowIndex = rowIndex,
+                                                colIndex = col,
+                                                onSelect = { selectedCell = it },
                                             )
                                         }
+                                        col += spanCols
                                     }
-                                } else if (showText) {
-                                    Text(
-                                        text = text,
-                                        color = valueColor,
-                                        fontSize = 12.sp,
-                                        lineHeight = 17.sp,
-                                        fontWeight = valueWeight,
-                                        fontStyle = valueStyle,
-                                        textAlign = textAlign,
-                                        maxLines = valueMaxLines,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
                                 }
                             }
-                            col += spanCols
+                        }
+                        for (merge in verticalMerges) {
+                            if (merge.rowStart !in block) continue
+                            val cell = sheet.rows.getOrNull(merge.rowStart)?.getOrNull(merge.colStart)
+                            val spanCols = (merge.colEnd - merge.colStart + 1).coerceAtMost(cols - merge.colStart)
+                            val x = rowHeaderWidth + spanColsWidth(0, merge.colStart, colWidths)
+                            val y = block.takeWhile { it < merge.rowStart }.fold(0.dp) { acc, index -> acc + rowHeightFor(index) }
+                            val spanHeight = (merge.rowStart..merge.rowEnd.coerceAtMost(rows - 1))
+                                .fold(0.dp) { acc, index -> acc + rowHeightFor(index) }
+                            Box(Modifier.offset(x = x, y = y)) {
+                                SpreadsheetCellView(
+                                    cell = cell,
+                                    width = spanColsWidth(merge.colStart, spanCols, colWidths),
+                                    height = spanHeight,
+                                    rowIndex = merge.rowStart,
+                                    colIndex = merge.colStart,
+                                    onSelect = { selectedCell = it },
+                                )
+                            }
                         }
                     }
                 }
@@ -335,6 +271,122 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
             },
             onDismiss = { selectedCell = null },
         )
+    }
+}
+
+
+/** 单个单元格的完整绘制（背景/条纹/数据条/边框/图标集/文本）；行内单元格与跨行合并 overlay 共用。 */
+@Composable
+private fun SpreadsheetCellView(
+    cell: SpreadsheetCell?,
+    width: Dp,
+    height: Dp,
+    rowIndex: Int,
+    colIndex: Int,
+    onSelect: (Pair<Int, Int>) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val text = cell?.text.orEmpty()
+    val numeric = cell?.numeric == true
+    val error = cell?.error == true
+    val defaultBg = if (rowIndex % 2 == 1) p.bgBase else p.bgBase.copy(alpha = 0.6f)
+    val fill = cell?.fillColor?.let { Color(it) }
+    val icon = cell?.iconSet?.let { spreadsheetIconVisual(it, cell.iconSetLevel, cell.iconSetCount) }
+    val showText = text.isNotEmpty() && cell?.dataBarShowValue != false &&
+        (cell?.iconSet == null || cell.iconSetShowValue)
+    val valueColor = when {
+        error -> p.error
+        cell?.textColor != null -> Color(cell.textColor)
+        else -> p.textPrimary
+    }
+    val valueWeight = if (cell?.bold == true) FontWeight.SemiBold else FontWeight.Normal
+    val valueStyle = if (cell?.italic == true) FontStyle.Italic else FontStyle.Normal
+    val valueMaxLines = if (height >= 56.dp) 3 else 2
+    val alignment = when (cell?.align) {
+        SpreadsheetAlign.Left -> Alignment.CenterStart
+        SpreadsheetAlign.Center -> Alignment.Center
+        SpreadsheetAlign.Right -> Alignment.CenterEnd
+        null -> if (numeric) Alignment.CenterEnd else Alignment.CenterStart
+    }
+    val textAlign = when (cell?.align) {
+        SpreadsheetAlign.Left -> TextAlign.Start
+        SpreadsheetAlign.Center -> TextAlign.Center
+        SpreadsheetAlign.Right -> TextAlign.End
+        null -> if (numeric) TextAlign.End else TextAlign.Start
+    }
+    Box(
+        modifier = Modifier.width(width).height(height)
+            .background(fill ?: defaultBg)
+            .drawBehind {
+                val fraction = cell?.dataBarFraction
+                val barColor = cell?.dataBarColor
+                if (fraction != null && barColor != null && fraction > 0f) {
+                    drawRect(
+                        color = Color(barColor).copy(alpha = 0.42f),
+                        topLeft = Offset(0f, 0f),
+                        size = Size(size.width * fraction.coerceIn(0f, 1f), size.height),
+                    )
+                }
+            }
+            .border(0.5.dp, p.borderL1)
+            .drawWithContent {
+                drawContent()
+                if (cell != null) {
+                    cell.borderTop?.let { drawSpreadsheetBorderSide(it, cell.borderTopStyle, 0) }
+                    cell.borderRight?.let { drawSpreadsheetBorderSide(it, cell.borderRightStyle, 1) }
+                    cell.borderBottom?.let { drawSpreadsheetBorderSide(it, cell.borderBottomStyle, 2) }
+                    cell.borderLeft?.let { drawSpreadsheetBorderSide(it, cell.borderLeftStyle, 3) }
+                }
+            }
+            .clickable(enabled = text.isNotEmpty()) { onSelect(rowIndex to colIndex) }
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        contentAlignment = alignment,
+    ) {
+        if (icon != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = when (alignment) {
+                    Alignment.CenterStart -> Arrangement.Start
+                    Alignment.Center -> Arrangement.Center
+                    else -> Arrangement.End
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = icon.glyph,
+                    color = Color(icon.color),
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (showText) {
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = text,
+                        color = valueColor,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = valueWeight,
+                        fontStyle = valueStyle,
+                        textAlign = TextAlign.Start,
+                        maxLines = valueMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else if (showText) {
+            Text(
+                text = text,
+                color = valueColor,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                fontWeight = valueWeight,
+                fontStyle = valueStyle,
+                textAlign = textAlign,
+                maxLines = valueMaxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

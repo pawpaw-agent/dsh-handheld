@@ -500,6 +500,34 @@ class NativeSpreadsheetModelTest {
     }
 
     @Test
+    fun groupsRowsIntoBlocksAroundVerticalMerges() {
+        assertEquals(
+            listOf(0..0, 1..1, 2..5, 6..6),
+            spreadsheetRowBlocks(
+                listOf(SpreadsheetMerge(2, 4, 0, 0), SpreadsheetMerge(3, 5, 1, 1)),
+                rowCount = 7,
+            ),
+        )
+        // 纯水平合并不分组。
+        assertEquals(
+            listOf(0..0, 1..1, 2..2),
+            spreadsheetRowBlocks(listOf(SpreadsheetMerge(1, 1, 0, 2)), rowCount = 3),
+        )
+        // 重叠链继续扩展，水平合并混入不改变分组。
+        assertEquals(
+            listOf(0..2, 3..3),
+            spreadsheetRowBlocks(
+                listOf(SpreadsheetMerge(0, 1, 0, 0), SpreadsheetMerge(1, 2, 0, 0), SpreadsheetMerge(3, 3, 0, 1)),
+                rowCount = 4,
+            ),
+        )
+        // 越界 rowEnd 钳制到表尾；空合并/空表。
+        assertEquals(listOf(0..2), spreadsheetRowBlocks(listOf(SpreadsheetMerge(0, 99, 0, 0)), rowCount = 3))
+        assertEquals(listOf(0..0, 1..1, 2..2), spreadsheetRowBlocks(emptyList(), rowCount = 3))
+        assertTrue(spreadsheetRowBlocks(emptyList(), rowCount = 0).isEmpty())
+    }
+
+    @Test
     fun rejectsBrokenZipAndMissingWorkbook() {
         assertTrue(parseXlsx(byteArrayOf(1, 2, 3, 4)) is XlsxParseResult.Error)
         val out = ByteArrayOutputStream()
