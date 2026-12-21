@@ -314,6 +314,54 @@ class NativeSpreadsheetModelTest {
         assertNull(sheet.rows[1][2].fillColor)
     }
 
+    private fun dxfBorderFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="DxfLines" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/styles.xml", """<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><borders count="2"><border/><border><top style="thin"><color rgb="FFAAAAAA"/></top></border></borders><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/></cellXfs><dxfs count="2"><dxf><border><top style="double"><color rgb="FF112233"/></top><right style="dashed"><color rgb="FF445566"/></right><bottom style="dotted"><color rgb="FF778899"/></bottom><left style="medium"><color rgb="FFAABBCC"/></left></border></dxf><dxf><font><color rgb="FFFF0000"/></font><border><bottom style="thick"><color rgb="FF000000"/></bottom></border></dxf></dxfs></styleSheet>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+                <row r="1"><c r="A1"><v>150</v></c><c r="B1" s="1"><v>150</v></c></row>
+                <row r="2"><c r="A2"><v>50</v></c></row>
+            </sheetData>
+            <conditionalFormatting sqref="A1:A2"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>100</formula></cfRule></conditionalFormatting>
+            <conditionalFormatting sqref="B1"><cfRule type="cellIs" dxfId="1" priority="1" operator="greaterThan"><formula>100</formula></cfRule></conditionalFormatting>
+            </worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun appliesDxfBordersIncludingBorderOnlyRulesAndPreservesOtherSides() {
+        val result = parseXlsx(dxfBorderFixture()) as XlsxParseResult.Ok
+        val sheet = result.workbook.sheets[0]
+        val a1 = sheet.rows[0][0]
+        // 仅边框的 dxf 也要生效；四边各自颜色/线型。
+        assertEquals(0xFF112233.toInt(), a1.borderTop)
+        assertEquals(0xFF445566.toInt(), a1.borderRight)
+        assertEquals(0xFF778899.toInt(), a1.borderBottom)
+        assertEquals(0xFFAABBCC.toInt(), a1.borderLeft)
+        assertEquals(SpreadsheetBorderStyle.Double, a1.borderTopStyle)
+        assertEquals(SpreadsheetBorderStyle.Dashed, a1.borderRightStyle)
+        assertEquals(SpreadsheetBorderStyle.Dotted, a1.borderBottomStyle)
+        assertEquals(SpreadsheetBorderStyle.Medium, a1.borderLeftStyle)
+        // 不匹配的单元格不应用 dxf 边框。
+        val a2 = sheet.rows[1][0]
+        assertNull(a2.borderTop)
+        assertNull(a2.borderLeft)
+        assertEquals(SpreadsheetBorderStyle.Thin, a2.borderTopStyle)
+
+        // B1 原有上边框保留；dxf 的文字色与下边框叠加。
+        val b1 = sheet.rows[0][1]
+        assertEquals(0xFFFF0000.toInt(), b1.textColor)
+        assertEquals(0xFFAAAAAA.toInt(), b1.borderTop)
+        assertEquals(SpreadsheetBorderStyle.Thin, b1.borderTopStyle)
+        assertEquals(0xFF000000.toInt(), b1.borderBottom)
+        assertEquals(SpreadsheetBorderStyle.Thick, b1.borderBottomStyle)
+        assertNull(b1.borderRight)
+        assertNull(b1.borderLeft)
+    }
+
     private fun colorScaleFixture(): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->

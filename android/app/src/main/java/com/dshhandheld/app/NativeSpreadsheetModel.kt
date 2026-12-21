@@ -482,7 +482,7 @@ private fun parseConditionalRules(
             if (type != "cellis" && type !in textTypes && type !in blankTypes) return@forEach
             val dxfId = attr(ruleElement, "dxfId")?.toIntOrNull() ?: return@forEach
             val dxf = dxfs.getOrNull(dxfId) ?: return@forEach
-            if (dxf.fillColor == null && dxf.textColor == null && dxf.bold != true) return@forEach
+            if (!dxf.hasVisibleStyle) return@forEach
             val formulas = directChildren(ruleElement, "formula").map { it.textContent.orEmpty().trim() }
             val text = attr(ruleElement, "text").orEmpty()
             if (type == "cellis") {
@@ -720,6 +720,14 @@ private fun applyConditionalFormatting(
                         fillColor = dxf.fillColor ?: cell.fillColor,
                         textColor = dxf.textColor ?: cell.textColor,
                         bold = if (dxf.bold == true) true else cell.bold,
+                        borderTop = dxf.top?.color ?: cell.borderTop,
+                        borderRight = dxf.right?.color ?: cell.borderRight,
+                        borderBottom = dxf.bottom?.color ?: cell.borderBottom,
+                        borderLeft = dxf.left?.color ?: cell.borderLeft,
+                        borderTopStyle = dxf.top?.style ?: cell.borderTopStyle,
+                        borderRightStyle = dxf.right?.style ?: cell.borderRightStyle,
+                        borderBottomStyle = dxf.bottom?.style ?: cell.borderBottomStyle,
+                        borderLeftStyle = dxf.left?.style ?: cell.borderLeftStyle,
                     )
                 }
             }
@@ -947,6 +955,14 @@ private data class XlsxBorderSide(val color: Int, val style: SpreadsheetBorderSt
 
 private data class XlsxBorders(val top: XlsxBorderSide?, val right: XlsxBorderSide?, val bottom: XlsxBorderSide?, val left: XlsxBorderSide?)
 
+private fun xlsxBorderSide(border: Element, name: String, theme: XlsxTheme): XlsxBorderSide? {
+    val element = directChildren(border, name).firstOrNull() ?: return null
+    val style = attr(element, "style")?.lowercase(Locale.ROOT)
+    if (style.isNullOrEmpty() || style == "none") return null
+    val color = parseExcelColor(directChildren(element, "color").firstOrNull(), theme) ?: 0xFF000000.toInt()
+    return XlsxBorderSide(color, parseSpreadsheetBorderStyle(style))
+}
+
 
 internal data class SpreadsheetIconVisual(val glyph: String, val color: Int)
 
@@ -996,7 +1012,19 @@ private fun severityColor(level: Int, count: Int): Int {
     }
 }
 
-private data class XlsxDxfStyle(val fillColor: Int?, val textColor: Int?, val bold: Boolean?)
+private data class XlsxDxfStyle(
+    val fillColor: Int?,
+    val textColor: Int?,
+    val bold: Boolean?,
+    val top: XlsxBorderSide? = null,
+    val right: XlsxBorderSide? = null,
+    val bottom: XlsxBorderSide? = null,
+    val left: XlsxBorderSide? = null,
+) {
+    /** 条件格式 dxf 可能只有边框；只有存在可见样式时才注册规则。 */
+    val hasVisibleStyle: Boolean
+        get() = fillColor != null || textColor != null || bold == true || top != null || right != null || bottom != null || left != null
+}
 
 private data class XlsxStyles(
     val cells: List<XlsxStyleCell>,
@@ -1114,14 +1142,12 @@ private fun parseStyles(bytes: ByteArray?, theme: XlsxTheme): XlsxStyles {
     val borders = ArrayList<XlsxBorders>()
     descendantsNamed(doc, "borders").firstOrNull()?.let { bordersElement ->
         directChildren(bordersElement, "border").forEach { border ->
-            fun side(name: String): XlsxBorderSide? {
-                val element = directChildren(border, name).firstOrNull() ?: return null
-                val style = attr(element, "style")?.lowercase(Locale.ROOT)
-                if (style.isNullOrEmpty() || style == "none") return null
-                val color = parseExcelColor(directChildren(element, "color").firstOrNull(), theme) ?: 0xFF000000.toInt()
-                return XlsxBorderSide(color, parseSpreadsheetBorderStyle(style))
-            }
-            borders += XlsxBorders(side("top"), side("right"), side("bottom"), side("left"))
+            borders += XlsxBorders(
+                xlsxBorderSide(border, "top", theme),
+                xlsxBorderSide(border, "right", theme),
+                xlsxBorderSide(border, "bottom", theme),
+                xlsxBorderSide(border, "left", theme),
+            )
         }
     }
     val cells = ArrayList<XlsxStyleCell>()
@@ -1168,7 +1194,16 @@ private fun parseStyles(bytes: ByteArray?, theme: XlsxTheme): XlsxStyles {
             } else {
                 null
             }
-            dxfs += XlsxDxfStyle(fillColor, textColor, bold)
+            val border = directChildren(dxf, "border").firstOrNull()
+            dxfs += XlsxDxfStyle(
+                fillColor = fillColor,
+                textColor = textColor,
+                bold = bold,
+                top = border?.let { xlsxBorderSide(it, "top", theme) },
+                right = border?.let { xlsxBorderSide(it, "right", theme) },
+                bottom = border?.let { xlsxBorderSide(it, "bottom", theme) },
+                left = border?.let { xlsxBorderSide(it, "left", theme) },
+            )
         }
     }
     return XlsxStyles(cells, dxfs)
