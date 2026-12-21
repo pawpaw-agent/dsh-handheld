@@ -16,7 +16,7 @@ class HtmlStylesheetTest {
             p.note { font-weight: bold; }
             #lead { color: green; text-align: center; }
             .note, #other { font-style: italic; }
-            div + p, a:hover, @media screen { p { color: red; } }
+            div + p, a:hover, @media print { p { color: red; } }
             </style></head><body>
             <p id="lead" class="note" style="color: red;">Hi</p>
             <p class="note">Other</p>
@@ -204,7 +204,7 @@ class HtmlStylesheetTest {
     fun resolvesCssCustomPropertiesAndVarFallbacks() {
         val vars = parseHtmlCssCustomProperties(
             """ :root { --brand: #336699; --alias: var(--brand); --line: 1.8; } html { --bg: #abcdef; }
-            @media screen { :root { --brand: red; } }
+            @media print { :root { --brand: red; } }
             p { --ignored: green; } """,
         )
         assertEquals("#336699", vars["--brand"])
@@ -503,5 +503,33 @@ class HtmlStylesheetTest {
         val p4 = parseHtmlStyleAttribute(body.selectFirst("#p4")!!.attr("style"))
         assertEquals(0xFFFFFF00.toInt(), p4.background)
         assertFalse(p4.italic)
+    }
+
+    @Test
+    fun supportsSimpleMediaQueries() {
+        val css = """
+            @media (max-width: 480px) { p { color: red; } }
+            @media (min-width: 768px) { p { color: blue; } }
+            @media screen and (max-width: 500px) { h1 { font-weight: bold; } }
+            @media print { p { color: green; } }
+            @media (prefers-color-scheme: dark) { p { color: black; } }
+            @media screen, print { em { font-style: italic; } }
+            @media (orientation: portrait) { p { font-style: italic; } }
+            @media all and (min-width: 200px) and (max-width: 600px) { strong { font-weight: bold; } }
+        """
+        assertEquals(4, parseHtmlStyleSheet(css, 400).size)
+        assertEquals(2, parseHtmlStyleSheet(css, 800).size)
+        assertTrue(htmlCssMediaMatches("screen", 400))
+        assertTrue(htmlCssMediaMatches("all", 400))
+        assertTrue(htmlCssMediaMatches("only screen and (max-width: 480px)", 400))
+        assertFalse(htmlCssMediaMatches("print", 400))
+        assertFalse(htmlCssMediaMatches("not screen", 400))
+        assertFalse(htmlCssMediaMatches("(orientation: portrait)", 400))
+        assertFalse(htmlCssMediaMatches("(max-width: 480px)", 500))
+        assertTrue(htmlCssMediaMatches("screen, (max-width: 480px)", 500))
+        assertFalse(htmlCssMediaMatches("", -1))
+        val html = """<style>@media (max-width: 480px) { p { color: red; } } @media (min-width: 700px) { p { color: blue; } }</style><p>Hi</p>"""
+        assertEquals(0xFFFF0000.toInt(), parseHtmlStyleAttribute(sanitizeHtmlPreview(html, 400)!!.selectFirst("p")!!.attr("style")).color)
+        assertEquals(0xFF0000FF.toInt(), parseHtmlStyleAttribute(sanitizeHtmlPreview(html, 800)!!.selectFirst("p")!!.attr("style")).color)
     }
 }

@@ -11,7 +11,8 @@ import java.util.Locale
  *    specificity：:where 为 0，:is/:not/:has 取内部选择器最高 specificity，其余伪类按 class 计 10 分；
  *  - 不支持其他伪类（如 :hover）；
  *    支持属性选择器 [attr]、[attr=value]、[attr~=value]、[attr|=value]、[attr^=value]、[attr$=value]、[attr*=value] 与 i/s 大小写标志；
- *  - 不支持通配符（*）、属性选择器中的未支持操作符与 @media 等 at-rule；
+ *  - 支持简单 @media：screen/all 及 width/min-width/max-width 的 px 条件（and 组合，按传入视口宽度求值）；print/其他媒体、prefers-*、orientation 等保守忽略；其余 at-rule 丢弃；
+ *  - 不支持通配符（*）、属性选择器中的未支持操作符；
  *  - 声明文本仅由 parseHtmlStyleAttribute 消费白名单属性（颜色/背景/粗斜体/下划线/删除线/对齐），
  *    其余声明保留在 style 属性中但不执行（url()/expression()/var() 均被忽略）；
  *  - 级联：按 specificity 升序、同权重按出现顺序拼接（伪类按 class 计 10 分）；原有内联 style 最后覆盖；
@@ -478,7 +479,45 @@ private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
 }
 
 /** 跳过 @media/@supports/@font-face 等 at-rule 整块与注释，避免其内部规则被误当成普通规则。 */
-internal fun stripHtmlCssAtRulesAndComments(css: String): String {
+/** 简单媒体查询求值：仅 screen/all 类型与 width/min-width/max-width 的 px 条件（and 组合），其余保守不匹配。 */
+internal fun htmlCssMediaMatches(query: String, viewportWidthPx: Int): Boolean {
+    if (query.isBlank()) return false
+    val width = viewportWidthPx.coerceAtLeast(1).toFloat()
+    val branches = splitCssTopLevelCommas(query) ?: return false
+    return branches.any { branch ->
+        var raw = branch.trim().lowercase(Locale.ROOT)
+        if (raw.isEmpty()) return@any false
+        if (raw.startsWith("not ")) return@any false
+        if (raw.startsWith("only ")) raw = raw.removePrefix("only ").trim()
+        val parts = raw.split(Regex("\\s+and\\s+")).map { it.trim() }
+        if (parts.isEmpty()) return@any false
+        for (part in parts) {
+            when {
+                part == "screen" || part == "all" -> Unit
+                part.startsWith("(") && part.endsWith(")") -> {
+                    val inner = part.substring(1, part.length - 1).trim()
+                    val colon = inner.indexOf(':')
+                    if (colon < 0) return@any false
+                    val feature = inner.substring(0, colon).trim()
+                    val value = inner.substring(colon + 1).trim()
+                    val px = Regex("^(\\d+(?:\\.\\d+)?)px$").find(value)?.groupValues?.get(1)?.toFloatOrNull()
+                        ?: return@any false
+                    val ok = when (feature) {
+                        "max-width" -> width <= px
+                        "min-width" -> width >= px
+                        "width" -> width == px
+                        else -> false
+                    }
+                    if (!ok) return@any false
+                }
+                else -> return@any false
+            }
+        }
+        true
+    }
+}
+
+internal fun stripHtmlCssAtRulesAndComments(css: String, viewportWidthPx: Int = 400): String {
     val out = StringBuilder(css.length)
     var i = 0
     while (i < css.length) {
@@ -498,13 +537,17 @@ internal fun stripHtmlCssAtRulesAndComments(css: String): String {
                 i = j + 1
                 continue
             }
+            val prelude = css.substring(i, j).trim()
+            val contentStart = j + 1
             var depth = 0
             j++
+            var contentEnd = css.length
             while (j < css.length) {
                 when (css[j]) {
                     '{' -> depth++
                     '}' -> {
                         if (depth == 0) {
+                            contentEnd = j
                             j++
                             break
                         }
@@ -512,6 +555,12 @@ internal fun stripHtmlCssAtRulesAndComments(css: String): String {
                     }
                 }
                 j++
+            }
+            if (prelude.startsWith("@media", ignoreCase = true)) {
+                val query = prelude.substringAfter("@media", "").trim()
+                if (htmlCssMediaMatches(query, viewportWidthPx)) {
+                    out.append(stripHtmlCssAtRulesAndComments(css.substring(contentStart, contentEnd), viewportWidthPx))
+                }
             }
             i = j
             continue
@@ -522,8 +571,8 @@ internal fun stripHtmlCssAtRulesAndComments(css: String): String {
     return out.toString()
 }
 
-internal fun parseHtmlStyleSheet(css: String): List<HtmlCssRule> {
-    val withoutComments = stripHtmlCssAtRulesAndComments(css)
+internal fun parseHtmlStyleSheet(css: String, viewportWidthPx: Int = 400): List<HtmlCssRule> {
+    val withoutComments = stripHtmlCssAtRulesAndComments(css, viewportWidthPx)
     val rules = ArrayList<HtmlCssRule>()
     var order = 0
     Regex("""([^{}]+)\{([^{}]*)\}""").findAll(withoutComments).forEach { match ->
@@ -542,8 +591,8 @@ internal fun parseHtmlStyleSheet(css: String): List<HtmlCssRule> {
  * 收集 :root / html 规则中的 CSS 自定义属性（--name: value）。
  * 仅支持根级变量与 var(--name[, fallback]) 替换；不在选择器层做变量作用域/继承。
  */
-internal fun parseHtmlCssCustomProperties(css: String): Map<String, String> {
-    val withoutComments = stripHtmlCssAtRulesAndComments(css)
+internal fun parseHtmlCssCustomProperties(css: String, viewportWidthPx: Int = 400): Map<String, String> {
+    val withoutComments = stripHtmlCssAtRulesAndComments(css, viewportWidthPx)
     val vars = LinkedHashMap<String, String>()
     Regex("""([^{}]+)\{([^{}]*)\}""").findAll(withoutComments).forEach { match ->
         val selectors = match.groupValues[1].split(',').map { it.trim().lowercase(Locale.ROOT) }
@@ -586,9 +635,9 @@ internal fun resolveCssVariableValue(value: String, variables: Map<String, Strin
 }
 
 /** 将样式表中匹配各元素的声明按级联顺序前置到其 style 属性，原有内联声明保持在最后；同时解析 :root/html 自定义属性。 */
-internal fun applyHtmlStyleSheet(body: Element, css: String) {
-    val variables = parseHtmlCssCustomProperties(css)
-    val rules = parseHtmlStyleSheet(css)
+internal fun applyHtmlStyleSheet(body: Element, css: String, viewportWidthPx: Int = 400) {
+    val variables = parseHtmlCssCustomProperties(css, viewportWidthPx)
+    val rules = parseHtmlStyleSheet(css, viewportWidthPx)
     if (rules.isEmpty() && variables.isEmpty()) return
     for (element in body.allElements) {
         val matched = ArrayList<Pair<Int, HtmlCssRule>>()
