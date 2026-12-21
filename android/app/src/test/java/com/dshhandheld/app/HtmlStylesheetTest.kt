@@ -156,4 +156,43 @@ class HtmlStylesheetTest {
         assertEquals("center", overridden.align)
         assertNull(overridden.background)
     }
+
+    @Test
+    fun supportsLineHeightInlineStylesheetAndInheritance() {
+        val absolute = parseHtmlStyleAttribute("line-height: 30px")
+        assertEquals(30f, absolute.lineHeightSp!!, 0.01f)
+        assertNull(absolute.lineHeightMultiplier)
+        val unitless = parseHtmlStyleAttribute("line-height: 1.5")
+        assertNull(unitless.lineHeightSp)
+        assertEquals(1.5f, unitless.lineHeightMultiplier!!, 0.01f)
+        val percent = parseHtmlStyleAttribute("line-height: 150%")
+        assertNull(percent.lineHeightSp)
+        assertEquals(1.5f, percent.lineHeightMultiplier!!, 0.01f)
+        val em = parseHtmlStyleAttribute("line-height: 1.5em")
+        assertNull(em.lineHeightSp)
+        assertNull(em.lineHeightMultiplier)
+        assertNull(parseHtmlStyleAttribute("line-height: 5").lineHeightMultiplier)
+        assertEquals(10f, parseCssLineHeightSp("1px")!!, 0.01f)
+        assertEquals(72f, parseCssLineHeightSp("200px")!!, 0.01f)
+
+        val body = sanitizeHtmlPreview(
+            """<style>.lead { line-height: 30px; color: red; font-size: 18px; font-weight: bold; text-align: center; }</style>
+            <div class="lead"><p>Child</p><p style="line-height: 1.8">Loose</p></div>""",
+        )!!
+        val lead = parseHtmlStyleAttribute(body.selectFirst("div")!!.attr("style"))
+        assertEquals(30f, lead.lineHeightSp!!, 0.01f)
+        assertNull(lead.lineHeightMultiplier)
+        val paragraphs = body.select("p")
+        val child = parseHtmlStyleAttribute(paragraphs[0].attr("style"))
+        assertEquals(30f, child.lineHeightSp!!, 0.01f)
+        assertNull(child.lineHeightMultiplier)
+        assertEquals(18f, child.fontSizeSp!!, 0.01f)
+        assertTrue(child.bold)
+        assertEquals("center", child.align)
+        val loose = parseHtmlStyleAttribute(paragraphs[1].attr("style"))
+        assertNull(loose.lineHeightSp)
+        assertEquals(1.8f, loose.lineHeightMultiplier!!, 0.01f)
+        assertTrue(loose.bold)
+        assertEquals("center", loose.align)
+    }
 }
