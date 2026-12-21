@@ -668,6 +668,8 @@ private data class AutoDraft(
     val customText: String = "",
     val targetKind: String = "new_once",
     val targetSessionId: String = "",
+    val targetCwd: String = "",
+    val targetAgentPreset: String = "",
 )
 
 private fun newAutoDraft(): AutoDraft {
@@ -742,6 +744,8 @@ private fun draftFromEntry(entry: NativeScheduleEntry): AutoDraft {
         timeZone = system.id,
         targetKind = targetKind,
         targetSessionId = targetSession,
+        targetCwd = if (targetKind != "session") entry.targetCwd.orEmpty() else "",
+        targetAgentPreset = if (targetKind != "session") entry.targetAgentPreset.orEmpty() else "",
     )
     return when (entry.kind) {
         "after", "at" -> {
@@ -795,7 +799,24 @@ private fun draftTimingKey(draft: AutoDraft): String = when (draft.repeat) {
 }
 
 private fun draftTargetKey(draft: AutoDraft): String =
-    if (draft.targetKind == "session") "session|${draft.targetSessionId}" else draft.targetKind
+    scheduleTargetFingerprint(draft.targetKind, draft.targetSessionId, draft.targetCwd, draft.targetAgentPreset)
+
+internal fun scheduleTargetFingerprint(kind: String, sessionId: String, cwd: String, agentPreset: String): String =
+    if (kind == "session") "session|$sessionId" else "${kind.ifBlank { "new_once" }}|${cwd.trim()}|${agentPreset.trim()}"
+
+internal fun scheduleTargetPayload(kind: String, sessionId: String, cwd: String, agentPreset: String): JSONObject {
+    val normalizedKind = kind.ifBlank { "new_once" }
+    val target = JSONObject().put("kind", normalizedKind)
+    if (normalizedKind == "session") {
+        target.put("sessionId", sessionId)
+    } else {
+        val create = JSONObject()
+        cwd.trim().takeIf { it.isNotEmpty() }?.let { create.put("cwd", it) }
+        agentPreset.trim().takeIf { it.isNotEmpty() }?.let { create.put("agentPreset", it) }
+        target.put("create", create)
+    }
+    return target
+}
 
 private fun draftCoreKey(draft: AutoDraft): String =
     "${draft.title.trim()}\u0001${draft.prompt.trim()}\u0001${draftTargetKey(draft)}"
@@ -904,24 +925,8 @@ private fun buildTiming(draft: AutoDraft, nowMillis: Long): TimingBuild {
     }
 }
 
-private fun buildTargetPayload(draft: AutoDraft, original: NativeScheduleEntry?): JSONObject {
-    val kind = draft.targetKind.ifBlank { "new_once" }
-    val target = JSONObject().put("kind", kind)
-    if (kind == "session") {
-        target.put("sessionId", draft.targetSessionId)
-    } else {
-        val create = JSONObject()
-        if (original != null && original.targetKind != "session" && original.targetKind == kind) {
-            original.targetCwd?.takeIf { it.isNotBlank() }?.let { create.put("cwd", it) }
-            original.targetAgentPreset?.takeIf { it.isNotBlank() }?.let { create.put("agentPreset", it) }
-        } else if (original != null && original.targetKind != "session") {
-            original.targetCwd?.takeIf { it.isNotBlank() }?.let { create.put("cwd", it) }
-            original.targetAgentPreset?.takeIf { it.isNotBlank() }?.let { create.put("agentPreset", it) }
-        }
-        target.put("create", create)
-    }
-    return target
-}
+private fun buildTargetPayload(draft: AutoDraft): JSONObject =
+    scheduleTargetPayload(draft.targetKind, draft.targetSessionId, draft.targetCwd, draft.targetAgentPreset)
 
 private fun validateDraftBasics(draft: AutoDraft): String? {
     if (draft.title.trim().isEmpty() || draft.prompt.trim().isEmpty()) return "请填写任务名称和内容"
@@ -2653,7 +2658,7 @@ private fun AutoTaskDetail(
                         .put("title", draft.title.trim())
                         .put("prompt", draft.prompt.trim())
                         .put("timing", (timing as TimingBuild.Ok).timing)
-                        .put("target", buildTargetPayload(draft, null))
+                        .put("target", buildTargetPayload(draft))
                     val call = withContext(Dispatchers.IO) { scheduleRpc(activity, "schedule/create", JSONObject().put("request", request)) }
                     when (call) {
                         is AutoCall.Err -> formError = scheduleFailureMessage(call)
@@ -2670,7 +2675,7 @@ private fun AutoTaskDetail(
                     val patch = JSONObject()
                     if (draft.title.trim() != current.title.trim()) patch.put("title", draft.title.trim())
                     if (draft.prompt.trim() != current.prompt.trim()) patch.put("prompt", draft.prompt.trim())
-                    if (draftTargetKey(draft) != draftTargetKey(originalDraft)) patch.put("target", buildTargetPayload(draft, current))
+                    if (draftTargetKey(draft) != draftTargetKey(originalDraft)) patch.put("target", buildTargetPayload(draft))
                     if (draftTimingKey(draft) != draftTimingKey(originalDraft)) {
                         when (val timing = buildTiming(draft, nowMs)) {
                             is TimingBuild.Err -> {
@@ -3053,6 +3058,52 @@ private fun AutoTaskDetail(
                         lineHeight = 18.sp,
                         modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
                     )
+                    if (draft.targetKind != "session") {
+                        Text(
+                            "工作目录（可选）",
+                            color = p.textSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 2.dp, top = 4.dp, bottom = 4.dp),
+                        )
+                        AutoTextField(
+                            value = draft.targetCwd,
+                            onValueChange = { draft = draft.copy(targetCwd = it); clearError() },
+                            placeholder = "/path/to/workspace（留空使用默认目录）",
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                        )
+                        Text(
+                            "新会话创建时使用的工作目录；Host 会校验目录是否存在。",
+                            color = p.textTertiary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(start = 2.dp, top = 3.dp, bottom = 6.dp),
+                        )
+                        Text(
+                            "Agent 预设（可选）",
+                            color = p.textSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 2.dp, top = 4.dp, bottom = 4.dp),
+                        )
+                        AutoTextField(
+                            value = draft.targetAgentPreset,
+                            onValueChange = { draft = draft.copy(targetAgentPreset = it); clearError() },
+                            placeholder = "留空使用默认 Agent 预设",
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                        )
+                        Text(
+                            "新会话使用的 Agent 预设 id；留空由 Host 使用默认预设。",
+                            color = p.textTertiary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(start = 2.dp, top = 3.dp, bottom = 6.dp),
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     AutoSectionTitle("运行时间")
                     Spacer(Modifier.height(6.dp))
