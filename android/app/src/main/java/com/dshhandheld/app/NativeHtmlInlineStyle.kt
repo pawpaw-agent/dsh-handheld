@@ -9,6 +9,8 @@ package com.dshhandheld.app
 internal data class HtmlInlineStyle(
     val color: Int? = null,
     val background: Int? = null,
+    /** 仅接受绝对 CSS 长度 px/pt/sp，限制在 8..48sp；em/rem/%/关键字等忽略。 */
+    val fontSizeSp: Float? = null,
     val bold: Boolean = false,
     val italic: Boolean = false,
     val underline: Boolean = false,
@@ -18,12 +20,13 @@ internal data class HtmlInlineStyle(
 )
 
 internal fun htmlInlineStyleHasSpan(style: HtmlInlineStyle): Boolean =
-    style.color != null || style.background != null || style.bold || style.italic || style.underline || style.strikeThrough
+    style.color != null || style.background != null || style.fontSizeSp != null || style.bold || style.italic || style.underline || style.strikeThrough
 
 internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyle): HtmlInlineStyle =
     HtmlInlineStyle(
         color = overlay.color ?: base.color,
         background = overlay.background ?: base.background,
+        fontSizeSp = overlay.fontSizeSp ?: base.fontSizeSp,
         bold = base.bold || overlay.bold,
         italic = base.italic || overlay.italic,
         underline = base.underline || overlay.underline,
@@ -88,6 +91,19 @@ internal fun parseCssColorValue(raw: String?): Int? {
     return (alpha shl 24) or (r shl 16) or (g shl 8) or b
 }
 
+internal fun parseCssFontSizeSp(raw: String?): Float? {
+    val matched = Regex("^(\\d+(?:\\.\\d+)?)(px|pt|sp)$").matchEntire(raw?.trim()?.lowercase().orEmpty()) ?: return null
+    val number = matched.groupValues[1].toFloatOrNull() ?: return null
+    val size = when (matched.groupValues[2]) {
+        "px" -> number
+        "pt" -> number * 4f / 3f
+        "sp" -> number
+        else -> return null
+    }
+    if (!size.isFinite()) return null
+    return size.coerceIn(8f, 48f)
+}
+
 internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
     var style = HtmlInlineStyle()
     raw.orEmpty().split(';').forEach { declaration ->
@@ -99,6 +115,7 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
         when (key) {
             "color" -> parseCssColorValue(value)?.let { style = style.copy(color = it) }
             "background-color", "background" -> parseCssColorValue(value)?.let { style = style.copy(background = it) }
+            "font-size" -> parseCssFontSizeSp(value)?.let { style = style.copy(fontSizeSp = it) }
             "font-weight" -> {
                 val weight = value.toIntOrNull()
                 if (value == "bold" || value == "bolder" || (weight != null && weight >= 600)) {

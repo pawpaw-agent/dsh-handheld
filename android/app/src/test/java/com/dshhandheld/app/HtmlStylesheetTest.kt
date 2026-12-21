@@ -72,6 +72,30 @@ class HtmlStylesheetTest {
     }
 
     @Test
+    fun supportsFontSizeInlineStylesheetAndInheritance() {
+        assertEquals(20f, parseCssFontSizeSp("20px")!!, 0.01f)
+        assertEquals(16f, parseCssFontSizeSp("12pt")!!, 0.01f)
+        assertEquals(8f, parseCssFontSizeSp("2px")!!, 0.01f)
+        assertEquals(48f, parseCssFontSizeSp("100px")!!, 0.01f)
+        assertNull(parseCssFontSizeSp("1.5em"))
+        assertNull(parseCssFontSizeSp("120%"))
+        assertNull(parseCssFontSizeSp("large"))
+        val inline = parseHtmlStyleAttribute("font-size: 18px; color: red")
+        assertEquals(18f, inline.fontSizeSp!!, 0.01f)
+        assertEquals(0xFFFF0000.toInt(), inline.color)
+
+        val body = sanitizeHtmlPreview(
+            """<style>.big { font-size: 22px; } .box { font-size: 18px; }</style>
+            <div class="box"><p class="big">Big</p><p>Inherited</p></div><span style="font-size: 12px">Small</span>""",
+        )!!
+        assertEquals(18f, parseHtmlStyleAttribute(body.selectFirst("div")!!.attr("style")).fontSizeSp!!, 0.01f)
+        val paragraphs = body.select("p")
+        assertEquals(22f, parseHtmlStyleAttribute(paragraphs[0].attr("style")).fontSizeSp!!, 0.01f)
+        assertEquals(18f, parseHtmlStyleAttribute(paragraphs[1].attr("style")).fontSizeSp!!, 0.01f)
+        assertEquals(12f, parseHtmlStyleAttribute(body.selectFirst("span")!!.attr("style")).fontSizeSp!!, 0.01f)
+    }
+
+    @Test
     fun matchesDescendantAndChildCombinators() {
         val body = sanitizeHtmlPreview(
             """<style>

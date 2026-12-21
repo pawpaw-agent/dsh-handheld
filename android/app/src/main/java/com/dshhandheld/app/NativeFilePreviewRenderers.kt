@@ -561,6 +561,7 @@ private fun pushHtmlInlineStyle(out: AnnotatedString.Builder, style: HtmlInlineS
         SpanStyle(
             color = style.color?.let { Color(it) } ?: Color.Unspecified,
             background = style.background?.let { Color(it) } ?: Color.Unspecified,
+            fontSize = style.fontSizeSp?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
             fontWeight = if (style.bold) FontWeight.Bold else null,
             fontStyle = if (style.italic) FontStyle.Italic else null,
             textDecoration = decoration,
@@ -597,19 +598,34 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         "p" -> {
             val images = el.select("img")
             val paragraphAlign = htmlTextAlign(el) ?: TextAlign.Start
+            val paragraphSize = parseHtmlStyleAttribute(el.attr("style")).fontSizeSp ?: 14f
             if (images.isNotEmpty()) {
                 val withoutImages = el.clone().also { clone -> clone.select("img").remove() }
                 val hasText = withoutImages.text().isNotBlank()
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (hasText) {
-                        Text(htmlInlineAnnotated(withoutImages, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, textAlign = paragraphAlign, modifier = Modifier.fillMaxWidth())
+                        Text(
+                            htmlInlineAnnotated(withoutImages, p, onOpenUrl),
+                            color = p.textPrimary,
+                            fontSize = paragraphSize.sp,
+                            lineHeight = (paragraphSize * 1.64f).sp,
+                            textAlign = paragraphAlign,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                     images.forEach { image ->
                         HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
                     }
                 }
             } else {
-                Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, textAlign = paragraphAlign, modifier = Modifier.fillMaxWidth())
+                Text(
+                    htmlInlineAnnotated(el, p, onOpenUrl),
+                    color = p.textPrimary,
+                    fontSize = paragraphSize.sp,
+                    lineHeight = (paragraphSize * 1.64f).sp,
+                    textAlign = paragraphAlign,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
         "pre" -> SelectionContainer {
@@ -768,11 +784,14 @@ private fun HtmlHeadingBlock(
     val text = withoutImages.text()
     val styled = htmlInlineAnnotated(withoutImages, p, onOpenUrl)
     val align = htmlTextAlign(el) ?: TextAlign.Start
+    val blockFontSize = parseHtmlStyleAttribute(el.attr("style")).fontSizeSp
+    val headingSize = blockFontSize?.sp ?: fontSize
+    val headingLineHeight = blockFontSize?.let { (it * 1.35f).sp } ?: lineHeight
     if (images.isEmpty()) {
-        HtmlHeading(styled, fontSize, lineHeight, p, align)
+        HtmlHeading(styled, headingSize, headingLineHeight, p, align)
     } else {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (text.isNotBlank()) HtmlHeading(styled, fontSize, lineHeight, p, align)
+            if (text.isNotBlank()) HtmlHeading(styled, headingSize, headingLineHeight, p, align)
             images.forEach { image ->
                 HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
             }
