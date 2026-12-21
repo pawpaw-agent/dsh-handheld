@@ -194,7 +194,13 @@ internal class ConnectController(
 
     fun setTurnNotify(enabled: Boolean) {
         prefs.edit().putBoolean(DshApp.PREF_NOTIF_TURN, enabled).apply()
-        if (enabled) Notifier.ensureChannels(activity)
+        if (enabled) {
+            Notifier.ensureChannels(activity)
+        } else {
+            // 关闭开关时立即撤掉待发与已显示的通知，别留一条撤不掉的旧提醒。
+            (activity.application as? DshApp)?.cancelPendingTurnNotifications()
+            Notifier.cancelTurn(activity)
+        }
         state = state.copy(notifyTurn = enabled)
         showNotice(if (enabled) "已开启任务完成提醒" else "已关闭任务完成提醒")
     }

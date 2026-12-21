@@ -45,6 +45,9 @@ import com.dshhandheld.diag.DiagLog
  *
  * 前台不发（用户正看着屏幕，响一声只会烦人）、开关关着不发、没授权不发 —— 三条判断都在
  * [DshApp.onHostTurnStatus] 里，这里只管「怎么发」。
+ *
+ * 2026-12-21：通知额外携带触发会话的 id（[EXTRA_SESSION_ID]），点击后由 MainActivity 请求
+ * 原生页直达对应会话；回合结束后的 3s 空闲确认与 Goal 自动续跑去抖由 DshApp 负责。
  */
 object Notifier {
 
@@ -71,6 +74,9 @@ object Notifier {
      * （id 1 归已移除的前台服务通知，沿用历史值以免和旧通知撞车。）
      */
     private const val ID_TURN = 2
+
+    /** 通知点击携带的触发会话 id；由 MainActivity 读取并转交给原生页直达。 */
+    const val EXTRA_SESSION_ID = "dsh_handheld_notification_session_id"
 
     /** 已移除的隧道保活前台服务用过的渠道 id，仅用于清理。 */
     private const val CHANNEL_TUNNEL_LEGACY = "dsh-tunnel"
@@ -146,25 +152,32 @@ object Notifier {
      * @param title 会话标题（页面给的），空则用一句兜底文案 —— 通知里最该出现的是
      *   「哪个会话」，其次是「它做完了」，所以标题优先放会话名。
      */
-    fun turnDone(context: Context, title: String?) {
+    fun turnDone(context: Context, title: String?, sessionId: String? = null) {
         if (!allowed(context)) {
             DiagLog.w(TAG, "通知不可用（开关或权限），丢弃这条任务完成通知")
             return
         }
         ensureChannels(context)
+        val target = Intent(context, MainActivity::class.java)
+            .addFlags(
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NEW_TASK,
+            )
+        if (!sessionId.isNullOrBlank()) target.putExtra(EXTRA_SESSION_ID, sessionId)
         val open = PendingIntent.getActivity(
             context, 0,
-            Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
+            target,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val text = title?.takeIf { it.isNotBlank() } ?: "回到 App 看结果"
+        val detail = if (sessionId.isNullOrBlank()) text else text + "\n点击打开对应会话"
         // 弹不弹横幅由**渠道重要性**决定（CATEGORY 只是一句语义标注）：HIGH + 有提示音
         // 才会浮到屏幕上。所以这里保持 CATEGORY_STATUS 的语义，不去蹭 MESSAGE/CALL。
         val n = Notification.Builder(context, CHANNEL_TURN)
             .setContentTitle("dsh 做完了")
             .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setStyle(Notification.BigTextStyle().bigText(detail))
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(open)
             .setAutoCancel(true)
@@ -175,6 +188,6 @@ object Notifier {
         runCatching {
             context.getSystemService(NotificationManager::class.java)?.notify(ID_TURN, n)
         }.onFailure { DiagLog.w(TAG, "notify 失败：${it.javaClass.simpleName}: ${it.message}") }
-        DiagLog.i(TAG, "已发任务完成通知：$text")
+        DiagLog.i(TAG, "已发任务完成通知：$text（session=${sessionId.orEmpty()}）")
     }
 }

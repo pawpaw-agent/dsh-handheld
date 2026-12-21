@@ -335,6 +335,8 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     var lastRightSession by remember { mutableStateOf<NativeSessionItem?>(null) }
     var lastJobsSession by remember { mutableStateOf<NativeSessionItem?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
+    val hostApp = activity.application as? DshApp
+    var pendingNotificationSessionId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -458,6 +460,34 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         drawerOpen = false
         rightTab = null
         jobsOpen = false
+    }
+
+    // 任务完成通知点击直达：DshApp 暂存会话 id，原生页加载完会话后选中它（子智能体会话也能打开）。
+    LaunchedEffect(hostApp) {
+        hostApp?.openSessionRequest?.collect { id ->
+            if (!id.isNullOrBlank()) pendingNotificationSessionId = id
+        }
+    }
+    LaunchedEffect(pendingNotificationSessionId, loading) {
+        val sessionId = pendingNotificationSessionId ?: return@LaunchedEffect
+        if (loading) return@LaunchedEffect
+        var target = sessions.firstOrNull { it.sessionId == sessionId }
+        if (target == null) {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { activity.loadSessions(includeSubagents = true) }.getOrNull()
+            }
+            target = loaded?.firstOrNull { it.sessionId == sessionId }
+        }
+        if (target != null) {
+            selectedSession = target
+            drawerOpen = false
+            rightTab = null
+            jobsOpen = false
+        } else {
+            toast = "未找到通知对应的会话"
+        }
+        pendingNotificationSessionId = null
+        hostApp?.clearOpenSessionRequest(sessionId)
     }
     fun applyModel(choice: MobileModelChoice) {
         modelChoice = choice
