@@ -305,6 +305,10 @@ internal fun MobileDshRoot(activity: NativeClientActivity) {
 internal fun findForkedSession(sessions: List<NativeSessionItem>, childId: String): NativeSessionItem? =
     if (childId.isBlank()) null else sessions.firstOrNull { it.sessionId == childId }
 
+/** 子智能体面包屑里显示的父会话名；无有效标题时退回「父会话」。 */
+internal fun mobileSessionParentTitle(parent: NativeSessionItem): String =
+    parent.title.takeIf { it.isNotBlank() && it != parent.sessionId } ?: "父会话"
+
 private enum class MobileRightTab { Start, Files, Terminal, Team }
 private enum class MobilePicker { Model, Permission, Workspace, Preset }
 
@@ -321,6 +325,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     var loadError by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
     var selectedSession by remember { mutableStateOf<NativeSessionItem?>(null) }
+    var subagentParent by remember { mutableStateOf<NativeSessionItem?>(null) }
     var modelChoice by remember { mutableStateOf<MobileModelChoice?>(null) }
     var permissionChoice by remember { mutableStateOf("") }
     var presetChoice by remember { mutableStateOf("ptc") }
@@ -489,6 +494,28 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         pendingNotificationSessionId = null
         hostApp?.clearOpenSessionRequest(sessionId)
     }
+    // 子智能体会话：解析父会话（用于聊天页顶部来源面包屑与「返回父会话」；父会话可能也是子智能体）。
+    LaunchedEffect(selectedSession?.sessionId, selectedSession?.origin, selectedSession?.parentSessionId, loading) {
+        val current = selectedSession
+        if (current == null || current.origin != "subagent") {
+            subagentParent = null
+            return@LaunchedEffect
+        }
+        if (loading) return@LaunchedEffect
+        val parentId = current.parentSessionId
+        if (parentId.isBlank()) {
+            subagentParent = null
+            return@LaunchedEffect
+        }
+        var found = sessions.firstOrNull { it.sessionId == parentId }
+        if (found == null) {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { activity.loadSessions(includeSubagents = true) }.getOrNull()
+            }
+            found = loaded?.firstOrNull { it.sessionId == parentId }
+        }
+        subagentParent = found
+    }
     fun applyModel(choice: MobileModelChoice) {
         modelChoice = choice
         val sid = selectedSession?.sessionId ?: return
@@ -527,7 +554,11 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             jobsOpen -> jobsOpen = false
             rightTab != null -> rightTab = null
             drawerOpen -> drawerOpen = false
-            selectedSession != null -> selectedSession = null
+            selectedSession != null -> {
+                val current = selectedSession
+                val parent = subagentParent
+                if (current?.origin == "subagent" && parent != null) selectSession(parent) else selectedSession = null
+            }
         }
     }
 
@@ -578,6 +609,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                     if (session != null) {
                         // 按会话重建整页状态：LazyColumn scroll state/已滚动标记不跨会话复用，打开新会话才能可靠从底部开始。
                         key(session.sessionId) {
+                            val chatParent = subagentParent?.takeIf { it.sessionId == session.parentSessionId }
                             NativeMobileChatScreen(
                                 activity = activity,
                                 session = session,
@@ -618,6 +650,8 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                     }
                                 },
                                 onBackHome = { selectedSession = null },
+                                subagentParentTitle = chatParent?.let { mobileSessionParentTitle(it) }.orEmpty(),
+                                onOpenSubagentParent = chatParent?.let { parent -> { selectSession(parent) } },
                             )
                         }
                     } else {

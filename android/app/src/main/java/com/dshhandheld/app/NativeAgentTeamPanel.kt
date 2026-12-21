@@ -245,7 +245,17 @@ internal fun NativeAgentTeamPanel(
                                 node = node,
                                 running = item?.running == true,
                                 available = item != null,
-                                onClick = { if (item != null) onOpenSubagent(item) },
+                                onClick = {
+                                    if (item != null) {
+                                        // 会话列表偶尔缺 origin/parent 字段时用目录树信息补齐，保证子会话面包屑能返回父会话。
+                                        onOpenSubagent(
+                                            item.copy(
+                                                origin = item.origin.ifBlank { "subagent" },
+                                                parentSessionId = item.parentSessionId.ifBlank { node.parentId },
+                                            ),
+                                        )
+                                    }
+                                },
                             )
                         }
                     }

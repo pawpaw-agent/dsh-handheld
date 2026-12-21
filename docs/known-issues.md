@@ -107,6 +107,12 @@
   - 测试：新增 `SshHostsDedupeTest` 9 项（端点规范化/非法输入、保留当前重复项、无 active 留第一条与漂移回退、空白名称合并、不同账号/端口/主机与未填全条目不合并、新端点复用旧 id、新主机追加、编辑清名并清副本、按 id 更新并清副本）；全量单测 121 项、verify、assemble、comments check 通过。
   - 模拟器复验：AVD 旧数据里正有两条 `xsj@127.0.0.1:2222`；安装新版后冷启动自动连接、返回连接页打开「我的电脑」只剩一条 `xsj@127.0.0.1`（当前）+ 其他不同主机；active 未变、连接正常。
   - 说明：按 `user@host:port` 去重（同机不同端口/账号仍会分开）；同端点但 remotePort/认证方式不同的副本会以当前/第一条为准（当前主机凭据不动）；被合并副本的 HostHealth 记录不再显示（按 id 键，保留项自己的健康记录继续生效）。
+- **子智能体会话面包屑与返回父会话（2026-12-21，feat/subagent-breadcrumb）**：打开子智能体会话时显示来源面包屑并可返回父会话，补齐 Web 子会话面包屑导航的最小移动端形态。
+  - **元数据补齐**：`NativeAgentTeamPanel` 打开子项时若 `session/list` 摘要缺失 `origin`/`parentSessionId`，用子智能体目录树的 `node.parentId` 与 `subagent` 补齐后传给 `onOpenSubagent`。
+  - **父会话解析**：`MobileDshApp` 新增 `subagentParent` 状态；`LaunchedEffect(selectedSession id/origin/parentSessionId, loading)` 对 `origin=="subagent"` 且 `parentSessionId` 非空的会话，先在已加载 `sessions` 查找，找不到则 IO 调 `loadSessions(includeSubagents=true)` 查找；`mobileSessionParentTitle` 对空标题/标题等于 id 的父会话回退「父会话」；硬件返回键在子会话且有父会话时先返回父会话，否则回首页。
+  - **聊天页 UI**：`NativeMobileChatScreen` 新增 `subagentParentTitle` 与 `onOpenSubagentParent`；当 `session.origin == "subagent"` 时在顶栏下方显示一条可点击面包屑（users 图标 +「子智能体 · 来自「父会话名」」+ 右侧「返回父会话」），点击父会话经 `selectSession` 切换并关闭抽屉/右栏/Jobs；父会话尚未解析时显示静态「子智能体会话」不可点。
+  - **测试/验证**：`NativeAgentTeamTest` 新增 1 项（`mobileSessionParentTitle` 正常/空标题/标题等于 id 回退父会话）；全量 Android **262 项**单测、Roborazzi verify、assembleDebug、comments check、`git diff --check` 通过；既有 golden 无变化；Rust 未改。
+  - **限制/后续**：仅单级来源面包屑 + 返回父会话，未实现 Web 的同级切换器/完整祖先链下拉；依赖 `origin=="subagent"` 与 `parentSessionId`（从通知打开的孤儿子会话若摘要无 parent 则不显示返回）；父会话若不在根会话列表会额外拉一次全量会话；子会话仍无继续对话专门 UI、Stop 专用入口、耗时/tokens 统计；面包屑未做 Compose 交互测试，未在 live Host/真机用真实子会话验证。
 - **改动审查 diff 词级高亮（2026-12-21，feat/diff-word-highlight）**：在既有整行红绿底 + 语法着色之上，为删除/新增配对行叠加词级差异背景，补齐 review 体验。
   - **算法**：新增 `NativeDiffWordHighlight.kt`：`diffWordTokens` 按连续空白/词字符/标点切分（可无损还原）；`wordDiffRanges(oldText,newText)` 先剥离公共前后缀，再对中间 token 做 LCS DP（中间乘积超过 250k 时退化为整段中间均变化），忽略纯空白变化，合并相邻/重叠字符区间；`collectWordHighlights(entries, split)` 对 unified 的连续 Del/Add 块按顺序配对（遇 context/HunkHeader 刷新）、对 split 的 `SplitRow` 左 Del/右 Add 配对；`applyDiffWordHighlights(base,text,ranges,background)` 在原有语法 `AnnotatedString` 上叠加 `SpanStyle(background=...)` 背景，保留前景语法色与文本。
   - **UI**：`NativeChangesReview` 的 `ChangesDiffView` 按 entries/split 计算 `DiffWordHighlights` 并传入 `DiffLazyList`；`UnifiedDiffRow` 按 Add/Del 行取 new/old 行区间，`SplitDiffCell` 取对应侧区间，以半透明 success/error 背景（深色 0.40/0.42、浅色 0.28）绘制；整行底色、行号、复制文本、diff 解析与分栏/换行/语法高亮逻辑保持不变。

@@ -138,6 +138,8 @@ internal fun NativeMobileChatScreen(
     onSessionForked: (String) -> Unit = {},
     busyEnter: String = "queue",
     showCodeDiff: Boolean = true,
+    subagentParentTitle: String = "",
+    onOpenSubagentParent: (() -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
     val context = LocalContext.current
@@ -1097,6 +1099,35 @@ internal fun NativeMobileChatScreen(
             }
             MobIconButton(R.drawable.lucide_ic_ellipsis, "更多操作", { menuOpen = true }, tint = p.textSecondary, size = 36.dp, iconSize = 18.dp)
             MobIconButton(R.drawable.lucide_ic_panel_right, "打开右侧边栏", onOpenRightPanel, tint = p.textSecondary, size = 36.dp, iconSize = 18.dp)
+        }
+
+        // 子智能体会话：显示来源面包屑，点击返回父会话（对齐 Web 子会话面包屑的最小移动端形态）。
+        if (session.origin == "subagent") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 4.dp)
+                    .heightIn(min = 32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.layer2)
+                    .border(1.dp, p.borderL2, RoundedCornerShape(10.dp))
+                    .clickable(enabled = onOpenSubagentParent != null) { onOpenSubagentParent?.invoke() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(painterResource(R.drawable.lucide_ic_users), contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "子智能体" + (if (subagentParentTitle.isNotBlank()) " · 来自「$subagentParentTitle」" else "会话"),
+                    color = p.textSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onOpenSubagentParent != null) {
+                    Text("返回父会话", color = p.accent, fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+            }
         }
 
         // ── 对话内容区（轨迹视图已按用户要求移除，不再保留空 tab 栏）──────
