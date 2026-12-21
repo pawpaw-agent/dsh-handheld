@@ -30,6 +30,10 @@ import java.util.Locale
  */
 internal object NativeFileStore {
     const val SHARED_DIR = "shared"
+
+    /** 对齐 Web sessionLogZipFilename：会话导出 ZIP 的显示文件名。 */
+    fun sessionExportZipName(sessionId: String): String =
+        "dsh-session-" + sessionId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".zip"
     const val DOWNLOAD_DIR_NAME = "DSH Handheld"
     const val DOWNLOAD_RELATIVE_PATH = "Download/DSH Handheld"
     private const val MAX_NAME_LENGTH = 96

@@ -397,6 +397,18 @@ class NativeClientActivity : ComponentActivity() {
             c.downloadFile(abs, version, destPath, maxBytes)
         }
 
+    /** 通过 Host /api/session.markdown 读取当前会话 Markdown（含 8MB 上限）。 */
+    fun fetchSessionMarkdown(sessionId: String): String = authed { c ->
+        val route = "/api/session.markdown?sessionId=" + java.net.URLEncoder.encode(sessionId, "UTF-8")
+        c.fetchRouteText(route, 8L * 1024 * 1024)
+    }
+
+    /** 通过 Host /api/session.export 下载当前会话树 ZIP 到 destPath（最多 128MB）。 */
+    fun downloadSessionExport(sessionId: String, destPath: String): String = authed { c ->
+        val route = "/api/session.export?sessionId=" + java.net.URLEncoder.encode(sessionId, "UTF-8") + "&includeDescendants=true"
+        c.downloadRoute(route, destPath, 128L * 1024 * 1024)
+    }
+
     /** 读取工作区文件文本的一页。 */
     fun readWorkspaceText(sessionId: String, path: String, offset: Int = 1, limit: Int = 4000): String =
         authed { c -> c.workspaceFilesRead(sessionId, path, offset, limit) }
