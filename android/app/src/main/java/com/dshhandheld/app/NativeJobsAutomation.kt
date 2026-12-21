@@ -1925,6 +1925,10 @@ internal data class ScheduleHistoryPage(
     val unavailable: Boolean,
 )
 
+/** 运行记录 prompt 超过阈值才显示展开/收起，避免短 prompt 占控件。 */
+internal fun scheduleHistoryPromptCanExpand(prompt: String?, maxChars: Int = 90): Boolean =
+    prompt.orEmpty().trim().length > maxChars
+
 internal fun parseScheduleHistoryPage(obj: JSONObject?): ScheduleHistoryPage {
     val arr = obj?.optJSONArray("records") ?: JSONArray()
     val records = ArrayList<NativeScheduleHistoryRecord>(arr.length())
@@ -2727,7 +2731,7 @@ private fun AutoTaskDetail(
                         val obj = call.value as? JSONObject
                         when (obj?.optString("code").orEmpty()) {
                             "schedule_not_found" -> historyMoreError = "任务已不可用，可能已被删除"
-                            "delivery_cursor_not_found" -> historyMoreError = "记录游标已失效，请重新打开运行记录后重试"
+                            "delivery_cursor_not_found" -> historyMoreError = "记录游标已失效，请点击「刷新」后重试"
                             else -> {
                                 val page = parseScheduleHistoryPage(obj)
                                 historyRecords = appendScheduleHistory(historyRecords.orEmpty(), page.records)
@@ -3111,6 +3115,24 @@ private fun AutoTaskDetail(
                                 }
                                 itemsIndexed(historyRecords.orEmpty()) { _, record ->
                                     AutoHistoryCard(record = record, nowMillis = clockNow, onOpenSession = onOpenSession)
+                                }
+                                item(key = "records-refresh") {
+                                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            Modifier.height(36.dp).clip(RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !historyLoading && !historyLoadingMore) { historyReload++ }
+                                                .padding(horizontal = 14.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                if (historyLoading) "正在刷新…" else "刷新",
+                                                color = if (historyLoading) p.textTertiary else p.accent,
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        }
+                                    }
                                 }
                                 if (historyNextBefore != null || historyMoreError != null) {
                                     item(key = "records-more") {
@@ -3740,15 +3762,29 @@ private fun AutoHistoryCard(record: NativeScheduleHistoryRecord, nowMillis: Long
             lineHeight = 18.sp,
         )
         if (!record.prompt.isNullOrBlank()) {
+            var promptExpanded by remember(record) { mutableStateOf(false) }
+            val canExpand = scheduleHistoryPromptCanExpand(record.prompt)
             Spacer(Modifier.height(8.dp))
             Text(
                 record.prompt,
                 color = p.textSecondary,
                 fontSize = 13.sp,
                 lineHeight = 20.sp,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = if (promptExpanded) Int.MAX_VALUE else 3,
+                overflow = if (promptExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
+            if (canExpand) {
+                Text(
+                    if (promptExpanded) "收起" else "展开",
+                    color = p.accent,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(top = 2.dp).clip(RoundedCornerShape(6.dp))
+                        .clickable { promptExpanded = !promptExpanded }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {

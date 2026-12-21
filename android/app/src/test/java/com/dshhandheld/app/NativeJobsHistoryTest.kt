@@ -63,5 +63,9 @@ class NativeJobsHistoryTest {
         assertEquals("清除任务失败，请稍后重试", bare.error)
         assertTrue(parseScheduleDeleteInactiveEnvelope("not-json").error != null)
         assertTrue(parseScheduleDeleteInactiveEnvelope("").error != null)
+        assertFalse(scheduleHistoryPromptCanExpand(null))
+        assertFalse(scheduleHistoryPromptCanExpand("  short prompt  "))
+        assertTrue(scheduleHistoryPromptCanExpand("x".repeat(91)))
+        assertFalse(scheduleHistoryPromptCanExpand("y".repeat(90)))
     }
 }
