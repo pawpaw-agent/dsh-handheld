@@ -425,7 +425,8 @@ internal fun CsvPreviewBody(
 
 private fun htmlSafelist(): Safelist = Safelist()
     .addTags("h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "strong", "b", "em", "i", "u", "s",
-        "code", "pre", "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "div", "span", "img")
+        "code", "pre", "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "div", "span", "img",
+        "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption")
     // 链接仅允许 http/https/mailto；图片允许 http/https 与相对工作区路径（不加载 CSS/JS/iframe）。
     .addAttributes("a", "href")
     .addAttributes("img", "src", "alt")
@@ -442,6 +443,7 @@ internal fun sanitizeHtmlPreview(html: String): Element? = runCatching {
     val clean = Jsoup.clean(html, htmlSafelist())
     val body = Jsoup.parseBodyFragment(clean).body()
     if (css.isNotBlank()) applyHtmlStyleSheet(body, css)
+    inheritHtmlStyles(body)
     body
 }.getOrNull()
 

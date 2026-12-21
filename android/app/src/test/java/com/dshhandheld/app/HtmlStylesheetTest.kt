@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,7 +16,7 @@ class HtmlStylesheetTest {
             p.note { font-weight: bold; }
             #lead { color: green; text-align: center; }
             .note, #other { font-style: italic; }
-            div > p, a:hover, @media screen { p { color: red; } }
+            div + p, a:hover, @media screen { p { color: red; } }
             </style></head><body>
             <p id="lead" class="note" style="color: red;">Hi</p>
             <p class="note">Other</p>
@@ -43,7 +44,7 @@ class HtmlStylesheetTest {
         assertEquals(0xFFFFFF00.toInt(), other.background)
         assertNull(other.align)
 
-        // 不支持的选择器（子代/伪类/@media）不生效；无匹配元素保持无 style。
+        // 不支持的选择器（兄弟/伪类/@media）不生效；无匹配元素保持无 style。
         assertTrue(body.selectFirst("span")!!.attr("style").isEmpty())
         assertEquals("No style", body.selectFirst("span")!!.text())
     }
@@ -51,11 +52,13 @@ class HtmlStylesheetTest {
     @Test
     fun parsesSupportedSelectorsAndIgnoresUnsafeDeclarations() {
         val rules = parseHtmlStyleSheet(
-            """ .a.b, #id, p.note { color:red; } p > span, a:hover, @media print { color: blue; } .bad[title] { color: green; } """,
+            """ .a.b, #id, p.note { color:red; } p > span { font-weight: bold; } a:hover { color: blue; } .bad[title] { color: green; } @media print { p { color: pink; } } """,
         )
-        assertEquals(1, rules.size)
+        assertEquals(2, rules.size)
         assertEquals(listOf(20, 100, 11), rules[0].selectors.map { it.specificity })
         assertEquals("color:red", rules[0].declarations)
+        assertEquals(listOf(2), rules[1].selectors.map { it.specificity })
+        assertEquals("font-weight: bold", rules[1].declarations)
 
         val body = sanitizeHtmlPreview(
             "<style>p { background-image:url(javascript:alert(1)); color: expression(alert(1)); font-weight:bold; text-align:center; }</style><p>Safe</p>",
@@ -66,5 +69,67 @@ class HtmlStylesheetTest {
         assertTrue(style.bold)
         assertEquals("center", style.align)
         assertEquals("Safe", body.selectFirst("p")!!.text())
+    }
+
+    @Test
+    fun matchesDescendantAndChildCombinators() {
+        val body = sanitizeHtmlPreview(
+            """<style>
+            div p { color: red; }
+            div > p { font-weight: bold; }
+            .outer .inner { background-color: yellow; }
+            .outer > section p { font-style: italic; }
+            </style>
+            <div class="outer">
+              <p class="inner">Direct</p>
+              <section><p class="inner">Deep</p></section>
+            </div>""",
+        )!!
+        val paragraphs = body.select("p")
+        assertEquals(2, paragraphs.size)
+        val direct = parseHtmlStyleAttribute(paragraphs[0].attr("style"))
+        assertEquals(0xFFFF0000.toInt(), direct.color)
+        assertTrue(direct.bold)
+        assertFalse(direct.italic)
+        assertEquals(0xFFFFFF00.toInt(), direct.background)
+
+        val deep = parseHtmlStyleAttribute(paragraphs[1].attr("style"))
+        assertEquals(0xFFFF0000.toInt(), deep.color)
+        assertFalse(deep.bold)
+        assertTrue(deep.italic)
+        assertEquals(0xFFFFFF00.toInt(), deep.background)
+
+        // 兄弟/伪类/属性/前导或尾随组合器都忽略。
+        assertTrue(
+            parseHtmlStyleSheet(
+                "a + b { color:red; } a ~ b { color:red; } > p { color:red; } p > { color:red; } p:hover { color:red; } .bad[title] { color:red; }",
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun inheritsTextStylesButNotBackground() {
+        val body = sanitizeHtmlPreview(
+            """<style>.box { color: red; font-weight: bold; text-align: center; background-color: yellow; }</style>
+            <div class="box"><p>Child</p><p style="color: blue">Blue</p></div>""",
+        )!!
+        val box = parseHtmlStyleAttribute(body.selectFirst("div")!!.attr("style"))
+        assertEquals(0xFFFF0000.toInt(), box.color)
+        assertEquals(0xFFFFFF00.toInt(), box.background)
+        assertTrue(box.bold)
+        assertEquals("center", box.align)
+
+        val paragraphs = body.select("p")
+        val inherited = parseHtmlStyleAttribute(paragraphs[0].attr("style"))
+        assertEquals(0xFFFF0000.toInt(), inherited.color)
+        assertTrue(inherited.bold)
+        assertEquals("center", inherited.align)
+        assertNull(inherited.background)
+
+        val overridden = parseHtmlStyleAttribute(paragraphs[1].attr("style"))
+        assertEquals(0xFF0000FF.toInt(), overridden.color)
+        assertTrue(overridden.bold)
+        assertEquals("center", overridden.align)
+        assertNull(overridden.background)
     }
 }
