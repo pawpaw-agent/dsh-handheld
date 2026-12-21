@@ -6,9 +6,10 @@ import java.util.Locale
 /*
  * HTML 预览的安全样式表子集（无 JS/CSS 引擎）：
  *  - 选择器：标签 / .class / #id 连写复合，以及后代（空格）、直接子代（>）、相邻兄弟（+）、通用兄弟（~）组合；
- *    支持结构伪类 :first-child / :last-child / :only-child / :empty；
+ *    支持结构伪类 :first-child / :last-child / :only-child / :empty 与 :first-of-type / :last-of-type / :only-of-type，
+ *    以及函数伪类 :nth-child() / :nth-last-child() / :nth-of-type() / :nth-last-of-type()、简单 :not(...)（仅简单复合选择器，可逗号列表）；
  *    支持属性选择器 [attr]、[attr=value]、[attr~=value]、[attr|=value]、[attr^=value]、[attr$=value]、[attr*=value] 与 i/s 大小写标志；
- *  - 不支持其他伪类（含函数伪类）、通配符（*）、属性选择器中的未支持操作符与 @media 等 at-rule；
+ *  - 不支持其他伪类（如 :hover / :has）、通配符（*）、属性选择器中的未支持操作符与 @media 等 at-rule；
  *  - 声明文本仅由 parseHtmlStyleAttribute 消费白名单属性（颜色/背景/粗斜体/下划线/删除线/对齐），
  *    其余声明保留在 style 属性中但不执行（url()/expression()/var() 均被忽略）；
  *  - 级联：按 specificity 升序、同权重按出现顺序拼接（伪类按 class 计 10 分）；原有内联 style 最后覆盖；
@@ -23,11 +24,46 @@ internal data class HtmlCssAttribute(
     val caseInsensitive: Boolean = false,
 )
 
+internal data class HtmlCssPseudo(
+    val name: String,
+    val argument: String = "",
+    val inner: List<HtmlCssCompound> = emptyList(),
+)
+
+/** 解析 nth-child/nth-last-child/nth-of-type/nth-last-of-type 参数：odd/even/N/An+B；返回 (a,b) 表示 a*n+b。 */
+internal fun parseHtmlCssNthFormula(raw: String): Pair<Int, Int>? {
+    val s = raw.lowercase(Locale.ROOT).replace(Regex("\\s+"), "")
+    if (s.isEmpty()) return null
+    when (s) {
+        "odd" -> return 2 to 1
+        "even" -> return 2 to 0
+    }
+    if (Regex("^[+-]?\\d+$").matches(s)) return 0 to (s.toIntOrNull() ?: return null)
+    val match = Regex("^([+-]?\\d*)n(?:([+-]\\d+))?$").matchEntire(s) ?: return null
+    val a = when (match.groupValues[1]) {
+        "", "+" -> 1
+        "-" -> -1
+        else -> match.groupValues[1].toIntOrNull() ?: return null
+    }
+    val b = match.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+    return a to b
+}
+
+/** 1-based 位置是否满足 a*n+b（n>=0 整数）公式。 */
+internal fun matchesHtmlCssNth(position: Int, formula: Pair<Int, Int>): Boolean {
+    if (position <= 0) return false
+    val (a, b) = formula
+    if (a == 0) return position == b
+    val diff = position - b
+    if (diff % a != 0) return false
+    return diff / a >= 0
+}
+
 internal data class HtmlCssCompound(
     val tag: String?,
     val id: String?,
     val classes: List<String>,
-    val pseudos: List<String> = emptyList(),
+    val pseudos: List<HtmlCssPseudo> = emptyList(),
     val attributes: List<HtmlCssAttribute> = emptyList(),
 ) {
     fun matches(element: Element): Boolean {
@@ -62,13 +98,24 @@ internal data class HtmlCssCompound(
 
     private fun matchesPseudos(element: Element): Boolean {
         val parent = element.parent()
+        val siblings = parent?.children().orEmpty()
         val index = element.elementSiblingIndex()
+        val typeIndex = siblings.take(index).count { it.tagName().equals(element.tagName(), ignoreCase = true) }
+        val typeSize = siblings.count { it.tagName().equals(element.tagName(), ignoreCase = true) }
         return pseudos.all { pseudo ->
-            when (pseudo) {
+            when (pseudo.name) {
                 "first-child" -> index == 0
-                "last-child" -> parent != null && index == parent.children().size - 1
-                "only-child" -> parent != null && parent.children().size == 1
+                "last-child" -> parent != null && index == siblings.size - 1
+                "only-child" -> parent != null && siblings.size == 1
                 "empty" -> element.children().isEmpty() && element.text().isEmpty()
+                "first-of-type" -> typeIndex == 0
+                "last-of-type" -> typeSize > 0 && typeIndex == typeSize - 1
+                "only-of-type" -> typeSize == 1
+                "nth-child" -> parseHtmlCssNthFormula(pseudo.argument)?.let { matchesHtmlCssNth(index + 1, it) } ?: false
+                "nth-last-child" -> parseHtmlCssNthFormula(pseudo.argument)?.let { matchesHtmlCssNth(siblings.size - index, it) } ?: false
+                "nth-of-type" -> parseHtmlCssNthFormula(pseudo.argument)?.let { matchesHtmlCssNth(typeIndex + 1, it) } ?: false
+                "nth-last-of-type" -> parseHtmlCssNthFormula(pseudo.argument)?.let { matchesHtmlCssNth(typeSize - typeIndex, it) } ?: false
+                "not" -> pseudo.inner.none { it.matches(element) }
                 else -> false
             }
         }
@@ -151,8 +198,6 @@ internal data class HtmlCssRule(
     val order: Int,
 )
 
-private val HTML_CSS_SUPPORTED_PSEUDOS = setOf("first-child", "last-child", "only-child", "empty")
-
 private fun unescapeCssAttributeValue(raw: String): String = Regex("""\\(.)""").replace(raw) { it.groupValues[1] }
 
 private fun parseHtmlCssAttribute(raw: String): HtmlCssAttribute? {
@@ -174,14 +219,122 @@ private fun parseHtmlCssAttribute(raw: String): HtmlCssAttribute? {
     )
 }
 
-private fun parseHtmlCssCompound(token: String): HtmlCssCompound? {
+private val HTML_CSS_SIMPLE_PSEUDOS = setOf(
+    "first-child", "last-child", "only-child", "empty",
+    "first-of-type", "last-of-type", "only-of-type",
+)
+
+private fun splitCssTopLevelCommas(raw: String): List<String>? {
+    val parts = ArrayList<String>()
+    var depth = 0
+    var brackets = 0
+    var quote: Char? = null
+    var start = 0
+    for (i in raw.indices) {
+        val ch = raw[i]
+        if (quote != null) {
+            if (ch == quote && raw.getOrNull(i - 1) != '\\') quote = null
+            continue
+        }
+        when (ch) {
+            '"', '\'' -> quote = ch
+            '(' -> depth++
+            ')' -> {
+                depth--
+                if (depth < 0) return null
+            }
+            '[' -> brackets++
+            ']' -> if (brackets > 0) brackets--
+            ',' -> if (depth == 0 && brackets == 0) {
+                parts += raw.substring(start, i)
+                start = i + 1
+            }
+        }
+    }
+    if (depth != 0 || brackets != 0 || quote != null) return null
+    parts += raw.substring(start)
+    return parts
+}
+
+private fun parseHtmlCssPseudoList(text: String, allowNot: Boolean): List<HtmlCssPseudo>? {
+    if (text.isEmpty()) return emptyList()
+    val out = ArrayList<HtmlCssPseudo>()
+    var i = 0
+    while (i < text.length) {
+        if (text[i] != ':') return null
+        i++
+        val start = i
+        while (i < text.length && (text[i].isLetterOrDigit() || text[i] == '-')) i++
+        val name = text.substring(start, i).lowercase(Locale.ROOT)
+        if (name.isEmpty()) return null
+        if (i < text.length && text[i] == '(') {
+            var depth = 0
+            var j = i
+            var quote: Char? = null
+            while (j < text.length) {
+                val c = text[j]
+                if (quote != null) {
+                    if (c == quote && text.getOrNull(j - 1) != '\\') quote = null
+                } else if (c == '"' || c == '\'') {
+                    quote = c
+                } else if (c == '(') {
+                    depth++
+                } else if (c == ')') {
+                    depth--
+                    if (depth == 0) break
+                }
+                j++
+            }
+            if (j >= text.length || depth != 0) return null
+            val arg = text.substring(i + 1, j).trim()
+            when (name) {
+                "not" -> {
+                    if (!allowNot) return null
+                    val pieces = splitCssTopLevelCommas(arg) ?: return null
+                    if (pieces.isEmpty()) return null
+                    val inner = pieces.map { piece ->
+                        val trimmed = piece.trim()
+                        if (trimmed.isEmpty()) return null
+                        parseHtmlCssCompound(trimmed, allowNot = false) ?: return null
+                    }
+                    out += HtmlCssPseudo(name = "not", inner = inner)
+                }
+                "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type" -> {
+                    if (parseHtmlCssNthFormula(arg) == null) return null
+                    out += HtmlCssPseudo(name = name, argument = arg)
+                }
+                else -> return null
+            }
+            i = j + 1
+        } else {
+            if (name !in HTML_CSS_SIMPLE_PSEUDOS) return null
+            out += HtmlCssPseudo(name = name)
+        }
+    }
+    return out
+}
+
+private fun parseHtmlCssCompound(token: String, allowNot: Boolean = true): HtmlCssCompound? {
     if (token.isEmpty()) return null
     val attributes = ArrayList<HtmlCssAttribute>()
     val rest = StringBuilder()
+    var parenDepth = 0
     var i = 0
     while (i < token.length) {
         val ch = token[i]
-        if (ch == '[') {
+        if (ch == '(') {
+            parenDepth++
+            rest.append(ch)
+            i++
+            continue
+        }
+        if (ch == ')') {
+            if (parenDepth > 0) parenDepth--
+            rest.append(ch)
+            i++
+            continue
+        }
+        if (ch == '[' && parenDepth == 0) {
             var j = i + 1
             var quote: Char? = null
             while (j < token.length) {
@@ -204,10 +357,10 @@ private fun parseHtmlCssCompound(token: String): HtmlCssCompound? {
         i++
     }
     val baseToken = rest.toString()
-    val pseudos = Regex(""":([A-Za-z][A-Za-z0-9-]*)""").findAll(baseToken).map { it.groupValues[1] }.toList()
-    if (pseudos.any { it !in HTML_CSS_SUPPORTED_PSEUDOS }) return null
-    val base = Regex(""":[A-Za-z][A-Za-z0-9-]*""").replace(baseToken, "")
-    if (base.contains(':')) return null
+    val colon = baseToken.indexOf(':')
+    val base = if (colon >= 0) baseToken.substring(0, colon) else baseToken
+    val pseudoText = if (colon >= 0) baseToken.substring(colon) else ""
+    val pseudos = parseHtmlCssPseudoList(pseudoText, allowNot) ?: return null
     val tag: String?
     val classes: List<String>
     val id: String?
@@ -228,7 +381,7 @@ private fun parseHtmlCssCompound(token: String): HtmlCssCompound? {
 private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
     val text = raw.trim()
     if (text.isEmpty()) return null
-    if (text.any { it == '(' || it == ')' || it == '@' }) return null
+    if (text.any { it == '@' }) return null
     val parts = ArrayList<HtmlCssPart>()
     var pendingCombinator: String? = null
     var i = 0
@@ -243,6 +396,7 @@ private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
         }
         val start = i
         var bracketDepth = 0
+        var parenDepth = 0
         var quote: Char? = null
         while (i < text.length) {
             val ch = text[i]
@@ -266,7 +420,17 @@ private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
                 i++
                 continue
             }
-            if (bracketDepth == 0 && (ch.isWhitespace() || ch == '>' || ch == '+' || ch == '~')) break
+            if (ch == '(') {
+                parenDepth++
+                i++
+                continue
+            }
+            if (ch == ')') {
+                if (parenDepth > 0) parenDepth--
+                i++
+                continue
+            }
+            if (bracketDepth == 0 && parenDepth == 0 && (ch.isWhitespace() || ch == '>' || ch == '+' || ch == '~')) break
             i++
         }
         val compound = parseHtmlCssCompound(text.substring(start, i)) ?: return null
@@ -335,7 +499,8 @@ internal fun parseHtmlStyleSheet(css: String): List<HtmlCssRule> {
         val selectorText = match.groupValues[1].trim()
         val declarations = match.groupValues[2].trim().trimEnd(';').trim()
         if (selectorText.isEmpty() || declarations.isEmpty()) return@forEach
-        val selectors = selectorText.split(',').mapNotNull { parseHtmlCssSelector(it) }
+        val pieces = splitCssTopLevelCommas(selectorText) ?: return@forEach
+        val selectors = pieces.mapNotNull { parseHtmlCssSelector(it) }
         if (selectors.isEmpty()) return@forEach
         rules += HtmlCssRule(selectors = selectors, declarations = declarations, order = order++)
     }

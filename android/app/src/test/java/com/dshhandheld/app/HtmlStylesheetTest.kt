@@ -342,4 +342,69 @@ class HtmlStylesheetTest {
         assertTrue(blank.italic)
         assertNull(blank.color)
     }
+
+    @Test
+    fun supportsNthNegationAndOfTypePseudos() {
+        assertEquals(2 to 1, parseHtmlCssNthFormula("odd"))
+        assertEquals(2 to 0, parseHtmlCssNthFormula("even"))
+        assertEquals(0 to 3, parseHtmlCssNthFormula(" 3 "))
+        assertEquals(2 to 0, parseHtmlCssNthFormula("2n"))
+        assertEquals(2 to 1, parseHtmlCssNthFormula("2n+1"))
+        assertEquals(2 to -1, parseHtmlCssNthFormula("2n-1"))
+        assertEquals(-1 to 3, parseHtmlCssNthFormula("-n+3"))
+        assertEquals(1 to 0, parseHtmlCssNthFormula("n"))
+        assertNull(parseHtmlCssNthFormula("bad"))
+        assertNull(parseHtmlCssNthFormula("2n+x"))
+        assertTrue(matchesHtmlCssNth(1, 2 to 1))
+        assertTrue(matchesHtmlCssNth(3, 2 to 1))
+        assertFalse(matchesHtmlCssNth(2, 2 to 1))
+        assertTrue(matchesHtmlCssNth(3, 0 to 3))
+        assertFalse(matchesHtmlCssNth(4, 0 to 3))
+        assertTrue(matchesHtmlCssNth(1, -1 to 3))
+        assertTrue(matchesHtmlCssNth(3, -1 to 3))
+        assertFalse(matchesHtmlCssNth(4, -1 to 3))
+        assertFalse(matchesHtmlCssNth(0, 2 to 0))
+        val body = sanitizeHtmlPreview(
+            """<style>
+            ul > li:nth-child(2n+1) { color: red; }
+            li:nth-child(2n) { font-weight: bold; }
+            li:not(.skip) { font-style: italic; }
+            p:not(.note):first-of-type { color: blue; }
+            p.note:last-of-type { background-color: yellow; }
+            .box > span:nth-of-type(2n) { color: green; }
+            li:nth-child(2n+1) { color: red; }
+            </style>
+            <ul><li id="l1">1</li><li id="l2" class="skip">2</li><li id="l3">3</li><li id="l4">4</li></ul>
+            <div class="box"><p id="p1">First</p><p id="p2" class="note">Note</p></div>
+            <div class="box"><span id="s1">S1</span><span id="s2">S2</span></div>""",
+        )!!
+        val l1 = parseHtmlStyleAttribute(body.selectFirst("#l1")!!.attr("style"))
+        assertEquals(0xFFFF0000.toInt(), l1.color)
+        assertFalse(l1.bold)
+        assertTrue(l1.italic)
+        val l2 = parseHtmlStyleAttribute(body.selectFirst("#l2")!!.attr("style"))
+        assertNull(l2.color)
+        assertTrue(l2.bold)
+        assertFalse(l2.italic)
+        val l3 = parseHtmlStyleAttribute(body.selectFirst("#l3")!!.attr("style"))
+        assertEquals(0xFFFF0000.toInt(), l3.color)
+        assertFalse(l3.bold)
+        assertTrue(l3.italic)
+        val l4 = parseHtmlStyleAttribute(body.selectFirst("#l4")!!.attr("style"))
+        assertNull(l4.color)
+        assertTrue(l4.bold)
+        assertTrue(l4.italic)
+        val p1 = parseHtmlStyleAttribute(body.selectFirst("#p1")!!.attr("style"))
+        assertEquals(0xFF0000FF.toInt(), p1.color)
+        assertNull(p1.background)
+        val p2 = parseHtmlStyleAttribute(body.selectFirst("#p2")!!.attr("style"))
+        assertNull(p2.color)
+        assertEquals(0xFFFFFF00.toInt(), p2.background)
+        assertNull(parseHtmlStyleAttribute(body.selectFirst("#s1")!!.attr("style")).color)
+        assertEquals(0xFF008000.toInt(), parseHtmlStyleAttribute(body.selectFirst("#s2")!!.attr("style")).color)
+        val rules = parseHtmlStyleSheet("li:nth-child(2n+1) { color: red; } :not(.x) { color: blue; }")
+        assertEquals(2, rules.size)
+        assertEquals(listOf(11), rules[0].selectors.map { it.specificity })
+        assertEquals(listOf(10), rules[1].selectors.map { it.specificity })
+    }
 }
