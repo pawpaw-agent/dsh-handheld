@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -438,11 +439,11 @@ private fun htmlSafelist(): Safelist = Safelist()
     .preserveRelativeLinks(true)
 
 /** Jsoup 白名单净化后的 HTML body；<style> 块先抽取并计算安全样式表子集，脚本/事件属性/外部资源标签仍被移除。 */
-internal fun sanitizeHtmlPreview(html: String): Element? = runCatching {
+internal fun sanitizeHtmlPreview(html: String, viewportWidthPx: Int = 400): Element? = runCatching {
     val css = Jsoup.parse(html).select("style").joinToString("\n") { it.data() }
     val clean = Jsoup.clean(html, htmlSafelist())
     val body = Jsoup.parseBodyFragment(clean).body()
-    if (css.isNotBlank()) applyHtmlStyleSheet(body, css)
+    if (css.isNotBlank()) applyHtmlStyleSheet(body, css, viewportWidthPx)
     inheritHtmlStyles(body)
     body
 }.getOrNull()
@@ -460,7 +461,8 @@ internal fun HtmlPreviewBody(
     val p = LocalDshPalette.current
     val uriHandler = LocalUriHandler.current
     val onOpenUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
-    val body = remember(html) { sanitizeHtmlPreview(html) }
+    val viewportWidthPx = (LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(1)
+    val body = remember(html, viewportWidthPx) { sanitizeHtmlPreview(html, viewportWidthPx) }
     val vertical = rememberScrollState()
     Column(modifier.fillMaxSize().verticalScroll(vertical).padding(horizontal = 16.dp, vertical = 12.dp)) {
         if (body == null) {
