@@ -226,6 +226,66 @@ class NativeSpreadsheetModelTest {
         return out.toByteArray()
     }
 
+    private fun borderStylesFixture(): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            put(zip, "xl/workbook.xml", """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Lines" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            put(zip, "xl/_rels/workbook.xml.rels", """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            put(zip, "xl/styles.xml", """<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><borders count="3">
+                <border/>
+                <border>
+                    <left style="double"><color rgb="FF445566"/></left>
+                    <right style="dashed"><color rgb="FF223344"/></right>
+                    <top style="medium"><color rgb="FF112233"/></top>
+                    <bottom style="dotted"><color rgb="FF334455"/></bottom>
+                </border>
+                <border>
+                    <left style="mediumDashed"><color rgb="FF8899AA"/></left>
+                    <right style="dashDot"><color rgb="FF667788"/></right>
+                    <top style="thick"><color rgb="FF556677"/></top>
+                    <bottom style="hair"><color rgb="FF778899"/></bottom>
+                </border>
+            </borders>
+            <cellXfs count="3">
+                <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+                <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1"/>
+                <xf numFmtId="0" fontId="0" fillId="0" borderId="2" applyBorder="1"/>
+            </cellXfs></styleSheet>""")
+            put(zip, "xl/worksheets/sheet1.xml", """<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Mixed</t></is></c><c r="B1" s="2" t="inlineStr"><is><t>More</t></is></c></row></sheetData></worksheet>""")
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun parsesBorderLineStylesAndDashPatterns() {
+        val result = parseXlsx(borderStylesFixture()) as XlsxParseResult.Ok
+        val row = result.workbook.sheets[0].rows[0]
+        val mixed = row[0]
+        assertEquals(0xFF112233.toInt(), mixed.borderTop)
+        assertEquals(0xFF223344.toInt(), mixed.borderRight)
+        assertEquals(0xFF334455.toInt(), mixed.borderBottom)
+        assertEquals(0xFF445566.toInt(), mixed.borderLeft)
+        assertEquals(SpreadsheetBorderStyle.Medium, mixed.borderTopStyle)
+        assertEquals(SpreadsheetBorderStyle.Dashed, mixed.borderRightStyle)
+        assertEquals(SpreadsheetBorderStyle.Dotted, mixed.borderBottomStyle)
+        assertEquals(SpreadsheetBorderStyle.Double, mixed.borderLeftStyle)
+
+        val more = row[1]
+        assertEquals(0xFF556677.toInt(), more.borderTop)
+        assertEquals(0xFF667788.toInt(), more.borderRight)
+        assertEquals(0xFF778899.toInt(), more.borderBottom)
+        assertEquals(0xFF8899AA.toInt(), more.borderLeft)
+        assertEquals(SpreadsheetBorderStyle.Thick, more.borderTopStyle)
+        assertEquals(SpreadsheetBorderStyle.Dashed, more.borderRightStyle)
+        assertEquals(SpreadsheetBorderStyle.Thin, more.borderBottomStyle)
+        assertEquals(SpreadsheetBorderStyle.Dashed, more.borderLeftStyle)
+
+        assertEquals(floatArrayOf(6f, 4f).toList(), spreadsheetBorderDashPattern(SpreadsheetBorderStyle.Dashed)?.toList())
+        assertEquals(floatArrayOf(2f, 3f).toList(), spreadsheetBorderDashPattern(SpreadsheetBorderStyle.Dotted)?.toList())
+        assertNull(spreadsheetBorderDashPattern(SpreadsheetBorderStyle.Thin))
+        assertNull(spreadsheetBorderDashPattern(SpreadsheetBorderStyle.Double))
+    }
+
     @Test
     fun appliesConditionalFormattingRulesWithPriorityAndText() {
         val result = parseXlsx(conditionalFixture()) as XlsxParseResult.Ok

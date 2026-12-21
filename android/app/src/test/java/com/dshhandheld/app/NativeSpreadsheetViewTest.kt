@@ -141,6 +141,34 @@ class NativeSpreadsheetViewTest {
     }
 
     @Test
+    fun styledBordersStillRenderCellContent() {
+        val workbook = SpreadsheetWorkbook(
+            sheets = listOf(
+                SpreadsheetSheet(
+                    name = "Lines",
+                    rows = listOf(
+                        listOf(
+                            SpreadsheetCell(
+                                "Styled",
+                                borderTop = 0xFF112233.toInt(),
+                                borderTopStyle = SpreadsheetBorderStyle.Medium,
+                                borderRight = 0xFF223344.toInt(),
+                                borderRightStyle = SpreadsheetBorderStyle.Dashed,
+                                borderBottom = 0xFF334455.toInt(),
+                                borderBottomStyle = SpreadsheetBorderStyle.Dotted,
+                                borderLeft = 0xFF445566.toInt(),
+                                borderLeftStyle = SpreadsheetBorderStyle.Double,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        show { SpreadsheetPreviewBody(workbook) }
+        composeRule.waitUntil(5_000) { hasText("Styled") }
+    }
+
+    @Test
     fun iconSetHidesValueWhenShowValueDisabledAndShowsGlyph() {
         val workbook = SpreadsheetWorkbook(
             sheets = listOf(
