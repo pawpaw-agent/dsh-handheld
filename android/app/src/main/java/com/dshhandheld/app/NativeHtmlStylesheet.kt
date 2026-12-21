@@ -1,21 +1,23 @@
 package com.dshhandheld.app
 
 import org.jsoup.nodes.Element
+import java.util.Locale
 
 /*
  * HTML 预览的安全样式表子集（无 JS/CSS 引擎）：
- *  - 只解析 <style> 中的简单选择器：标签 / .class / #id / tag.class#id（多个 class 可连写）；
- *  - 不支持后代/子代/兄弟/伪类/属性选择器与 @media 等 at-rule；
- *  - 声明文本仅由现有 parseHtmlStyleAttribute 消费白名单属性（颜色/背景/粗斜体/下划线/删除线/对齐），
+ *  - 选择器：标签 / .class / #id 连写复合，以及后代（空格）与直接子代（>）组合；
+ *  - 不支持兄弟（+ ~）、伪类（:）、属性（[]）、通配符（*）与 @media 等 at-rule；
+ *  - 声明文本仅由 parseHtmlStyleAttribute 消费白名单属性（颜色/背景/粗斜体/下划线/删除线/对齐），
  *    其余声明保留在 style 属性中但不执行（url()/expression()/var() 均被忽略）；
- *  - 级联按规范从低到高应用：tag < class < id；同权重按样式表出现顺序；元素原有内联 style 最后覆盖。
+ *  - 级联：按 specificity 升序、同权重按出现顺序拼接；原有内联 style 最后覆盖；
+ *  - 继承：父级有效样式中的 color / font-weight / font-style / text-decoration / text-align 下传到子元素
+ *    （background 不继承；子级自身声明覆盖继承值）。
  */
 
-internal data class HtmlCssSelector(
+internal data class HtmlCssCompound(
     val tag: String?,
     val id: String?,
     val classes: List<String>,
-    val specificity: Int,
 ) {
     fun matches(element: Element): Boolean {
         if (tag != null && element.tagName().lowercase() != tag) return false
@@ -23,6 +25,49 @@ internal data class HtmlCssSelector(
         if (classes.isNotEmpty()) {
             val present = element.classNames()
             if (!classes.all { it in present }) return false
+        }
+        return true
+    }
+
+    val specificity: Int
+        get() = (if (id != null) 100 else 0) + classes.size * 10 + (if (tag != null) 1 else 0)
+}
+
+/** combinatorFromPrev: null（首个复合选择器）、" "（后代）或 ">"（直接子代）。 */
+internal data class HtmlCssPart(
+    val compound: HtmlCssCompound,
+    val combinatorFromPrev: String?,
+)
+
+internal data class HtmlCssSelector(
+    val parts: List<HtmlCssPart>,
+    val specificity: Int,
+) {
+    fun matches(element: Element): Boolean {
+        if (parts.isEmpty()) return false
+        if (!parts.last().compound.matches(element)) return false
+        var current: Element = element
+        var index = parts.lastIndex - 1
+        while (index >= 0) {
+            val combinator = parts[index + 1].combinatorFromPrev
+            if (combinator == ">") {
+                val parent = current.parent() ?: return false
+                if (!parts[index].compound.matches(parent)) return false
+                current = parent
+            } else {
+                var ancestor: Element? = current.parent()
+                var found: Element? = null
+                while (ancestor != null) {
+                    if (parts[index].compound.matches(ancestor)) {
+                        found = ancestor
+                        break
+                    }
+                    ancestor = ancestor.parent()
+                }
+                if (found == null) return false
+                current = found
+            }
+            index--
         }
         return true
     }
@@ -34,17 +79,46 @@ internal data class HtmlCssRule(
     val order: Int,
 )
 
-private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
-    val text = raw.trim()
-    if (text.isEmpty()) return null
-    if (text.any { it.isWhitespace() || it in ">+~[:()@*\"'\\" }) return null
-    val match = Regex("""^([A-Za-z][A-Za-z0-9-]*)?((?:\.[A-Za-z0-9_-]+)*)((?:#[A-Za-z0-9_-]+)*)$""").matchEntire(text) ?: return null
+private fun parseHtmlCssCompound(token: String): HtmlCssCompound? {
+    if (token.isEmpty()) return null
+    val match = Regex("""^([A-Za-z][A-Za-z0-9-]*)?((?:\.[A-Za-z0-9_-]+)*)((?:#[A-Za-z0-9_-]+)*)$""").matchEntire(token) ?: return null
     val tag = match.groupValues[1].lowercase().takeIf { it.isNotEmpty() }
     val classes = Regex("""\.[A-Za-z0-9_-]+""").findAll(match.groupValues[2]).map { it.value.substring(1) }.toList()
     val id = Regex("""#[A-Za-z0-9_-]+""").findAll(match.groupValues[3]).map { it.value.substring(1) }.lastOrNull()
     if (tag == null && classes.isEmpty() && id == null) return null
-    val specificity = (if (id != null) 100 else 0) + classes.size * 10 + (if (tag != null) 1 else 0)
-    return HtmlCssSelector(tag = tag, id = id, classes = classes, specificity = specificity)
+    return HtmlCssCompound(tag = tag, id = id, classes = classes)
+}
+
+private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    if (text.any { it in "+~[:()@*\"'\\" }) return null
+    val parts = ArrayList<HtmlCssPart>()
+    var pendingCombinator: String? = null
+    var i = 0
+    while (i < text.length) {
+        while (i < text.length && text[i].isWhitespace()) i++
+        if (i >= text.length) break
+        if (text[i] == '>') {
+            if (parts.isEmpty() || pendingCombinator == ">") return null
+            pendingCombinator = ">"
+            i++
+            continue
+        }
+        val start = i
+        while (i < text.length && !text[i].isWhitespace() && text[i] != '>') i++
+        val compound = parseHtmlCssCompound(text.substring(start, i)) ?: return null
+        if (parts.isEmpty()) {
+            if (pendingCombinator != null) return null
+            parts += HtmlCssPart(compound = compound, combinatorFromPrev = null)
+        } else {
+            val combinator = if (pendingCombinator == ">") ">" else " "
+            parts += HtmlCssPart(compound = compound, combinatorFromPrev = combinator)
+            pendingCombinator = null
+        }
+    }
+    if (pendingCombinator != null || parts.isEmpty()) return null
+    return HtmlCssSelector(parts = parts, specificity = parts.sumOf { it.compound.specificity })
 }
 
 /** 跳过 @media/@supports/@font-face 等 at-rule 整块与注释，避免其内部规则被误当成普通规则。 */
@@ -111,7 +185,7 @@ internal fun parseHtmlStyleSheet(css: String): List<HtmlCssRule> {
 internal fun applyHtmlStyleSheet(body: Element, css: String) {
     val rules = parseHtmlStyleSheet(css)
     if (rules.isEmpty()) return
-    for (element in body.select("*")) {
+    for (element in body.allElements) {
         val matched = ArrayList<Pair<Int, HtmlCssRule>>()
         rules.forEach { rule ->
             val best = rule.selectors.filter { it.matches(element) }.maxOfOrNull { it.specificity }
@@ -124,4 +198,41 @@ internal fun applyHtmlStyleSheet(body: Element, css: String) {
         val existing = element.attr("style").trim()
         element.attr("style", if (existing.isEmpty()) declarations else declarations + "; " + existing)
     }
+}
+
+private fun cssColorHex(color: Int): String {
+    val rgb = color and 0xFFFFFF
+    return "#" + String.format(Locale.ROOT, "%06X", rgb)
+}
+
+private fun inheritedCssDeclarations(parent: HtmlInlineStyle): String {
+    val out = ArrayList<String>()
+    parent.color?.let { out += "color: " + cssColorHex(it) }
+    parent.align?.let { out += "text-align: $it" }
+    if (parent.bold) out += "font-weight: bold"
+    if (parent.italic) out += "font-style: italic"
+    if (parent.underline || parent.strikeThrough) {
+        val decorations = ArrayList<String>()
+        if (parent.underline) decorations += "underline"
+        if (parent.strikeThrough) decorations += "line-through"
+        out += "text-decoration: " + decorations.joinToString(" ")
+    }
+    return out.joinToString("; ")
+}
+
+/** 把父级有效文本样式继承到子元素（background 不继承），子元素自身声明仍排在后面覆盖。 */
+internal fun inheritHtmlStyles(body: Element) {
+    for (child in body.children()) inheritHtmlStyleTree(child)
+}
+
+private fun inheritHtmlStyleTree(element: Element) {
+    val parent = element.parent()
+    if (parent != null) {
+        val inherited = inheritedCssDeclarations(parseHtmlStyleAttribute(parent.attr("style")))
+        if (inherited.isNotEmpty()) {
+            val existing = element.attr("style").trim()
+            element.attr("style", if (existing.isEmpty()) inherited else inherited + "; " + existing)
+        }
+    }
+    for (child in element.children()) inheritHtmlStyleTree(child)
 }
