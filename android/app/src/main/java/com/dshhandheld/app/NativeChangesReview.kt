@@ -588,6 +588,7 @@ internal fun ChangesDiffView(
                     new = mapHighlightedLines(newSide, newHighlighted),
                 )
             }
+            val wordHighlights = remember(entries, split) { collectWordHighlights(entries, split) }
             val maxChars = remember(entries) {
                 entries.maxOfOrNull { entry ->
                     when (entry) {
@@ -613,11 +614,11 @@ internal fun ChangesDiffView(
                 val neededWidth = diffNeededWidth(maxChars, digits, split)
                 val contentWidth = if (neededWidth > maxWidth) neededWidth else maxWidth
                 if (wrap) {
-                    DiffLazyList(entries, split, wrap = true, numberWidth, highlights, Modifier.fillMaxSize())
+                    DiffLazyList(entries, split, wrap = true, numberWidth, highlights, wordHighlights, Modifier.fillMaxSize())
                 } else {
                     val horizontal = rememberScrollState()
                     Box(Modifier.fillMaxSize().horizontalScroll(horizontal)) {
-                        DiffLazyList(entries, split, wrap = false, numberWidth, highlights, Modifier.width(contentWidth).fillMaxHeight())
+                        DiffLazyList(entries, split, wrap = false, numberWidth, highlights, wordHighlights, Modifier.width(contentWidth).fillMaxHeight())
                     }
                 }
             }
@@ -638,6 +639,7 @@ private fun DiffLazyList(
     wrap: Boolean,
     numberWidth: Dp,
     highlights: DiffHighlights,
+    wordHighlights: DiffWordHighlights,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
@@ -675,16 +677,21 @@ private fun DiffLazyList(
                     } else {
                         entry.row.oldLine?.let { highlights.old[it] }
                     }
-                    UnifiedDiffRow(entry.row, wrap, numberWidth, highlight)
+                    val wordRanges = when (entry.row.kind) {
+                        DiffLineKind.Add -> entry.row.newLine?.let { wordHighlights.new[it] }
+                        DiffLineKind.Del -> entry.row.oldLine?.let { wordHighlights.old[it] }
+                        DiffLineKind.Context -> null
+                    }
+                    UnifiedDiffRow(entry.row, wrap, numberWidth, highlight, wordRanges)
                 }
-                is DiffEntry.Split -> if (split) SplitDiffRow(entry.row, wrap, numberWidth, highlights)
+                is DiffEntry.Split -> if (split) SplitDiffRow(entry.row, wrap, numberWidth, highlights, wordHighlights)
             }
         }
     }
 }
 
 @Composable
-private fun UnifiedDiffRow(row: DiffRow, wrap: Boolean, numberWidth: Dp, highlight: AnnotatedString?) {
+private fun UnifiedDiffRow(row: DiffRow, wrap: Boolean, numberWidth: Dp, highlight: AnnotatedString?, wordRanges: List<IntRange>?) {
     val p = LocalDshPalette.current
     val lineBg = when (row.kind) {
         DiffLineKind.Add -> p.success.copy(alpha = if (p.dark) 0.18f else 0.10f)
@@ -741,20 +748,27 @@ private fun UnifiedDiffRow(row: DiffRow, wrap: Boolean, numberWidth: Dp, highlig
             modifier = Modifier.width(14.dp),
         )
         SelectionContainer(Modifier.weight(1f)) {
-            Text(highlight ?: AnnotatedString(row.text), style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
+            val wordBg = when (row.kind) {
+                DiffLineKind.Add -> p.success.copy(alpha = if (p.dark) 0.40f else 0.28f)
+                DiffLineKind.Del -> p.error.copy(alpha = if (p.dark) 0.42f else 0.28f)
+                DiffLineKind.Context -> Color.Transparent
+            }
+            Text(applyDiffWordHighlights(highlight, row.text, wordRanges, wordBg), style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
         }
     }
 }
 
 @Composable
-private fun SplitDiffRow(row: SplitRow, wrap: Boolean, numberWidth: Dp, highlights: DiffHighlights) {
+private fun SplitDiffRow(row: SplitRow, wrap: Boolean, numberWidth: Dp, highlights: DiffHighlights, wordHighlights: DiffWordHighlights) {
     val p = LocalDshPalette.current
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         val left = row.left
-        SplitDiffCell(left, wrap, numberWidth, highlight = left?.let { highlights.old[it.no] }, modifier = Modifier.weight(1f))
+        val leftWordRanges = if (left?.kind == DiffLineKind.Del) left?.let { wordHighlights.old[it.no] } else null
+        SplitDiffCell(left, wrap, numberWidth, highlight = left?.let { highlights.old[it.no] }, wordRanges = leftWordRanges, modifier = Modifier.weight(1f))
         Box(Modifier.width(1.dp).fillMaxHeight().background(p.borderL2))
         val right = row.right
-        SplitDiffCell(right, wrap, numberWidth, highlight = right?.let { highlights.new[it.no] }, modifier = Modifier.weight(1f))
+        val rightWordRanges = if (right?.kind == DiffLineKind.Add) right?.let { wordHighlights.new[it.no] } else null
+        SplitDiffCell(right, wrap, numberWidth, highlight = right?.let { highlights.new[it.no] }, wordRanges = rightWordRanges, modifier = Modifier.weight(1f))
     }
 }
 
@@ -764,6 +778,7 @@ private fun SplitDiffCell(
     wrap: Boolean,
     numberWidth: Dp,
     highlight: AnnotatedString?,
+    wordRanges: List<IntRange>? = null,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
@@ -816,7 +831,12 @@ private fun SplitDiffCell(
             modifier = Modifier.width(12.dp),
         )
         SelectionContainer(Modifier.weight(1f)) {
-            Text(highlight ?: AnnotatedString(cell.text), style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
+            val wordBg = when (cell.kind) {
+                DiffLineKind.Add -> p.success.copy(alpha = if (p.dark) 0.40f else 0.28f)
+                DiffLineKind.Del -> p.error.copy(alpha = if (p.dark) 0.42f else 0.28f)
+                DiffLineKind.Context -> Color.Transparent
+            }
+            Text(applyDiffWordHighlights(highlight, cell.text, wordRanges, wordBg), style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
         }
     }
 }
