@@ -430,15 +430,19 @@ private fun htmlSafelist(): Safelist = Safelist()
     .addAttributes("a", "href")
     .addAttributes("img", "src", "alt")
     // style 属性保留给安全内联样式解析器（仅颜色/背景色/粗斜体/下划线/删除线/文本对齐）；不执行 CSS/JS。
-    .addAttributes(":all", "style")
+    // class/id 仅用于安全样式表子集匹配（无 JS/CSS 引擎，不参与脚本或 DOM 查询逻辑）。
+    .addAttributes(":all", "style", "class", "id")
     .addProtocols("a", "href", "http", "https", "mailto")
     .addProtocols("img", "src", "http", "https")
     .preserveRelativeLinks(true)
 
-/** Jsoup 白名单净化后的 HTML body（保留安全图片 src/alt 与链接协议，去掉脚本/样式/事件属性/外部资源标签）。 */
+/** Jsoup 白名单净化后的 HTML body；<style> 块先抽取并计算安全样式表子集，脚本/事件属性/外部资源标签仍被移除。 */
 internal fun sanitizeHtmlPreview(html: String): Element? = runCatching {
+    val css = Jsoup.parse(html).select("style").joinToString("\n") { it.data() }
     val clean = Jsoup.clean(html, htmlSafelist())
-    Jsoup.parseBodyFragment(clean).body()
+    val body = Jsoup.parseBodyFragment(clean).body()
+    if (css.isNotBlank()) applyHtmlStyleSheet(body, css)
+    body
 }.getOrNull()
 
 @Composable
