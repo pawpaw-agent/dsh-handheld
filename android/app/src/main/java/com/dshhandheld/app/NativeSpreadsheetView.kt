@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -202,6 +203,21 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                             val error = cell?.error == true
                             val defaultBg = if ((if (merge != null) merge.rowStart else rowIndex) % 2 == 1) p.bgBase else p.bgBase.copy(alpha = 0.6f)
                             val fill = if (covered) null else cell?.fillColor?.let { Color(it) }
+                            val icon = if (!covered && cell?.iconSet != null) {
+                                spreadsheetIconVisual(cell.iconSet, cell.iconSetLevel, cell.iconSetCount)
+                            } else {
+                                null
+                            }
+                            val showText = !covered && text.isNotEmpty() && cell?.dataBarShowValue != false &&
+                                (cell?.iconSet == null || cell.iconSetShowValue)
+                            val valueColor = when {
+                                error -> p.error
+                                cell?.textColor != null -> Color(cell.textColor)
+                                else -> p.textPrimary
+                            }
+                            val valueWeight = if (cell?.bold == true) FontWeight.SemiBold else FontWeight.Normal
+                            val valueStyle = if (cell?.italic == true) FontStyle.Italic else FontStyle.Normal
+                            val valueMaxLines = if (rowHeight >= 56.dp) 3 else 2
                             val alignment = when (cell?.align) {
                                 SpreadsheetAlign.Left -> Alignment.CenterStart
                                 SpreadsheetAlign.Center -> Alignment.Center
@@ -251,20 +267,48 @@ private fun SpreadsheetTable(sheet: SpreadsheetSheet, modifier: Modifier = Modif
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                                 contentAlignment = alignment,
                             ) {
-                                if (!covered && text.isNotEmpty() && cell?.dataBarShowValue != false) {
+                                if (icon != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = when (alignment) {
+                                            Alignment.CenterStart -> Arrangement.Start
+                                            Alignment.Center -> Arrangement.Center
+                                            else -> Arrangement.End
+                                        },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = icon.glyph,
+                                            color = Color(icon.color),
+                                            fontSize = 13.sp,
+                                            lineHeight = 17.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (showText) {
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(
+                                                text = text,
+                                                color = valueColor,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp,
+                                                fontWeight = valueWeight,
+                                                fontStyle = valueStyle,
+                                                textAlign = TextAlign.Start,
+                                                maxLines = valueMaxLines,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                } else if (showText) {
                                     Text(
                                         text = text,
-                                        color = when {
-                                            error -> p.error
-                                            cell?.textColor != null -> Color(cell.textColor)
-                                            else -> p.textPrimary
-                                        },
+                                        color = valueColor,
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp,
-                                        fontWeight = if (cell?.bold == true) FontWeight.SemiBold else FontWeight.Normal,
-                                        fontStyle = if (cell?.italic == true) FontStyle.Italic else FontStyle.Normal,
+                                        fontWeight = valueWeight,
+                                        fontStyle = valueStyle,
                                         textAlign = textAlign,
-                                        maxLines = if (rowHeight >= 56.dp) 3 else 2,
+                                        maxLines = valueMaxLines,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }

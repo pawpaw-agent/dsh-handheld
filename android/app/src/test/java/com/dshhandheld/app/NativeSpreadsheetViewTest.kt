@@ -141,6 +141,43 @@ class NativeSpreadsheetViewTest {
     }
 
     @Test
+    fun iconSetHidesValueWhenShowValueDisabledAndShowsGlyph() {
+        val workbook = SpreadsheetWorkbook(
+            sheets = listOf(
+                SpreadsheetSheet(
+                    name = "Icons",
+                    rows = listOf(
+                        listOf(
+                            SpreadsheetCell(
+                                "42",
+                                numeric = true,
+                                iconSet = "3Arrows",
+                                iconSetLevel = 2,
+                                iconSetCount = 3,
+                                iconSetShowValue = false,
+                            ),
+                            SpreadsheetCell(
+                                "77",
+                                numeric = true,
+                                iconSet = "3Arrows",
+                                iconSetLevel = 0,
+                                iconSetCount = 3,
+                                iconSetShowValue = true,
+                            ),
+                        ),
+                    ),
+                    columnWidths = listOf(12f, 12f),
+                ),
+            ),
+        )
+        show { SpreadsheetPreviewBody(workbook) }
+        composeRule.waitUntil(5_000) { hasText("↑") }
+        assertFalse(hasText("42"))
+        assertTrue(hasText("77"))
+        assertTrue(hasText("↓"))
+    }
+
+    @Test
     fun truncatedNoticeAppears() {
         show { SpreadsheetPreviewBody(workbook(truncated = true)) }
         composeRule.waitUntil(5_000) { hasText("Hello") }

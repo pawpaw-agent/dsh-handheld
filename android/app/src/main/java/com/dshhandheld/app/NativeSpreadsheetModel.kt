@@ -35,6 +35,11 @@ internal data class SpreadsheetCell(
     val dataBarFraction: Float? = null,
     val dataBarColor: Int? = null,
     val dataBarShowValue: Boolean = true,
+    /** 条件格式图标集：图标集名称、命中的级别（0 起）、图标总数与是否保留原值。 */
+    val iconSet: String? = null,
+    val iconSetLevel: Int = 0,
+    val iconSetCount: Int = 3,
+    val iconSetShowValue: Boolean = true,
 )
 
 /** 合并单元格区域（0 起，含首尾）；仅水平合并能在网格里真正跨列，垂直合并内容保留在左上角。 */
@@ -350,6 +355,16 @@ private data class XlsxColorScaleStop(
 
 private data class XlsxDataBarStop(val type: String, val value: Double?)
 
+private data class XlsxIconSetStop(val type: String, val value: Double?)
+
+private data class XlsxIconSetSpec(
+    val name: String,
+    val count: Int,
+    val stops: List<XlsxIconSetStop>,
+    val showValue: Boolean,
+    val reverse: Boolean,
+)
+
 private data class XlsxDataBarSpec(
     val color: Int,
     val stops: List<XlsxDataBarStop>,
@@ -369,6 +384,7 @@ private data class XlsxConditionalRule(
     val text: String,
     val colorStops: List<XlsxColorScaleStop> = emptyList(),
     val dataBar: XlsxDataBarSpec? = null,
+    val iconSet: XlsxIconSetSpec? = null,
 )
 
 private fun parseCellRef(ref: String): CellRef? {
@@ -422,6 +438,10 @@ private fun parseConditionalRules(
             }
             if (type == "databar") {
                 parseDataBarRule(ruleElement, ranges, theme)?.let { rules += it }
+                return@forEach
+            }
+            if (type == "iconset") {
+                parseIconSetRule(ruleElement, ranges)?.let { rules += it }
                 return@forEach
             }
             if (type != "cellis" && type !in textTypes && type !in blankTypes) return@forEach
@@ -523,6 +543,48 @@ private fun parseDataBarRule(
     )
 }
 
+private val KNOWN_ICON_SETS = listOf(
+    "3Arrows", "3ArrowsGray", "3Flags", "3TrafficLights1", "3TrafficLights2",
+    "3Signs", "3Symbols", "3Symbols2", "4Arrows", "4ArrowsGray", "4RedToBlack",
+    "4Rating", "4TrafficLights", "5Arrows", "5ArrowsGray", "5Rating", "5Quarters",
+).associateBy { it.lowercase(Locale.ROOT) }
+
+private fun parseIconSetRule(
+    ruleElement: Element,
+    ranges: List<SpreadsheetRange>,
+): XlsxConditionalRule? {
+    val iconElement = directChildren(ruleElement, "iconSet").firstOrNull() ?: return null
+    val rawName = attr(iconElement, "iconSet")?.trim().orEmpty().ifEmpty { "3TrafficLights1" }
+    val name = KNOWN_ICON_SETS[rawName.lowercase(Locale.ROOT)] ?: return null
+    val count = name.firstOrNull()?.digitToIntOrNull() ?: return null
+    val cfvos = directChildren(iconElement, "cfvo")
+    if (cfvos.size != count) return null
+    val stops = ArrayList<XlsxIconSetStop>(count)
+    for (cfvo in cfvos) {
+        val stopType = attr(cfvo, "type")?.lowercase(Locale.ROOT).orEmpty()
+        if (stopType !in setOf("min", "max", "num", "percent", "percentile", "formula")) return null
+        val value = attr(cfvo, "val")?.toDoubleOrNull()
+        if (stopType != "min" && stopType != "max" && value == null) return null
+        stops += XlsxIconSetStop(stopType, if (stopType == "min" || stopType == "max") null else value)
+    }
+    val showValueRaw = attr(iconElement, "showValue")?.lowercase(Locale.ROOT)
+    val showValue = showValueRaw != "0" && showValueRaw != "false"
+    val reverseRaw = attr(iconElement, "reverse")?.lowercase(Locale.ROOT)
+    val reverse = reverseRaw == "1" || reverseRaw == "true"
+    val priority = attr(ruleElement, "priority")?.toIntOrNull() ?: Int.MAX_VALUE
+    return XlsxConditionalRule(
+        ranges = ranges,
+        dxf = null,
+        priority = priority,
+        type = "iconset",
+        operator = "",
+        formula1 = "",
+        formula2 = "",
+        text = "",
+        iconSet = XlsxIconSetSpec(name, count, stops, showValue, reverse),
+    )
+}
+
 /** 条件格式公式里的常量：数字或带引号字符串；单元格引用/函数/布尔表达式返回 null（不支持）。 */
 private fun conditionalFormulaText(formula: String): String? {
     val value = formula.trim()
@@ -607,6 +669,11 @@ private fun applyConditionalFormatting(
             for (range in rule.ranges) applyDataBar(dataBar, range, out, rawValues)
             continue
         }
+        if (rule.type == "iconset") {
+            val iconSet = rule.iconSet ?: continue
+            for (range in rule.ranges) applyIconSet(iconSet, range, out, rawValues)
+            continue
+        }
         val dxf = rule.dxf ?: continue
         for (range in rule.ranges) {
             for (rowIndex in range.rowStart..range.rowEnd) {
@@ -671,6 +738,60 @@ private fun applyDataBar(
             )
         }
     }
+}
+
+private fun applyIconSet(
+    iconSet: XlsxIconSetSpec,
+    range: SpreadsheetRange,
+    rows: MutableList<MutableList<SpreadsheetCell>>,
+    rawValues: Map<Pair<Int, Int>, Double>,
+) {
+    val values = ArrayList<Double>()
+    for (rowIndex in range.rowStart..range.rowEnd) {
+        for (colIndex in range.colStart..range.colEnd) {
+            rawValues[rowIndex to colIndex]?.let { values.add(it) }
+        }
+    }
+    if (values.isEmpty()) return
+    val minimum = values.minOrNull() ?: return
+    val maximum = values.maxOrNull() ?: return
+    val sorted = values.sorted()
+    val thresholds = ArrayList<Double>(iconSet.stops.size)
+    for (stop in iconSet.stops) {
+        thresholds += when (stop.type) {
+            "min" -> minimum
+            "max" -> maximum
+            "num", "formula" -> stop.value ?: return
+            "percent" -> minimum + (maximum - minimum) * (stop.value ?: return) / 100.0
+            "percentile" -> percentileOf(sorted, stop.value ?: return)
+            else -> return
+        }
+    }
+    val sortedThresholds = thresholds.sorted()
+    for (rowIndex in range.rowStart..range.rowEnd) {
+        val row = rows.getOrNull(rowIndex) ?: continue
+        for (colIndex in range.colStart..range.colEnd) {
+            val value = rawValues[rowIndex to colIndex] ?: continue
+            val cell = row.getOrNull(colIndex) ?: continue
+            val rawLevel = iconSetLevelFor(value, sortedThresholds).coerceIn(0, iconSet.count - 1)
+            val level = if (iconSet.reverse) iconSet.count - 1 - rawLevel else rawLevel
+            row[colIndex] = cell.copy(
+                iconSet = iconSet.name,
+                iconSetLevel = level.coerceIn(0, iconSet.count - 1),
+                iconSetCount = iconSet.count,
+                iconSetShowValue = iconSet.showValue,
+            )
+        }
+    }
+}
+
+/** 图标集阈值判定：取满足 value >= threshold 的最后一个阈值下标（0 起）。 */
+internal fun iconSetLevelFor(value: Double, thresholds: List<Double>): Int {
+    var level = 0
+    for (index in thresholds.indices) {
+        if (value >= thresholds[index]) level = index else break
+    }
+    return level
 }
 
 private fun applyColorScale(
@@ -784,6 +905,55 @@ private data class XlsxStyleCell(
 )
 
 private data class XlsxBorders(val top: Int?, val right: Int?, val bottom: Int?, val left: Int?)
+
+
+internal data class SpreadsheetIconVisual(val glyph: String, val color: Int)
+
+/** 图标集的可视化映射：按集合类型选符号，按级别映射红/黄/绿（灰色集与 3TrafficLights2 特判）。 */
+internal fun spreadsheetIconVisual(iconSet: String, level: Int, count: Int): SpreadsheetIconVisual {
+    val total = count.coerceAtLeast(1)
+    val index = level.coerceIn(0, total - 1)
+    val name = iconSet.trim()
+    val gray = name.contains("Gray") || name == "4RedToBlack"
+    val glyphs: List<String> = when {
+        name.endsWith("Rating") -> List(total) { "★" }
+        name == "5Quarters" -> List(total) { "●" }
+        name == "3Flags" -> listOf("⚑", "⚑", "⚑")
+        name.contains("Arrows") -> when (total) {
+            3 -> listOf("↓", "→", "↑")
+            4 -> listOf("↓", "←", "→", "↑")
+            else -> listOf("↓", "↘", "→", "↗", "↑")
+        }
+        name.contains("TrafficLights") -> List(total) { "●" }
+        name.contains("Symbols") || name.contains("Signs") -> listOf("×", "!", "✓")
+        else -> List(total) { "●" }
+    }
+    val glyph = glyphs.getOrElse(index) { glyphs.lastOrNull() ?: "●" }
+    val color = when {
+        gray -> {
+            val grayColors = listOf(0xFF9E9E9E, 0xFF8A8A8A, 0xFF757575, 0xFF616161, 0xFF424242)
+            grayColors[index.coerceAtMost(grayColors.size - 1)].toInt()
+        }
+        name == "3TrafficLights2" -> {
+            listOf(0xFF00A050, 0xFFBF9000, 0xFFC00000).getOrElse(index) { 0xFF00A050 }.toInt()
+        }
+        name == "3TrafficLights1" -> {
+            listOf(0xFFC00000, 0xFFBF9000, 0xFF00A050).getOrElse(index) { 0xFFC00000 }.toInt()
+        }
+        else -> severityColor(index, total)
+    }
+    return SpreadsheetIconVisual(glyph, color)
+}
+
+private fun severityColor(level: Int, count: Int): Int {
+    if (count <= 1) return 0xFF00A050.toInt()
+    val ratio = level.toDouble() / (count - 1)
+    return when {
+        ratio < 0.34 -> 0xFFC00000.toInt()
+        ratio < 0.67 -> 0xFFBF9000.toInt()
+        else -> 0xFF00A050.toInt()
+    }
+}
 
 private data class XlsxDxfStyle(val fillColor: Int?, val textColor: Int?, val bold: Boolean?)
 
