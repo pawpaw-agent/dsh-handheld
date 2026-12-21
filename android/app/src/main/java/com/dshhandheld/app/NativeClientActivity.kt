@@ -557,6 +557,45 @@ class NativeClientActivity : ComponentActivity() {
     fun updateQueueItem(sessionId: String, itemId: String, actionJson: String): String =
         authed { c -> c.updateQueueItem(sessionId, itemId, actionJson) }
 
+    private fun goalRefJson(goalId: String, revision: Long): JSONObject =
+        JSONObject().put("id", goalId).put("revision", revision)
+
+    fun goalGet(sessionId: String): String = authed { c ->
+        c.rpcEnvelope("goals/get", JSONObject().put("agentId", sessionId).toString())
+    }
+
+    fun goalEdit(sessionId: String, goalId: String, revision: Long, objective: String): String = authed { c ->
+        val args = JSONObject()
+            .put("agentId", sessionId)
+            .put("ref", goalRefJson(goalId, revision))
+            .put("request", JSONObject().put("objective", objective))
+        c.rpcEnvelope("goals/edit", args.toString())
+    }
+
+    fun goalPause(sessionId: String, goalId: String, revision: Long): String = authed { c ->
+        val args = JSONObject().put("agentId", sessionId).put("ref", goalRefJson(goalId, revision))
+        c.rpcEnvelope("goals/pause", args.toString())
+    }
+
+    fun goalResume(sessionId: String, goalId: String, revision: Long): String = authed { c ->
+        val args = JSONObject().put("agentId", sessionId).put("ref", goalRefJson(goalId, revision))
+        c.rpcEnvelope("goals/resume", args.toString())
+    }
+
+    fun goalClear(sessionId: String, goalId: String, revision: Long): String = authed { c ->
+        val args = JSONObject().put("agentId", sessionId).put("ref", goalRefJson(goalId, revision))
+        c.rpcEnvelope("goals/clear", args.toString())
+    }
+
+    fun loadSessionProjections(sessionId: String): JSONObject? = authed { c ->
+        runCatching { JSONObject(c.sessionProjections(sessionId)) }.getOrNull()
+    }
+
+    fun agentTeamSetEnabled(sessionId: String, enabled: Boolean): String = authed { c ->
+        val args = JSONObject().put("agentId", sessionId).put("enabled", enabled)
+        c.rpcEnvelope("agentTeams/setEnabled", args.toString())
+    }
+
     /** 读取会话当前 inbox projection（排队/待插话对账兜底）；不可用返回 null。 */
     fun loadSessionInbox(sessionId: String): JSONObject? = authed { c ->
         c.sessionInbox(sessionId)?.let { raw -> runCatching { JSONObject(raw) }.getOrNull() }
