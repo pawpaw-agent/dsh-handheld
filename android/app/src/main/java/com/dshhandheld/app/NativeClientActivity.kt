@@ -576,11 +576,13 @@ class NativeClientActivity : ComponentActivity() {
         c.rpcEnvelope("goals/get", JSONObject().put("agentId", sessionId).toString())
     }
 
-    fun goalEdit(sessionId: String, goalId: String, revision: Long, objective: String): String = authed { c ->
+    fun goalEdit(sessionId: String, goalId: String, revision: Long, objective: String, maxGoalRounds: Int? = null): String = authed { c ->
+        val request = JSONObject().put("objective", objective)
+        if (maxGoalRounds != null) request.put("maxGoalRounds", maxGoalRounds)
         val args = JSONObject()
             .put("agentId", sessionId)
             .put("ref", goalRefJson(goalId, revision))
-            .put("request", JSONObject().put("objective", objective))
+            .put("request", request)
         c.rpcEnvelope("goals/edit", args.toString())
     }
 

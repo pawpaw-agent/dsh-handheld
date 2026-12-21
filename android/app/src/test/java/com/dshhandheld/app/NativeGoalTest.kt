@@ -108,4 +108,20 @@ class NativeGoalTest {
         assertTrue(created.ok)
         assertNull(created.goal)
     }
+
+    @Test
+    fun validatesAndParsesGoalMaxRoundsInput() {
+        assertNull(goalMaxRoundsInputError(""))
+        assertNull(goalMaxRoundsInputError("   "))
+        assertNull(goalMaxRoundsInputError(" 256 "))
+        assertEquals("轮次上限需为不小于 1 的整数。", goalMaxRoundsInputError("0"))
+        assertEquals("轮次上限需为不小于 1 的整数。", goalMaxRoundsInputError("-3"))
+        assertEquals("轮次上限需为不小于 1 的整数。", goalMaxRoundsInputError("abc"))
+        assertEquals("轮次上限需为不小于 1 的整数。", goalMaxRoundsInputError("1.5"))
+        assertEquals("轮次上限需为不小于 1 的整数。", goalMaxRoundsInputError("999999999999999999999"))
+        assertNull(parseGoalMaxRoundsInput(""))
+        assertEquals(256, parseGoalMaxRoundsInput(" 256 "))
+        assertNull(parseGoalMaxRoundsInput("0"))
+        assertNull(parseGoalMaxRoundsInput("abc"))
+    }
 }
