@@ -12,6 +12,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -4443,6 +4445,11 @@ private fun CustomProviderAddOverlay(
     var errors by remember(editingRow?.provider) { mutableStateOf(CustomProviderErrors()) }
     var failure by remember(editingRow?.provider) { mutableStateOf<String?>(null) }
     var busy by remember(editingRow?.provider) { mutableStateOf(false) }
+    var discoveredModels by remember(editingRow?.provider) { mutableStateOf<List<DiscoveredModel>?>(null) }
+    var discoverOpen by remember(editingRow?.provider) { mutableStateOf(false) }
+    var discoverSelected by remember(editingRow?.provider) { mutableStateOf<Set<String>>(emptySet()) }
+    var discoverSearch by remember(editingRow?.provider) { mutableStateOf("") }
+    var discoverLoading by remember(editingRow?.provider) { mutableStateOf(false) }
 
     BackHandler(onBack = { if (!busy) onDismiss() })
 
@@ -4510,6 +4517,48 @@ private fun CustomProviderAddOverlay(
             } catch (t: Throwable) {
                 busy = false
                 failure = (if (editing) "保存失败：" else "添加失败：") + errorText(t)
+            }
+        }
+    }
+
+    fun fetchModels() {
+        if (busy || discoverLoading) return
+        val base = baseUrl.trim()
+        if (base.isEmpty() || !isHttpUrl(base)) {
+            failure = "请先填写有效的 HTTP/HTTPS API 地址，再获取模型。"
+            return
+        }
+        failure = null
+        discoverLoading = true
+        scope.launch {
+            try {
+                val request = JSONObject().put("baseURL", base).put("api", protocol)
+                editingRow?.let { request.put("provider", it.provider) }
+                if (apiKey.isNotBlank()) request.put("apiKey", apiKey.trim())
+                val result = withContext(Dispatchers.IO) {
+                    rpcIo(
+                        activity,
+                        "llm/discoverModels",
+                        JSONObject().put("settingsNs", CUSTOM_PROVIDER_NAMESPACE).put("request", request),
+                    )
+                }
+                discoverLoading = false
+                val outcome = parseModelDiscoveryEnvelope(result.getOrThrow())
+                if (outcome.errorCode != null || outcome.errorMessage != null) {
+                    failure = "获取模型失败：" + modelDiscoveryErrorMessage(outcome.errorCode, outcome.errorMessage)
+                    return@launch
+                }
+                discoveredModels = outcome.models
+                val existing = parseCustomProviderModelIds(modelsText).toSet()
+                discoverSelected = outcome.models.map { it.id }.filter { it in existing }.toSet()
+                discoverSearch = ""
+                discoverOpen = true
+            } catch (ce: CancellationException) {
+                discoverLoading = false
+                throw ce
+            } catch (t: Throwable) {
+                discoverLoading = false
+                failure = "获取模型失败：" + errorText(t)
             }
         }
     }
@@ -4684,7 +4733,26 @@ private fun CustomProviderAddOverlay(
                         )
 
                         Spacer(Modifier.height(12.dp))
-                        Text("模型 ID（至少一个）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "模型 ID（至少一个）",
+                                color = p.textPrimary,
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SettingsActionButton(
+                                text = if (discoverLoading) "正在询问提供商…" else "获取可用模型",
+                                onClick = { fetchModels() },
+                                primary = false,
+                                enabled = !busy && !discoverLoading,
+                                height = 32.dp,
+                            )
+                        }
                         Spacer(Modifier.height(4.dp))
                         ProviderFormInput(
                             value = modelsText,
@@ -4742,6 +4810,186 @@ private fun CustomProviderAddOverlay(
                     color = p.textTertiary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
+                )
+            }
+        }
+        if (discoverOpen && discoveredModels != null) {
+            DiscoveredModelsSheet(
+                models = discoveredModels.orEmpty(),
+                selected = discoverSelected,
+                onSelectedChange = { discoverSelected = it },
+                search = discoverSearch,
+                onSearchChange = { discoverSearch = it },
+                onDismiss = { discoverOpen = false },
+                onApply = { ids ->
+                    modelsText = ids.joinToString("\n")
+                    errors = errors.copy(models = null)
+                    failure = null
+                    discoverOpen = false
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiscoveredModelsSheet(
+    models: List<DiscoveredModel>,
+    selected: Set<String>,
+    onSelectedChange: (Set<String>) -> Unit,
+    search: String,
+    onSearchChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onApply: (List<String>) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val filtered = remember(models, search) {
+        val q = search.trim()
+        if (q.isEmpty()) models else models.filter { it.id.contains(q, ignoreCase = true) || it.name.orEmpty().contains(q, ignoreCase = true) }
+    }
+    Box(Modifier.fillMaxSize().background(p.scrim).padding(20.dp), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 400.dp).heightIn(max = 580.dp)
+                .clip(RoundedCornerShape(24.dp)).background(p.layer2)
+                .border(1.dp, p.borderL2, RoundedCornerShape(24.dp)).padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("选择模型", color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                SettingsIconButton(
+                    iconRes = R.drawable.lucide_ic_x,
+                    contentDescription = "关闭",
+                    onClick = onDismiss,
+                    tint = p.textSecondary,
+                    size = 32.dp,
+                    iconSize = 18.dp,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text("以下是模型提供商的可用模型，勾选的模型即为模型列表。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+            if (models.isEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text("该提供商没有列出任何模型，请手动添加。", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    SettingsActionButton("关闭", onClick = onDismiss, primary = true, height = 40.dp)
+                }
+                return@Column
+            }
+            Spacer(Modifier.height(10.dp))
+            ProviderFormInput(
+                value = search,
+                onValueChange = onSearchChange,
+                placeholder = "搜索模型",
+                enabled = true,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "全选",
+                    color = p.accent,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                        .clickable { onSelectedChange(selected + filtered.map { it.id }) }
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "取消全选",
+                    color = p.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                        .clickable { onSelectedChange(selected - filtered.map { it.id }.toSet()) }
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                )
+                Spacer(Modifier.weight(1f))
+                Text("已选 " + selected.size + "/" + models.size, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+            Spacer(Modifier.height(4.dp))
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(filtered, key = { it.id }) { model ->
+                    val checked = model.id in selected
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                onSelectedChange(if (checked) selected - model.id else selected + model.id)
+                            }.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(18.dp).clip(RoundedCornerShape(5.dp))
+                                .background(if (checked) p.accent else Color.Transparent)
+                                .border(1.dp, if (checked) p.accent else p.borderL3, RoundedCornerShape(5.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (checked) {
+                                Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.primaryButtonText, modifier = Modifier.size(12.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                model.id,
+                                color = p.textPrimary,
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            model.name?.takeIf { it != model.id }?.let { name ->
+                                Text(name, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        val meta = buildString {
+                            model.contextWindow?.let { append("上下文 ").append(it) }
+                            model.maxTokens?.let {
+                                if (isNotEmpty()) append(" · ")
+                                append("输出 ").append(it)
+                            }
+                        }
+                        if (meta.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(meta, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1)
+                        }
+                    }
+                }
+                if (filtered.isEmpty()) {
+                    item(key = "no-matches") {
+                        Text("没有匹配的模型。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(8.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (selected.isEmpty()) {
+                Text("请至少保留一个勾选的模型。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                Spacer(Modifier.height(6.dp))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SettingsActionButton(
+                    text = "取消",
+                    onClick = onDismiss,
+                    primary = false,
+                    enabled = true,
+                    modifier = Modifier.weight(1f),
+                    fillWidth = true,
+                    height = 40.dp,
+                )
+                SettingsActionButton(
+                    text = "更新列表",
+                    onClick = { if (selected.isNotEmpty()) onApply(models.map { it.id }.filter { it in selected }) },
+                    primary = true,
+                    enabled = selected.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                    fillWidth = true,
+                    height = 40.dp,
                 )
             }
         }
