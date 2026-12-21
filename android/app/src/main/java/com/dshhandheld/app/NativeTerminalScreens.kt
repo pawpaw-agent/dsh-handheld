@@ -835,6 +835,13 @@ private fun TerminalTabItem(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 132.dp),
             )
+            if (ui.info?.origin == "agent") {
+                Spacer(Modifier.width(5.dp))
+                Box(
+                    Modifier.size(6.dp).clip(RoundedCornerShape(50))
+                        .background(if (ui.info?.control == "agent") p.accent else p.textTertiary),
+                )
+            }
             if (closing) {
                 Spacer(Modifier.width(6.dp))
                 CircularProgressIndicator(color = p.textTertiary, strokeWidth = 1.5.dp, modifier = Modifier.size(12.dp))
@@ -1041,6 +1048,9 @@ private fun TerminalTabBody(
     var selectionVersion by remember(engine.terminalId) { mutableIntStateOf(-1) }
     var copyHint by remember(engine.terminalId) { mutableStateOf<String?>(null) }
     var flingJob by remember(engine.terminalId) { mutableStateOf<Job?>(null) }
+    var handBackBusy by remember(engine.terminalId) { mutableStateOf(false) }
+    var handBackConfirm by remember(engine.terminalId) { mutableStateOf(false) }
+    var handBackError by remember(engine.terminalId) { mutableStateOf<String?>(null) }
     val renderVersion by engine.renderVersion.collectAsState()
     var gridSize by remember(engine.terminalId) { mutableStateOf(IntSize.Zero) }
     val renderPalette = remember(p.dark) {
@@ -1073,6 +1083,37 @@ private fun TerminalTabBody(
         if (ui.phase == TerminalPhase.Connected && ui.writable && grid.first >= 2 && grid.second >= 1) {
             delay(120)
             engine.fit(grid.first, grid.second)
+        }
+    }
+
+    fun requestHandBack(confirmed: Boolean) {
+        if (handBackBusy) return
+        handBackBusy = true
+        handBackError = null
+        scope.launch {
+            val result = engine.handBack(confirmed)
+            handBackBusy = false
+            when (result) {
+                is TerminalHandBackResult.Outcome -> when (result.outcome) {
+                    "needs-confirmation" -> handBackConfirm = true
+                    "returned" -> {
+                        handBackConfirm = false
+                        handBackError = null
+                    }
+                    "unavailable" -> {
+                        handBackConfirm = false
+                        handBackError = "此终端当前无法交还给 Agent（可能已退出、不是 Agent 打开的或 Agent 已放弃）。"
+                    }
+                    else -> {
+                        handBackConfirm = false
+                        handBackError = "未知的交还结果：" + result.outcome
+                    }
+                }
+                is TerminalHandBackResult.Failure -> {
+                    handBackConfirm = false
+                    handBackError = result.message
+                }
+            }
         }
     }
 
@@ -1159,6 +1200,16 @@ private fun TerminalTabBody(
                 onNewTerminal = onNewTerminal,
                 newTerminalEnabled = newTerminalEnabled,
             )
+        }
+        if (!missing && info != null) {
+            terminalAgentNotice(info, ui.phase)?.let { notice ->
+                TerminalAgentBar(
+                    notice = notice,
+                    busy = handBackBusy,
+                    error = handBackError,
+                    onHandBack = { requestHandBack(false) },
+                )
+            }
         }
         when {
             missing -> {
@@ -1292,6 +1343,87 @@ private fun TerminalTabBody(
                 onPaste = onPaste,
             )
         }
+        if (handBackConfirm) {
+            MobConfirmDialog(
+                title = "把终端交还给 Agent？",
+                body = "终端里可能有程序正在运行。交还后，Agent 的输入会直接发给它。",
+                confirmText = if (handBackBusy) "正在交还…" else "交还给 Agent",
+                onConfirm = { requestHandBack(true) },
+                onDismiss = { if (!handBackBusy) handBackConfirm = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TerminalAgentBar(
+    notice: TerminalAgentNotice,
+    busy: Boolean,
+    error: String?,
+    onHandBack: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val hint = buildList {
+        if (notice.returnable) add(notice.handBackHint)
+        else if (notice.showAgentBadge) add(notice.agentHint)
+        if (notice.sandboxLabel != null && notice.sandboxHint.isNotBlank()) add(notice.sandboxHint)
+    }.joinToString(" ")
+    Column(Modifier.fillMaxWidth().background(p.layer2)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL1))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (notice.showAgentBadge) {
+                TerminalPartyBadge("Agent", p.accent)
+            }
+            if (notice.sandboxLabel != null) {
+                if (notice.showAgentBadge) Spacer(Modifier.width(6.dp))
+                TerminalPartyBadge(notice.sandboxLabel, p.textSecondary)
+            }
+            Spacer(Modifier.weight(1f))
+            if (notice.returnable) {
+                TermPillButton(
+                    text = if (busy) "正在交还…" else "交还给 Agent",
+                    onClick = onHandBack,
+                    enabled = !busy,
+                )
+            }
+        }
+        if (hint.isNotBlank()) {
+            Text(
+                hint,
+                color = p.textTertiary,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp).padding(bottom = 4.dp),
+            )
+        }
+        if (!error.isNullOrBlank()) {
+            Text(
+                error,
+                color = p.error,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TerminalPartyBadge(text: String, color: Color) {
+    val p = LocalDshPalette.current
+    Box(
+        Modifier.height(22.dp).clip(RoundedCornerShape(6.dp)).background(p.selector)
+            .border(1.dp, p.borderL2, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = color, fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

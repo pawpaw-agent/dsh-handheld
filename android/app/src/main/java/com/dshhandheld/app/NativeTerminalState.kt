@@ -791,6 +791,24 @@ internal class TerminalEngine(
         return message
     }
 
+    /** 交还终端控制权（terminal/handBack）：returned 时本地同步 control=agent，Host watch 帧随后确认。 */
+    suspend fun handBack(confirmed: Boolean): TerminalHandBackResult {
+        val args = JSONObject().put("agentId", sessionId).put("id", terminalId).put("confirmed", confirmed)
+        val result = withContext(Dispatchers.IO) {
+            try {
+                parseTerminalHandBackEnvelope(activity.rpcEnvelopeRaw("terminal/handBack", args.toString()))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                TerminalHandBackResult.Failure(t.message ?: t.javaClass.simpleName)
+            }
+        }
+        if (result is TerminalHandBackResult.Outcome && result.outcome == "returned") {
+            _ui.update { state -> state.copy(info = state.info?.copy(control = "agent")) }
+        }
+        return result
+    }
+
     /** 重命名成功后立即更新本地标题（Host 的 state 帧随后也会带回来）。 */
     fun applyLocalTitle(title: String) {
         val trimmed = title.trim()
