@@ -463,4 +463,45 @@ class HtmlStylesheetTest {
         assertFalse(skip.italic)
         assertFalse(skip.bold)
     }
+
+    @Test
+    fun supportsHasDirectChildAndDescendantPseudos() {
+        val rules = parseHtmlStyleSheet(
+            """ article:has(> h2) { color: red; } div:has(.badge) { font-weight: bold; } :has(> span) { font-style: italic; } :has(.deep) { color: blue; } """,
+        )
+        assertEquals(4, rules.size)
+        assertEquals(listOf(2), rules[0].selectors.map { it.specificity })
+        assertEquals(listOf(11), rules[1].selectors.map { it.specificity })
+        assertEquals(listOf(1), rules[2].selectors.map { it.specificity })
+        assertEquals(listOf(10), rules[3].selectors.map { it.specificity })
+        val body = sanitizeHtmlPreview(
+            """<style>
+            article:has(> h2) { color: red; }
+            div:has(.badge) { font-weight: bold; }
+            p:has(> span.lead) { color: blue; }
+            section:has(.deep) { font-style: italic; }
+            p:has(> em) { background-color: yellow; }
+            </style>
+            <article id="a1"><h2>Title</h2><p id="p1">Body</p></article>
+            <article id="a2"><p id="p2">No heading</p></article>
+            <div id="d1"><p><span class="badge">B</span></p></div>
+            <div id="d2"><p>No badge</p></div>
+            <p id="p3"><span class="lead">Lead</span></p>
+            <section id="s1"><div><span class="deep">Deep</span></div></section>
+            <section id="s2"><div>none</div></section>
+            <p id="p4"><em>Em</em></p>""",
+        )!!
+        assertEquals(0xFFFF0000.toInt(), parseHtmlStyleAttribute(body.selectFirst("#a1")!!.attr("style")).color)
+        assertNull(parseHtmlStyleAttribute(body.selectFirst("#a2")!!.attr("style")).color)
+        assertEquals(0xFFFF0000.toInt(), parseHtmlStyleAttribute(body.selectFirst("#p1")!!.attr("style")).color)
+        assertNull(parseHtmlStyleAttribute(body.selectFirst("#p2")!!.attr("style")).color)
+        assertTrue(parseHtmlStyleAttribute(body.selectFirst("#d1")!!.attr("style")).bold)
+        assertFalse(parseHtmlStyleAttribute(body.selectFirst("#d2")!!.attr("style")).bold)
+        assertEquals(0xFF0000FF.toInt(), parseHtmlStyleAttribute(body.selectFirst("#p3")!!.attr("style")).color)
+        assertTrue(parseHtmlStyleAttribute(body.selectFirst("#s1")!!.attr("style")).italic)
+        assertFalse(parseHtmlStyleAttribute(body.selectFirst("#s2")!!.attr("style")).italic)
+        val p4 = parseHtmlStyleAttribute(body.selectFirst("#p4")!!.attr("style"))
+        assertEquals(0xFFFFFF00.toInt(), p4.background)
+        assertFalse(p4.italic)
+    }
 }
