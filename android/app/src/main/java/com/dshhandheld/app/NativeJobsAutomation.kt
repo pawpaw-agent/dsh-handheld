@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -944,9 +945,15 @@ private fun scheduleRpc(activity: NativeClientActivity, method: String, args: JS
             "schedule/run" -> activity.scheduleRun(args.optJSONObject("request")?.toString() ?: "{}")
             "schedule/history" -> {
                 val request = args.optJSONObject("request")
-                val id = request?.optString("id").orEmpty()
-                val limit = request?.optInt("limit", 20) ?: 20
-                activity.scheduleHistory(id, limit)
+                val before = request?.optString("before").orEmpty().trim()
+                if (before.isNotEmpty()) {
+                    // 游标分页（before）尚无 typed 包装，走 raw envelope 同协议路径。
+                    activity.rpcEnvelopeRaw("schedule/history", args.toString())
+                } else {
+                    val id = request?.optString("id").orEmpty()
+                    val limit = request?.optInt("limit", 20) ?: 20
+                    activity.scheduleHistory(id, limit)
+                }
             }
             "job/kill" -> {
                 val request = args.optJSONObject("request")
@@ -1838,12 +1845,51 @@ private fun JobOutputBlock(activity: NativeClientActivity, sessionId: String, jo
 
 // ── 自动化任务：全屏页（列表 + 新建/编辑 + 运行记录）────────────────────────
 
-private data class NativeScheduleHistoryRecord(
+internal data class NativeScheduleHistoryRecord(
     val scheduledAt: String,
     val deliveredAt: String,
     val targetSessionId: String,
     val prompt: String? = null,
 )
+
+internal data class ScheduleHistoryPage(
+    val records: List<NativeScheduleHistoryRecord>,
+    val nextBefore: String?,
+    val pruned: Boolean,
+    val unavailable: Boolean,
+)
+
+internal fun parseScheduleHistoryPage(obj: JSONObject?): ScheduleHistoryPage {
+    val arr = obj?.optJSONArray("records") ?: JSONArray()
+    val records = ArrayList<NativeScheduleHistoryRecord>(arr.length())
+    for (i in 0 until arr.length()) {
+        val r = arr.optJSONObject(i) ?: continue
+        records += NativeScheduleHistoryRecord(
+            scheduledAt = jobStr(r, "scheduledAt"),
+            deliveredAt = jobStr(r, "deliveredAt"),
+            targetSessionId = jobStr(r, "targetSessionId"),
+            prompt = jobStr(r, "prompt").takeIf { it.isNotEmpty() },
+        )
+    }
+    return ScheduleHistoryPage(
+        records = records,
+        nextBefore = jobStr(obj, "nextBefore").takeIf { it.isNotBlank() },
+        pruned = obj?.optBoolean("earlierRecordsPruned") ?: false,
+        unavailable = obj?.optBoolean("earlierRecordsUnavailable") ?: false,
+    )
+}
+
+/** 旧记录页追加在当前（较新）记录之后；下一页由 Host 的 before 游标保证不重叠。 */
+internal fun appendScheduleHistory(
+    existing: List<NativeScheduleHistoryRecord>,
+    older: List<NativeScheduleHistoryRecord>,
+): List<NativeScheduleHistoryRecord> = existing + older
+
+internal fun scheduleHistoryRequest(id: String, limit: Int = 20, before: String? = null): JSONObject {
+    val request = JSONObject().put("id", id).put("limit", limit)
+    if (!before.isNullOrBlank()) request.put("before", before)
+    return JSONObject().put("request", request)
+}
 
 private data class AutoRetention(val days: Int, val records: Int)
 
@@ -2423,6 +2469,9 @@ private fun AutoTaskDetail(
     var historyPruned by remember(taskKey) { mutableStateOf(false) }
     var historyUnavailable by remember(taskKey) { mutableStateOf(false) }
     var historyReload by remember(taskKey) { mutableIntStateOf(0) }
+    var historyNextBefore by remember(taskKey) { mutableStateOf<String?>(null) }
+    var historyLoadingMore by remember(taskKey) { mutableStateOf(false) }
+    var historyMoreError by remember(taskKey) { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
 
     BackHandler { onBack() }
@@ -2439,6 +2488,9 @@ private fun AutoTaskDetail(
         if (task == null || detailTab != "records") return@LaunchedEffect
         historyLoading = true
         historyError = null
+        historyNextBefore = null
+        historyMoreError = null
+        historyLoadingMore = false
         try {
             val call = withContext(Dispatchers.IO) {
                 scheduleRpc(activity, "schedule/history", JSONObject().put("request", JSONObject().put("id", task.id).put("limit", 20)))
@@ -2460,20 +2512,11 @@ private fun AutoTaskDetail(
                             historyRecords = null
                         }
                         else -> {
-                            val arr = obj?.optJSONArray("records") ?: JSONArray()
-                            val records = ArrayList<NativeScheduleHistoryRecord>(arr.length())
-                            for (i in 0 until arr.length()) {
-                                val r = arr.optJSONObject(i) ?: continue
-                                records += NativeScheduleHistoryRecord(
-                                    scheduledAt = jobStr(r, "scheduledAt"),
-                                    deliveredAt = jobStr(r, "deliveredAt"),
-                                    targetSessionId = jobStr(r, "targetSessionId"),
-                                    prompt = jobStr(r, "prompt").takeIf { it.isNotEmpty() },
-                                )
-                            }
-                            historyRecords = records
-                            historyPruned = obj?.optBoolean("earlierRecordsPruned") ?: false
-                            historyUnavailable = obj?.optBoolean("earlierRecordsUnavailable") ?: false
+                            val page = parseScheduleHistoryPage(obj)
+                            historyRecords = page.records
+                            historyNextBefore = page.nextBefore
+                            historyPruned = page.pruned
+                            historyUnavailable = page.unavailable
                             val retention = obj?.optJSONObject("retention")
                             historyRetention = if (retention != null) AutoRetention(retention.optInt("days", 0), retention.optInt("records", 0)) else null
                         }
@@ -2487,6 +2530,44 @@ private fun AutoTaskDetail(
             historyRecords = null
         } finally {
             historyLoading = false
+        }
+    }
+
+    fun loadMoreHistory() {
+        val task = base ?: return
+        val before = historyNextBefore ?: return
+        if (historyLoadingMore) return
+        historyLoadingMore = true
+        historyMoreError = null
+        scope.launch {
+            try {
+                val call = withContext(Dispatchers.IO) {
+                    scheduleRpc(activity, "schedule/history", scheduleHistoryRequest(task.id, before = before))
+                }
+                when (call) {
+                    is AutoCall.Err -> historyMoreError = scheduleFailureMessage(call)
+                    is AutoCall.Ok -> {
+                        val obj = call.value as? JSONObject
+                        when (obj?.optString("code").orEmpty()) {
+                            "schedule_not_found" -> historyMoreError = "任务已不可用，可能已被删除"
+                            "delivery_cursor_not_found" -> historyMoreError = "记录游标已失效，请重新打开运行记录后重试"
+                            else -> {
+                                val page = parseScheduleHistoryPage(obj)
+                                historyRecords = appendScheduleHistory(historyRecords.orEmpty(), page.records)
+                                historyNextBefore = page.nextBefore
+                                historyPruned = historyPruned || page.pruned
+                                historyUnavailable = historyUnavailable || page.unavailable
+                            }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                historyMoreError = t.message ?: t.javaClass.simpleName
+            } finally {
+                historyLoadingMore = false
+            }
         }
     }
 
@@ -2851,8 +2932,38 @@ private fun AutoTaskDetail(
                                 item(key = "records-head") {
                                     Text("已保存的任务运行记录", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
                                 }
-                                items(historyRecords.orEmpty(), key = { it.deliveredAt.ifBlank { it.scheduledAt } + it.targetSessionId }) { record ->
+                                itemsIndexed(historyRecords.orEmpty()) { _, record ->
                                     AutoHistoryCard(record = record, nowMillis = clockNow, onOpenSession = onOpenSession)
+                                }
+                                if (historyNextBefore != null || historyMoreError != null) {
+                                    item(key = "records-more") {
+                                        Column(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            historyMoreError?.takeIf { it.isNotBlank() }?.let { message ->
+                                                Text("加载更早记录失败：$message", color = p.error, fontSize = 12.sp, lineHeight = 18.sp, textAlign = TextAlign.Center)
+                                                Spacer(Modifier.height(4.dp))
+                                            }
+                                            if (historyNextBefore != null) {
+                                                Box(
+                                                    Modifier.height(36.dp).clip(RoundedCornerShape(10.dp))
+                                                        .clickable(enabled = !historyLoadingMore) { loadMoreHistory() }
+                                                        .padding(horizontal = 14.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = when {
+                                                            historyLoadingMore -> "正在加载更早记录…"
+                                                            historyMoreError != null -> "重试加载更早记录"
+                                                            else -> "加载更早记录"
+                                                        },
+                                                        color = if (historyLoadingMore) p.textTertiary else p.accent,
+                                                        fontSize = 13.sp,
+                                                        lineHeight = 18.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 if (historyPruned || historyUnavailable || historyRetention != null) {
                                     item(key = "records-foot") {
