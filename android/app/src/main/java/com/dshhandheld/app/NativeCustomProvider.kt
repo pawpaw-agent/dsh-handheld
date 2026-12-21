@@ -59,7 +59,11 @@ private fun isHttpUrl(value: String): Boolean = runCatching {
     (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
 }.getOrDefault(false)
 
-internal fun validateCustomProvider(input: CustomProviderInput, takenRoutes: Set<String>): CustomProviderErrors {
+internal fun validateCustomProvider(
+    input: CustomProviderInput,
+    takenRoutes: Set<String>,
+    editing: Boolean = false,
+): CustomProviderErrors {
     val route = input.route.trim()
     val routeError = when {
         route.isEmpty() -> "请输入 Provider ID"
@@ -84,7 +88,7 @@ internal fun validateCustomProvider(input: CustomProviderInput, takenRoutes: Set
     }
     val key = input.apiKey.trim()
     val keyError = when {
-        input.protocol == "google-generative-ai" && key.isEmpty() -> "Google Gemini 协议需要填写 API 密钥"
+        input.protocol == "google-generative-ai" && key.isEmpty() && !editing -> "Google Gemini 协议需要填写 API 密钥"
         key.isEmpty() -> null
         key.startsWith("Bearer ", ignoreCase = true) -> "请去掉开头的 Bearer 前缀，只填写纯 API 密钥"
         (key.startsWith("\"") && key.endsWith("\"")) || (key.startsWith("'") && key.endsWith("'")) ->
@@ -98,6 +102,54 @@ internal fun validateCustomProvider(input: CustomProviderInput, takenRoutes: Set
         baseUrl = baseUrlError,
         apiKey = keyError,
         models = modelsError,
+    )
+}
+
+
+/** 编辑现有 provider 时保留表单未暴露的高级字段（headers/retry/模型元数据等），仅按表单更新基础字段。 */
+internal fun mergeCustomProviderProfile(
+    existing: JSONObject?,
+    input: CustomProviderInput,
+    keyRef: String = deriveCustomProviderKeyRef(input.route),
+): JSONObject {
+    val profile = existing?.let { JSONObject(it.toString()) } ?: JSONObject()
+    val displayName = input.displayName.trim()
+    if (displayName.isEmpty()) profile.remove("displayName") else profile.put("displayName", displayName)
+    profile.put("api", input.protocol)
+    profile.put("baseURL", input.baseUrl.trim())
+    val key = input.apiKey.trim()
+    if (key.isNotEmpty()) profile.put("apiKeyEnv", keyRef)
+    val oldModels = ArrayList<JSONObject>()
+    existing?.optJSONArray("models")?.let { arr ->
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { oldModels += it }
+    }
+    val oldById = oldModels.associateBy { it.optString("id") }
+    val models = JSONArray()
+    parseCustomProviderModelIds(input.modelsText).forEach { id ->
+        val item = oldById[id]?.let { JSONObject(it.toString()) } ?: JSONObject()
+        item.put("id", id)
+        models.put(item)
+    }
+    profile.put("models", models)
+    return profile
+}
+
+/** 从现有 provider profile 生成编辑表单初值（API 密钥不在 profile 中，保持为空由用户决定是否更换）。 */
+internal fun customProviderInputFromProfile(route: String, profile: JSONObject?): CustomProviderInput {
+    val models = ArrayList<String>()
+    profile?.optJSONArray("models")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val id = arr.optJSONObject(i)?.optString("id").orEmpty().trim()
+            if (id.isNotEmpty()) models += id
+        }
+    }
+    return CustomProviderInput(
+        route = route,
+        displayName = profile?.optString("displayName").orEmpty().trim(),
+        protocol = profile?.optString("api").orEmpty().trim().ifBlank { CUSTOM_PROVIDER_PROTOCOLS.first() },
+        baseUrl = profile?.optString("baseURL").orEmpty().trim(),
+        apiKey = "",
+        modelsText = models.joinToString("\n"),
     )
 }
 

@@ -81,4 +81,77 @@ class NativeCustomProviderTest {
         assertEquals("openai-completions", noKey.getString("api"))
         assertNotNull(noKey.getJSONArray("models"))
     }
+
+    @Test
+    fun mergesExistingProfileAndBuildsEditInput() {
+        val existing = org.json.JSONObject(
+            """{"displayName":"Old","apiKeyEnv":"ACME_API_KEY","api":"openai-completions","baseURL":"https://old.example","headers":{"X-Test":"1"},"retry":{"maxRetries":3},"models":[{"id":"m1","name":"Model One","contextWindow":64000},{"id":"m2","reasoningEfforts":{"off":"none"}}]}""",
+        )
+        val initial = customProviderInputFromProfile("acme", existing)
+        assertEquals("acme", initial.route)
+        assertEquals("Old", initial.displayName)
+        assertEquals("openai-completions", initial.protocol)
+        assertEquals("https://old.example", initial.baseUrl)
+        assertEquals("m1\nm2", initial.modelsText)
+        assertEquals("", initial.apiKey)
+
+        val merged = mergeCustomProviderProfile(
+            existing,
+            CustomProviderInput(
+                route = "acme",
+                displayName = "",
+                protocol = "anthropic-messages",
+                baseUrl = "https://new.example",
+                apiKey = "",
+                modelsText = "m2, m3",
+            ),
+            keyRef = "ACME_API_KEY",
+        )
+        assertFalse(merged.has("displayName"))
+        assertEquals("anthropic-messages", merged.getString("api"))
+        assertEquals("https://new.example", merged.getString("baseURL"))
+        assertEquals("ACME_API_KEY", merged.getString("apiKeyEnv"))
+        assertEquals("1", merged.getJSONObject("headers").getString("X-Test"))
+        assertEquals(3, merged.getJSONObject("retry").getInt("maxRetries"))
+        val models = merged.getJSONArray("models")
+        assertEquals(2, models.length())
+        assertEquals("m2", models.getJSONObject(0).getString("id"))
+        assertTrue(models.getJSONObject(0).has("reasoningEfforts"))
+        assertEquals("m3", models.getJSONObject(1).getString("id"))
+        assertEquals(1, models.getJSONObject(1).length())
+
+        val updated = mergeCustomProviderProfile(
+            existing,
+            CustomProviderInput(
+                route = "acme",
+                displayName = "New",
+                protocol = "openai-responses",
+                baseUrl = "https://other.example",
+                apiKey = "sk-new",
+                modelsText = "m1",
+            ),
+            keyRef = "ACME_API_KEY",
+        )
+        assertEquals("New", updated.getString("displayName"))
+        assertEquals("openai-responses", updated.getString("api"))
+        assertEquals("ACME_API_KEY", updated.getString("apiKeyEnv"))
+        assertEquals(1, updated.getJSONArray("models").length())
+        assertEquals("Model One", updated.getJSONArray("models").getJSONObject(0).getString("name"))
+        assertEquals(64000, updated.getJSONArray("models").getJSONObject(0).getInt("contextWindow"))
+
+        assertNull(
+            validateCustomProvider(
+                CustomProviderInput(route = "acme", protocol = "google-generative-ai", baseUrl = "https://x.example", apiKey = "", modelsText = "m"),
+                emptySet(),
+                editing = true,
+            ).apiKey,
+        )
+        assertNotNull(
+            validateCustomProvider(
+                CustomProviderInput(route = "acme", protocol = "google-generative-ai", baseUrl = "https://x.example", apiKey = "", modelsText = "m"),
+                emptySet(),
+                editing = false,
+            ).apiKey,
+        )
+    }
 }
