@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 隐藏输入框差异计算（终端快速键入不重复前缀、退格与输入法替换正确）。 */
@@ -56,5 +57,18 @@ class NativeTerminalInputTest {
         // 输入法一次清空整个缓冲：删除用户字符 + 1 个外部字符，恢复哨兵
         val cleared = terminalInputAction(" echo", "")
         assertEquals(TerminalInputAction(5, "", " ", true), cleared)
+    }
+
+    @Test fun bracketedPasteFramesKeepMarkersAcrossChunks() {
+        assertEquals(listOf("\u001b[200~abc\rdef\u001b[201~"), terminalPasteFrames("\u001b[200~abc\rdef\u001b[201~"))
+        assertEquals(
+            listOf("\u001b[200~xxxxx", "xxxxx\u001b[201~"),
+            terminalPasteFrames("\u001b[200~xxxxxxxxxx\u001b[201~", 5),
+        )
+        assertEquals(listOf("\u001b[200~abc", "def\u001b[201~"), terminalPasteFrames("\u001b[200~abcdef\u001b[201~", 3))
+        assertEquals(listOf("\u001b[200~\u001b[201~"), terminalPasteFrames("\u001b[200~\u001b[201~"))
+        assertEquals(listOf("ab", "cd", "ef"), terminalPasteFrames("abcdef", 2))
+        assertTrue(terminalPasteFrames("").isEmpty())
+        assertEquals(listOf("abc"), terminalPasteFrames("abc"))
     }
 }
