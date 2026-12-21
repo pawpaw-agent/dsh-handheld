@@ -130,4 +130,12 @@ class NativeAgentTeamTest {
         assertEquals(listOf("a"), flattenSubagentCatalog("root", duplicate).map { it.entry.id })
         assertTrue(flattenSubagentCatalog("root", emptyMap()).isEmpty())
     }
+
+    @Test
+    fun showsParentTitleWithSafeFallback() {
+        val parent = NativeSessionItem("p1", "项目 A", "", false, false, 0L)
+        assertEquals("项目 A", mobileSessionParentTitle(parent))
+        assertEquals("父会话", mobileSessionParentTitle(parent.copy(title = "")))
+        assertEquals("父会话", mobileSessionParentTitle(parent.copy(title = "p1")))
+    }
 }
