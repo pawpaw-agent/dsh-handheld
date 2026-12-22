@@ -13,6 +13,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -264,6 +266,7 @@ internal fun ImageLightboxDialog(
     onDismiss: () -> Unit,
     onCopy: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
+    onSave: (() -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
     val alpha = remember { Animatable(0f) }
@@ -352,7 +355,7 @@ internal fun ImageLightboxDialog(
                             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
                                 .clip(RoundedCornerShape(20.dp)).background(Color(0xCC1A1A1E))
                                 .border(0.5.dp, Color(0x44FFFFFF), RoundedCornerShape(20.dp))
-                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                                .horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -395,6 +398,14 @@ internal fun ImageLightboxDialog(
                                     color = p.accent,
                                     fontSize = 12.sp,
                                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onShare).padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
+                            if (onSave != null) {
+                                Text(
+                                    "保存",
+                                    color = p.accent,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onSave).padding(horizontal = 8.dp, vertical = 6.dp),
                                 )
                             }
                         }
@@ -476,6 +487,15 @@ internal fun ShareableImageLightboxDialog(
             preparePng { file ->
                 if (!NativeFileStore.share(context, file, file.name, "image/png")) {
                     shortToast("没有可用的分享目标")
+                }
+            }
+        },
+        onSave = {
+            val image = bitmap?.asAndroidBitmap()
+            if (image != null) {
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) { NativeFileStore.saveImagePngToDownloads(context, image, alt.ifBlank { "image" }) }
+                    shortToast(if (saved != null) "已保存到 " + saved else "保存图片失败")
                 }
             }
         },

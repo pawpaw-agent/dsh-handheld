@@ -1133,6 +1133,14 @@ private fun ZoomableBitmapPreview(
                         if (!NativeFileStore.share(context, file, file.name, "image/png")) shortToast("没有可用的分享目标")
                     }
                 }.padding(horizontal = 8.dp, vertical = 8.dp))
+                Text("保存", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) {
+                            NativeFileStore.saveImagePngToDownloads(context, bitmap, contentDescription.ifBlank { "image" })
+                        }
+                        shortToast(if (saved != null) "已保存到 " + saved else "保存图片失败")
+                    }
+                }.padding(horizontal = 8.dp, vertical = 8.dp))
             }
         }
     }

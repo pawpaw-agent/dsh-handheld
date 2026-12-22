@@ -119,6 +119,12 @@ internal object NativeFileStore {
         }.getOrNull()
     }
 
+    /** 把 Bitmap 以 PNG 保存到系统可见下载位置，返回可展示位置（失败返回 null）。 */
+    fun saveImagePngToDownloads(context: Context, bitmap: Bitmap, displayName: String): String? {
+        val file = writeImageToSharedCache(context, bitmap, displayName) ?: return null
+        return runCatching { saveToDownloads(context, file, file.name) }.getOrNull()
+    }
+
     /** 按扩展名推断 MIME（未知回退 `application/octet-stream`）。 */
     fun mimeTypeFor(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
