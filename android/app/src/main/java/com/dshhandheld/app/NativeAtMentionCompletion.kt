@@ -162,6 +162,21 @@ internal fun readableSessionReferenceSegments(text: String): List<ReadableSessio
 internal fun readableSessionReferenceText(text: String): String =
     readableSessionReferenceSegments(text).joinToString("") { it.text }
 
+/**
+ * 助手 Markdown 展示预处理：canonical `@[label](dsh-session:…)` 保持原链接不动；
+ * 裸的 canonical `dsh-session:…` 转成 `[sessionId](dsh-session:…)` 以便 Markdown 渲染可点击链接；
+ * 非法/非 canonical 引用保持原样（不抛出）。
+ */
+internal fun normalizeSessionReferencesForMarkdown(text: String): String {
+    if (!text.contains("dsh-session:")) return text
+    return SESSION_REFERENCE_REGEX.replace(text) { match ->
+        if (match.groups[2]?.value != null) return@replace match.value
+        val uri = match.groups[3]?.value ?: return@replace match.value
+        val sessionId = decodeCanonicalSessionReferenceUri(uri) ?: return@replace match.value
+        "[" + sessionId.replace("]", "\\]") + "](" + uri + ")"
+    }
+}
+
 /** 是否是形态完整的 canonical 会话 mention（Host 返回值直接用，避免二次编码/拼接不完整）。 */
 internal fun isCanonicalSessionMention(mention: String): Boolean =
     mention.startsWith("@[") && mention.contains("](dsh-session:") && mention.endsWith(")") && !mention.contains('\n')

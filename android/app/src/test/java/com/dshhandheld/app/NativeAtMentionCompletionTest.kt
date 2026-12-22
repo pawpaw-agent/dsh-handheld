@@ -185,4 +185,23 @@ class NativeAtMentionCompletionTest {
         assertEquals(listOf(ReadableSessionReferenceSegment(malformed)), readableSessionReferenceSegments(malformed))
         assertEquals(listOf(ReadableSessionReferenceSegment("plain text")), readableSessionReferenceSegments("plain text"))
     }
+
+    @Test
+    fun normalizesSessionReferencesForAssistantMarkdown() {
+        assertEquals(
+            "see [s1](dsh-session:InMxIg)",
+            normalizeSessionReferencesForMarkdown("see dsh-session:InMxIg"),
+        )
+        assertEquals(
+            "see @[Alpha](dsh-session:InMxIg)",
+            normalizeSessionReferencesForMarkdown("see @[Alpha](dsh-session:InMxIg)"),
+        )
+        assertEquals(
+            "@[Alpha](dsh-session:InMxIg) then [session_abc-1](dsh-session:InNlc3Npb25fYWJjLTEi)",
+            normalizeSessionReferencesForMarkdown("@[Alpha](dsh-session:InMxIg) then dsh-session:InNlc3Npb25fYWJjLTEi"),
+        )
+        assertEquals("bad dsh-session:notcanon", normalizeSessionReferencesForMarkdown("bad dsh-session:notcanon"))
+        assertEquals("plain", normalizeSessionReferencesForMarkdown("plain"))
+        assertEquals("dsh-file:InMxIg", normalizeSessionReferencesForMarkdown("dsh-file:InMxIg"))
+    }
 }
