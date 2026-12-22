@@ -108,6 +108,7 @@ private enum class SettingsTab(val label: String, val iconRes: Int) {
     Models("模型", R.drawable.lucide_ic_database),
     Presets("Agent 预设", R.drawable.lucide_ic_branch),
     Subagent("子智能体", R.drawable.lucide_ic_users),
+    Execution("执行限制", R.drawable.lucide_ic_terminal),
     AnySearch("AnySearch", R.drawable.lucide_ic_globe),
 }
 
@@ -821,6 +822,8 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
     fun hasNamespace(ns: String): Boolean = namespaces.containsKey(ns)
 
     fun value(ns: String): JSONObject? = namespaces[ns]?.optJSONObject("value")
+
+    fun optionalIntValue(ns: String, path: List<String>): Int? = (jsonAt(value(ns), path) as? Number)?.toInt()
 
     fun textValue(ns: String, path: List<String>, fallback: String = ""): String {
         val raw = jsonAt(value(ns), path) as? String ?: return fallback
@@ -1777,16 +1780,19 @@ internal fun NativeSettingsScreen(
     }
 
     val subagentAvailable = state.hasNamespace("subagent") || state.hasNamespace("subagent-model-selection-settings")
+    val executionAvailable = state.hasNamespace("agent-loop") || state.hasNamespace("bash-sandbox") || state.hasNamespace("pwsh-sandbox")
     val visibleTabs = SettingsTab.entries.filter {
         when (it) {
             SettingsTab.AnySearch -> state.anysearchSupported == true
             SettingsTab.Subagent -> subagentAvailable
+            SettingsTab.Execution -> executionAvailable
             else -> true
         }
     }
-    LaunchedEffect(state.anysearchSupported, state.describeLoaded, subagentAvailable) {
+    LaunchedEffect(state.anysearchSupported, state.describeLoaded, subagentAvailable, executionAvailable) {
         if (selectedTab == SettingsTab.AnySearch && state.anysearchSupported != true) selectedTab = SettingsTab.Account
         if (selectedTab == SettingsTab.Subagent && !subagentAvailable) selectedTab = SettingsTab.Account
+        if (selectedTab == SettingsTab.Execution && !executionAvailable) selectedTab = SettingsTab.Account
     }
 
     Box(Modifier.fillMaxSize().background(palette.bgBase)) {
@@ -1866,6 +1872,11 @@ internal fun NativeSettingsScreen(
                             scope = scope,
                             toast = { showToast(it) },
                             onOpenSelect = { selectDialog = it },
+                        )
+                        SettingsTab.Execution -> ExecutionLimitsPage(
+                            state = state,
+                            scope = scope,
+                            toast = { showToast(it) },
                         )
                         SettingsTab.AnySearch -> AnySearchPage(
                             state = state,
@@ -3283,6 +3294,231 @@ private fun SubagentModelCheckRow(
             Text(title, color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(route, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
+}
+
+@Composable
+private fun ExecutionSaveRow(
+    dirty: Boolean,
+    saving: Boolean,
+    canSave: Boolean,
+    saveLabel: String,
+    onDiscard: () -> Unit,
+    onSave: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        SettingsActionButton(
+            text = "放弃修改",
+            onClick = onDiscard,
+            primary = false,
+            enabled = dirty && !saving,
+            modifier = Modifier.weight(1f),
+            fillWidth = true,
+            height = 40.dp,
+        )
+        SettingsActionButton(
+            text = if (saving) "保存中…" else saveLabel,
+            onClick = onSave,
+            primary = true,
+            enabled = canSave,
+            modifier = Modifier.weight(1f),
+            fillWidth = true,
+            height = 40.dp,
+        )
+    }
+}
+
+@Composable
+private fun ExecutionLimitsPage(
+    state: NativeSettingsState,
+    scope: CoroutineScope,
+    toast: (String) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val agentNs = "agent-loop"
+    val hasAgentDownload = state.hasNamespace(agentNs)
+    val shellNs: String? = when {
+        state.hasNamespace("pwsh-sandbox") -> "pwsh-sandbox"
+        state.hasNamespace("bash-sandbox") -> "bash-sandbox"
+        else -> null
+    }
+
+    val hostMaxParallel = if (hasAgentDownload) state.optionalIntValue(agentNs, listOf("maxParallelToolCalls")) else null
+    var maxParallelText by remember(hostMaxParallel) { mutableStateOf(hostMaxParallel?.toString().orEmpty()) }
+    var agentSaving by remember { mutableStateOf(false) }
+    var agentError by remember { mutableStateOf<String?>(null) }
+    val parsedMaxParallel = parseOptionalPositiveInt(maxParallelText)
+    val agentDirty = hasAgentDownload && parsedMaxParallel.valid && parsedMaxParallel.value != hostMaxParallel
+
+    val hostTimeout = shellNs?.let { state.optionalIntValue(it, listOf("timeoutMs")) }
+    val hostOutput = shellNs?.let { state.optionalIntValue(it, listOf("maxOutputBytes")) }
+    var timeoutText by remember(hostTimeout) { mutableStateOf(hostTimeout?.toString().orEmpty()) }
+    var outputText by remember(hostOutput) { mutableStateOf(hostOutput?.toString().orEmpty()) }
+    var shellSaving by remember { mutableStateOf(false) }
+    var shellError by remember { mutableStateOf<String?>(null) }
+    val parsedTimeout = parseOptionalPositiveInt(timeoutText)
+    val parsedOutput = parseOptionalPositiveInt(outputText)
+    val shellDirty = shellNs != null && parsedTimeout.valid && parsedOutput.valid && (parsedTimeout.value != hostTimeout || parsedOutput.value != hostOutput)
+
+    fun saveAgent() {
+        if (!hasAgentDownload || !state.writable || agentSaving || !agentDirty || !parsedMaxParallel.valid) return
+        val sets = ArrayList<Pair<List<String>, Any>>()
+        val unsets = ArrayList<List<String>>()
+        val value = parsedMaxParallel.value
+        if (value == null) unsets += listOf("maxParallelToolCalls") else sets += listOf("maxParallelToolCalls") to value
+        agentSaving = true
+        agentError = null
+        scope.launch {
+            val message = state.writeChanges(agentNs, sets, unsets)
+            if (message != null) {
+                agentError = message
+                toast("保存失败：" + message)
+            } else {
+                toast("已保存 Agent 循环设置")
+            }
+            agentSaving = false
+        }
+    }
+
+    fun saveShell() {
+        val ns = shellNs ?: return
+        if (!state.writable || shellSaving || !shellDirty || !parsedTimeout.valid || !parsedOutput.valid) return
+        val sets = ArrayList<Pair<List<String>, Any>>()
+        val unsets = ArrayList<List<String>>()
+        if (parsedTimeout.value != hostTimeout) {
+            val value = parsedTimeout.value
+            if (value == null) unsets += listOf("timeoutMs") else sets += listOf("timeoutMs") to value
+        }
+        if (parsedOutput.value != hostOutput) {
+            val value = parsedOutput.value
+            if (value == null) unsets += listOf("maxOutputBytes") else sets += listOf("maxOutputBytes") to value
+        }
+        shellSaving = true
+        shellError = null
+        scope.launch {
+            val message = state.writeChanges(ns, sets, unsets)
+            if (message != null) {
+                shellError = message
+                toast("保存失败：" + message)
+            } else {
+                toast("已保存 Shell 限制")
+            }
+            shellSaving = false
+        }
+    }
+
+    SettingsPage {
+        SettingsPageTitle("执行限制")
+        Spacer(Modifier.height(20.dp))
+        if (!state.writable) {
+            SettingsReadOnlyBanner("本部署的设置为只读。")
+            Spacer(Modifier.height(16.dp))
+        }
+        SettingsGroup("Agent 循环") {
+            if (!hasAgentDownload) {
+                SettingsCard {
+                    Text("当前部署未加载 Agent 循环配置，暂时无法设置并行工具调用数。", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(16.dp))
+                }
+            } else {
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("并行工具调用数", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        ProviderFormInput(
+                            value = maxParallelText,
+                            onValueChange = { maxParallelText = it; agentError = null },
+                            placeholder = "留空使用默认值",
+                            enabled = state.writable && !agentSaving,
+                            hasError = !parsedMaxParallel.valid,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("同一步内最多同时运行多少个可并行的工具调用；留空表示使用部署默认值。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        if (!parsedMaxParallel.valid) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("请填正整数，或留空使用默认值。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                        }
+                        agentError?.let { message ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                ExecutionSaveRow(
+                    dirty = agentDirty,
+                    saving = agentSaving,
+                    canSave = state.writable && agentDirty && !agentSaving,
+                    saveLabel = "保存 Agent 循环",
+                    onDiscard = { maxParallelText = hostMaxParallel?.toString().orEmpty(); agentError = null },
+                    onSave = { saveAgent() },
+                )
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        SettingsGroup(if (shellNs == "pwsh-sandbox") "PowerShell 沙盒" else "Bash 沙盒") {
+            if (shellNs == null) {
+                SettingsCard {
+                    Text("当前部署未加载 Shell 沙盒设置，暂时无法限制命令超时与输出大小。", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(16.dp))
+                }
+            } else {
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("命令超时（毫秒）", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        ProviderFormInput(
+                            value = timeoutText,
+                            onValueChange = { timeoutText = it; shellError = null },
+                            placeholder = "留空使用默认值",
+                            enabled = state.writable && !shellSaving,
+                            hasError = !parsedTimeout.valid,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("单条命令允许运行多久，超时即终止；留空表示使用部署默认值。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        if (!parsedTimeout.valid) Text("请填正整数，或留空使用默认值。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    SettingsDivider()
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("单流输出上限（字节）", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        ProviderFormInput(
+                            value = outputText,
+                            onValueChange = { outputText = it; shellError = null },
+                            placeholder = "留空使用默认值",
+                            enabled = state.writable && !shellSaving,
+                            hasError = !parsedOutput.valid,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("每条输出流最多保留多少字节，超出部分转存临时文件而不是丢弃；留空表示使用部署默认值。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        if (!parsedOutput.valid) Text("请填正整数，或留空使用默认值。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    shellError?.let { message ->
+                        SettingsDivider()
+                        Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(16.dp))
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                ExecutionSaveRow(
+                    dirty = shellDirty,
+                    saving = shellSaving,
+                    canSave = state.writable && shellDirty && !shellSaving,
+                    saveLabel = "保存 Shell 限制",
+                    onDiscard = {
+                        timeoutText = hostTimeout?.toString().orEmpty()
+                        outputText = hostOutput?.toString().orEmpty()
+                        shellError = null
+                    },
+                    onSave = { saveShell() },
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "留空字段会从对应命名空间移除并回退部署默认值；保存由 Host 实时生效。当前显示的是 " + (shellNs ?: "未加载") + " 命名空间的 Shell 配置。",
+            color = p.textTertiary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
     }
 }
 
