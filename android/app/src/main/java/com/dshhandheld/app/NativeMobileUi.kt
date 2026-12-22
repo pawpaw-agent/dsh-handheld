@@ -1580,15 +1580,24 @@ private fun MobilePickerDialog(
                     MobIconButton(R.drawable.lucide_ic_x, "关闭", onDismiss)
                 }
                 Spacer(Modifier.height(8.dp))
+                val showSearch = (kind == MobilePicker.Model && chosenModel == null) || kind == MobilePicker.Workspace || kind == MobilePicker.Preset
+                if (showSearch) {
+                    val searchPlaceholder = when (kind) {
+                        MobilePicker.Model -> "搜索模型"
+                        MobilePicker.Workspace -> "搜索工作区"
+                        MobilePicker.Preset -> "搜索预设"
+                        else -> "搜索"
+                    }
+                    MobTextField(search, { search = it }, searchPlaceholder, Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.selector).padding(horizontal = 12.dp, vertical = 8.dp), textSize = 16)
+                    Spacer(Modifier.height(8.dp))
+                }
                 when (kind) {
                     MobilePicker.Model -> {
                         val chosen = chosenModel
                         if (chosen == null) {
-                            MobTextField(search, { search = it }, "搜索模型", Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.selector).padding(horizontal = 12.dp, vertical = 8.dp), textSize = 16)
-                            Spacer(Modifier.height(8.dp))
                             Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                                 bootstrap.modelGroups.forEach { group ->
-                                    val models = group.models.filter { search.isBlank() || it.name.contains(search, true) || it.id.contains(search, true) }
+                                    val models = filterSelectOptions(search, group.models) { model -> listOf(model.name, model.id, group.name, group.id) }
                                     if (models.isNotEmpty()) {
                                         Text(group.name.uppercase(), color = p.textTertiary, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp))
                                         models.forEach { m ->
@@ -1649,8 +1658,14 @@ private fun MobilePickerDialog(
                         }
                     }
                     MobilePicker.Workspace -> {
+                        val items = filterSelectOptions(search, workspaces.ifEmpty { listOf(NativeWorkspace("", "默认工作区", "")) }) { workspace ->
+                            listOf(workspace.title, workspace.path, workspace.workspaceId)
+                        }
+                        if (items.isEmpty()) {
+                            Text("没有匹配的工作区", color = p.textTertiary, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
+                        }
                         Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                            workspaces.ifEmpty { listOf(NativeWorkspace("", "默认工作区", "")) }.forEach { w ->
+                            items.forEach { w ->
                                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPickWorkspace(w) }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(painterResource(R.drawable.lucide_ic_folder), null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(8.dp))
@@ -1663,8 +1678,12 @@ private fun MobilePickerDialog(
                         }
                     }
                     MobilePicker.Preset -> {
+                        val items = filterSelectOptions(search, bootstrap.presets) { preset -> listOf(preset.name, preset.id) }
+                        if (items.isEmpty()) {
+                            Text("没有匹配的预设", color = p.textTertiary, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
+                        }
                         Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                            bootstrap.presets.forEach { preset ->
+                            items.forEach { preset ->
                                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPickPreset(preset) }.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text(preset.name, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
