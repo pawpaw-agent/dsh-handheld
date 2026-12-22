@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -98,6 +99,25 @@ internal object NativeFileStore {
 
     /** 缓存下载目标：`cacheDir/shared/<安全名>`（同名覆盖，Rust 侧原子写入）。 */
     fun cacheFile(context: Context, displayName: String): File = File(cacheSharedDir(context), safeFileName(displayName))
+
+    /** 聊天图片分享/复制用的 PNG 文件名：去扩展名后强制 .png（压缩格式固定 PNG，避免扩展名与 MIME 不符）。 */
+    fun imagePngFileName(raw: String): String {
+        val safe = safeFileName(raw, "image")
+        val stem = safe.replace(Regex("\\.[^.]+$"), "").ifBlank { "image" }
+        return safeFileName(stem + ".png")
+    }
+
+    /** 把 Bitmap 写成 cache/shared 下固定 PNG（供分享与剪贴板 Content URI 授权）；失败返回 null。 */
+    fun writeImageToSharedCache(context: Context, bitmap: Bitmap, displayName: String): File? {
+        val file = cacheFile(context, imagePngFileName(displayName))
+        return runCatching {
+            val ok = file.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            if (ok && file.length() > 0L) file else {
+                file.delete()
+                null
+            }
+        }.getOrNull()
+    }
 
     /** 按扩展名推断 MIME（未知回退 `application/octet-stream`）。 */
     fun mimeTypeFor(name: String): String {

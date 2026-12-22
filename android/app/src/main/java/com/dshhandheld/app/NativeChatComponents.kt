@@ -1,5 +1,6 @@
 package com.dshhandheld.app
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -67,8 +69,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** 复制按钮：点击后短暂变为 check（约 1.5s），对齐 web IconActions / 代码块复制反馈。 */
@@ -257,6 +261,8 @@ internal fun ImageLightboxDialog(
     alt: String,
     loading: Boolean = false,
     onDismiss: () -> Unit,
+    onCopy: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
     val alpha = remember { Animatable(0f) }
@@ -374,6 +380,22 @@ internal fun ImageLightboxDialog(
                                     offset = Offset.Zero
                                 }.padding(horizontal = 8.dp, vertical = 6.dp),
                             )
+                            if (onCopy != null) {
+                                Text(
+                                    "复制",
+                                    color = p.accent,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onCopy).padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
+                            if (onShare != null) {
+                                Text(
+                                    "分享",
+                                    color = p.accent,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onShare).padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -403,11 +425,40 @@ internal fun ChatImageLightbox(
     LaunchedEffect(sessionId, ref.attachmentJson) {
         bitmap = runCatching { activity.loadImage(sessionId, ref.attachmentJson) }.getOrNull()
     }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun shortToast(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+    fun preparePng(onReady: (java.io.File) -> Unit) {
+        val image = bitmap ?: return
+        scope.launch {
+            val file = withContext(Dispatchers.IO) { NativeFileStore.writeImageToSharedCache(context, image, ref.name.ifBlank { "image" }) }
+            if (file == null) {
+                shortToast("无法准备图片文件")
+            } else {
+                onReady(file)
+            }
+        }
+    }
     ImageLightboxDialog(
         bitmap = bitmap?.asImageBitmap(),
         alt = ref.name.ifBlank { "图片预览" },
         loading = bitmap == null,
         onDismiss = onDismiss,
+        onCopy = {
+            preparePng { file ->
+                val ok = NativeFileStore.copyImageToClipboard(context, file, file.name)
+                shortToast(if (ok) "已复制图片" else "复制图片失败")
+            }
+        },
+        onShare = {
+            preparePng { file ->
+                if (!NativeFileStore.share(context, file, file.name, "image/png")) {
+                    shortToast("没有可用的分享目标")
+                }
+            }
+        },
     )
 }
 
