@@ -1589,6 +1589,7 @@ internal fun NativeMobileChatScreen(
                                         imageContext = markdownImageContext,
                                         mentionPaths = mentionPathsByTurn[row.turn].orEmpty(),
                                         onOpenMention = { path -> toolPreviewPath = resolveToolPath(path, sessionCwd, hostHome) },
+                                        onOpenSessionRef = onOpenSessionReference,
                                     )
                                     ChatRowKind.Deliverables -> NativeDeliverablesSection(
                                         activity = activity,
@@ -1636,7 +1637,7 @@ internal fun NativeMobileChatScreen(
                                         .onFailure { onToast("无法打开链接") }
                                 },
                             )
-                            ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row, markdownImageContext, streaming = true)
+                            ChatRowKind.Assistant -> ChatAssistantRow(activity, session.sessionId, row, markdownImageContext, streaming = true, onOpenSessionRef = onOpenSessionReference)
                             else -> {}
                         }
                     }
@@ -1654,6 +1655,7 @@ internal fun NativeMobileChatScreen(
                                 messageId = item.id,
                             ),
                             onCopy = { copyText("消息", it) },
+                            onOpenSessionRef = onOpenSessionReference,
                         )
                     }
                     if (running) {
@@ -2871,29 +2873,34 @@ private fun ChatAssistantRow(
     streaming: Boolean = false,
     mentionPaths: List<String> = emptyList(),
     onOpenMention: ((String) -> Unit)? = null,
+    onOpenSessionRef: ((String) -> Unit)? = null,
 ) {
     val defaultUriHandler = LocalUriHandler.current
-    val mentionHandler = remember(defaultUriHandler, mentionPaths, onOpenMention) {
+    val mentionHandler = remember(defaultUriHandler, mentionPaths, onOpenMention, onOpenSessionRef) {
         object : UriHandler {
             override fun openUri(uri: String) {
                 val path = decodeDshFileUri(uri)
-                if (path != null && onOpenMention != null) {
-                    onOpenMention(path)
-                } else {
-                    runCatching { defaultUriHandler.openUri(uri) }
+                val mentionSessionId = decodeCanonicalSessionReferenceUri(uri)
+                when {
+                    path != null && onOpenMention != null -> onOpenMention(path)
+                    mentionSessionId != null && onOpenSessionRef != null -> onOpenSessionRef(mentionSessionId)
+                    else -> runCatching { defaultUriHandler.openUri(uri) }
                 }
             }
         }
     }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
         if (row.text.isNotBlank()) {
-            val displayText = remember(row.text, mentionPaths) { rewriteMarkdownFileMentions(row.text, mentionPaths) }
-            if (mentionPaths.isNotEmpty() && onOpenMention != null) {
+            val displayText = remember(row.text, mentionPaths) {
+                normalizeSessionReferencesForMarkdown(rewriteMarkdownFileMentions(row.text, mentionPaths))
+            }
+            val hasCustomHandler = (mentionPaths.isNotEmpty() && onOpenMention != null) || onOpenSessionRef != null
+            if (hasCustomHandler) {
                 CompositionLocalProvider(LocalUriHandler provides mentionHandler) {
                     MobileMarkdown(displayText, imageContext = imageContext, streaming = streaming)
                 }
             } else {
-                MobileMarkdown(row.text, imageContext = imageContext, streaming = streaming)
+                MobileMarkdown(displayText, imageContext = imageContext, streaming = streaming)
             }
         }
         if (row.images.isNotEmpty()) {
