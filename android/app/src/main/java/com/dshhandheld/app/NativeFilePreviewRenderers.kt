@@ -86,6 +86,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -430,7 +431,8 @@ internal fun CsvPreviewBody(
 private fun htmlSafelist(): Safelist = Safelist()
     .addTags("h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "strong", "b", "em", "i", "u", "s",
         "code", "pre", "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "div", "span", "img",
-        "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption", "details", "summary")
+        "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption", "details", "summary",
+        "mark", "del", "ins", "kbd", "samp", "var", "abbr", "cite", "q", "small", "sub", "sup")
     // 链接仅允许 http/https/mailto；图片允许 http/https 与相对工作区路径（不加载 CSS/JS/iframe）。
     .addAttributes("a", "href")
     .addAttributes("img", "src", "alt")
@@ -542,8 +544,32 @@ private fun htmlInline(
                 "em", "i" -> {
                     out.pushStyle(SpanStyle(fontStyle = FontStyle.Italic)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
                 }
-                "code" -> {
+                "code", "kbd", "samp", "var" -> {
                     out.pushStyle(SpanStyle(fontFamily = DshCodeFontFamily, background = p.inlineCodeBg)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
+                }
+                "u", "ins" -> {
+                    out.pushStyle(SpanStyle(textDecoration = TextDecoration.Underline)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
+                }
+                "s", "del" -> {
+                    out.pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
+                }
+                "mark" -> {
+                    out.pushStyle(SpanStyle(background = Color(0xFFFFEB3B), color = Color(0xFF111111))); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
+                }
+                "small" -> {
+                    val baseSize = style.fontSizeSp ?: 14f
+                    out.pushStyle(SpanStyle(fontSize = (baseSize * 0.85f).sp)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
+                }
+                "sub", "sup" -> {
+                    val baseSize = style.fontSizeSp ?: 14f
+                    val shift = if (node.tagName().equals("sub", ignoreCase = true)) BaselineShift.Subscript else BaselineShift.Superscript
+                    out.pushStyle(SpanStyle(fontSize = (baseSize * 0.75f).sp, baselineShift = shift)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
+                }
+                "cite" -> {
+                    out.pushStyle(SpanStyle(fontStyle = FontStyle.Italic)); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.pop()
+                }
+                "q" -> {
+                    out.append("“"); node.childNodes().forEach { htmlInline(it, p, out, onOpenUrl, style) }; out.append("”")
                 }
                 "a" -> {
                     val href = node.attr("href").trim()
@@ -712,7 +738,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         "div", "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption" ->
             HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = parseHtmlStyleAttribute(el.attr("style")))
         "img" -> HtmlBlockImage(el, imageContext, linkUrl = htmlAnchorHref(el), onOpenUrl = onOpenUrl)
-        "a", "span", "strong", "b", "em", "i", "u", "s", "code" ->
+        "a", "span", "strong", "b", "em", "i", "u", "s", "code", "del", "ins", "mark", "kbd", "samp", "var", "abbr", "cite", "q", "small", "sub", "sup" ->
             Text(buildAnnotatedString { htmlInline(el, p, this, onOpenUrl) }, color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         else -> if (el.children().isEmpty()) {
             Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
