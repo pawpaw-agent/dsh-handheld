@@ -5650,6 +5650,47 @@ private fun CatalogProviderAddOverlay(
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp,
                             )
+                            val catalogModels = remember(state.catalogGroups, row.provider) {
+                                state.catalogGroups.firstOrNull { group ->
+                                    group.id == row.provider || group.models.any { it.provider == row.provider }
+                                }?.models?.filter { it.provider == row.provider }.orEmpty()
+                            }
+                            if (catalogModels.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text("内置模型快捷加入/移除", color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.height(4.dp))
+                                val selectedModels = remember(modelsText) { parseCustomProviderModelIds(modelsText).toSet() }
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    catalogModels.forEach { model ->
+                                        val picked = model.id in selectedModels
+                                        Box(
+                                            Modifier.clip(RoundedCornerShape(9.dp))
+                                                .background(if (picked) p.selector else p.inputMajor)
+                                                .border(1.dp, if (picked) p.accent else p.borderL2, RoundedCornerShape(9.dp))
+                                                .clickable(enabled = !busy) {
+                                                    modelsText = toggleCatalogModelId(modelsText, model.id)
+                                                    modelsError = null
+                                                    failure = null
+                                                }.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        ) {
+                                            Text(
+                                                (if (picked) "✓ " else "") + model.id,
+                                                color = if (picked) p.accent else p.textSecondary,
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp,
+                                                fontWeight = if (picked) FontWeight.Medium else FontWeight.Normal,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text("点击可切换模型 ID；仍可手动编辑上方列表。若目录模型加载失败，可直接填写。", color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+                            }
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 if (editing) "API 密钥（留空保持现有）" else "API 密钥（可选）",

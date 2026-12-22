@@ -204,6 +204,16 @@ internal fun applyCatalogProviderModels(profile: JSONObject, modelsText: String)
     profile.remove("modelOverrides")
 }
 
+/** 点击内置模型快捷项：已存在则移除，否则追加到模型 ID 列表末尾；返回按行重排的文本。 */
+internal fun toggleCatalogModelId(modelsText: String, modelId: String): String {
+    val id = modelId.trim()
+    if (id.isEmpty()) return modelsText
+    val ids = parseCustomProviderModelIds(modelsText).toMutableList()
+    if (ids.remove(id)) return ids.joinToString("\n")
+    ids += id
+    return ids.joinToString("\n")
+}
+
 /** 可选 Base URL 校验：留空合法（使用内置端点），填写需为 http(s) 地址。 */
 internal fun catalogProviderBaseUrlError(value: String): String? {
     val url = value.trim()
