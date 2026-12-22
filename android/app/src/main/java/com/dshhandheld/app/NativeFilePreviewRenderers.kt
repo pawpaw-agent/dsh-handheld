@@ -439,7 +439,7 @@ private fun htmlSafelist(): Safelist = Safelist()
     .addAttributes("details", "open")
     // style 属性保留给安全内联样式解析器（仅颜色/背景色/粗斜体/下划线/删除线/文本对齐）；不执行 CSS/JS。
     // class/id 仅用于安全样式表子集匹配（无 JS/CSS 引擎，不参与脚本或 DOM 查询逻辑）。
-    .addAttributes(":all", "style", "class", "id")
+    .addAttributes(":all", "style", "class", "id", "hidden")
     .addProtocols("a", "href", "http", "https", "mailto")
     .addProtocols("img", "src", "http", "https")
     .preserveRelativeLinks(true)
@@ -535,6 +535,7 @@ private fun htmlInline(
         is TextNode -> out.append(node.text().replace(Regex("\\s+"), " "))
         is Element -> {
             val style = mergeHtmlInlineStyle(inherited, parseHtmlStyleAttribute(node.attr("style")))
+            if (style.hidden || node.hasAttr("hidden")) return
             val pushed = pushHtmlInlineStyle(out, style)
             when (node.tagName().lowercase()) {
                 "br" -> out.append("\n")
@@ -651,6 +652,7 @@ private fun htmlInlineAnnotated(el: Element, p: DshPalette, onOpenUrl: (String) 
 @Composable
 private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: MarkdownImageContext?) {
     val p = LocalDshPalette.current
+    if (el.hasAttr("hidden") || parseHtmlStyleAttribute(el.attr("style")).hidden) return
     when (el.tagName().lowercase()) {
         "h1" -> HtmlHeadingBlock(el, 22.sp, 30.sp, p, onOpenUrl, imageContext)
         "h2" -> HtmlHeadingBlock(el, 20.sp, 28.sp, p, onOpenUrl, imageContext)
@@ -705,6 +707,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         "ul", "ol" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val ordered = el.tagName().equals("ol", ignoreCase = true)
             el.children().forEachIndexed { index, li ->
+                if (li.hasAttr("hidden") || parseHtmlStyleAttribute(li.attr("style")).hidden) return@forEachIndexed
                 val images = li.select("img")
                 val withoutImages = if (images.isNotEmpty()) li.clone().also { clone -> clone.select("img").remove() } else li
                 Row(Modifier.fillMaxWidth()) {
@@ -945,7 +948,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                     for (index in 0 until maxCols) {
                         val cell = cells.getOrNull(index)
                         Box(Modifier.width(150.dp).border(0.5.dp, p.borderL1).padding(horizontal = 8.dp, vertical = 6.dp)) {
-                            if (cell != null) {
+                            if (cell != null && !cell.hasAttr("hidden") && !parseHtmlStyleAttribute(cell.attr("style")).hidden) {
                                 val images = cell.select("img")
                                 val cellAlign = htmlTextAlign(cell) ?: TextAlign.Start
                                 if (images.isEmpty()) {
