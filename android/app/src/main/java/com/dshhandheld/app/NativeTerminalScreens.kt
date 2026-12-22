@@ -1629,8 +1629,11 @@ private fun TerminalSurface(
             }
             .pointerInput(engine, metrics, scroll) {
                 detectTapGestures(
-                    onTap = {
-                        // Termux 行为：有选区时轻点先取消选区，否则唤起键盘。
+                    onTap = { position ->
+                        // 鼠标跟踪激活且无选区时轻点转发左键点击；有选区时仍先取消选区；之后统一唤起键盘。
+                        if (currentSelection == null && engine.mouseTrackingActive()) {
+                            cellAt(position)?.let { (row, col) -> engine.sendMouseClick(col + 1, row + 1) }
+                        }
                         onTapTerminal()
                     },
                 )
