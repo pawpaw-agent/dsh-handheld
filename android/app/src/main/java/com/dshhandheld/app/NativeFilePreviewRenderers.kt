@@ -1238,6 +1238,7 @@ internal fun PdfPreviewBody(
     var searchOpen by remember(loader) { mutableStateOf(false) }
     var highlightPage by remember(loader) { mutableStateOf<Int?>(null) }
     var highlightQuery by remember(loader) { mutableStateOf("") }
+    val hudScroll = rememberScrollState()
     var highlightRects by remember(loader) { mutableStateOf<List<PdfHighlightRect>>(emptyList()) }
     var copyBusy by remember(loader) { mutableStateOf(false) }
     var copyHint by remember(loader) { mutableStateOf<String?>(null) }
@@ -1363,7 +1364,8 @@ internal fun PdfPreviewBody(
         Row(
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
                 .clip(RoundedCornerShape(20.dp)).background(p.bgBase.copy(alpha = 0.93f))
-                .border(0.5.dp, p.borderL3, RoundedCornerShape(20.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
+                .border(0.5.dp, p.borderL3, RoundedCornerShape(20.dp))
+                .horizontalScroll(hudScroll).padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("−", color = p.accent, fontSize = 16.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
@@ -1376,6 +1378,13 @@ internal fun PdfPreviewBody(
             Text("适应宽度", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                 zoom = 1f
             }.padding(horizontal = 8.dp, vertical = 8.dp))
+            if (highlightPage != null || highlightQuery.isNotBlank()) {
+                Text("清除高亮", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                    highlightPage = null
+                    highlightQuery = ""
+                    highlightRects = emptyList()
+                }.padding(horizontal = 8.dp, vertical = 8.dp))
+            }
             Text("搜索", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                 searchOpen = true
                 highlightPage = null
