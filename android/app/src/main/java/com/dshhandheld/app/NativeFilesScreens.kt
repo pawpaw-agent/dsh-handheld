@@ -1607,6 +1607,23 @@ private fun NativeFilePreviewContent(
         }
     }
 
+    fun openPreviewWith() {
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, path, context) }
+                val ok = NativeFileStore.openWith(context, file, displayName)
+                if (ok) {
+                    moreOpen = false
+                } else {
+                    Toast.makeText(context, "没有可用于打开的应用", Toast.LENGTH_SHORT).show()
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Toast.makeText(context, friendlyFileError(t.message, "打开失败"), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     fun copyPreviewImage() {
         scope.launch {
             try {
@@ -1814,6 +1831,7 @@ private fun NativeFilePreviewContent(
             onAutoRefreshChange = { autoRefresh = it },
             onCopyText = { (state as? PreviewState.Text)?.text?.let { copyText(it) } },
             onCopyImage = { copyPreviewImage() },
+            onOpenWith = { openPreviewWith() },
             onDownload = { downloadPreview() },
             onDismiss = { moreOpen = false },
         )
@@ -1891,6 +1909,7 @@ private fun PreviewMoreDialog(
     onAutoRefreshChange: (Boolean) -> Unit,
     onCopyText: () -> Unit,
     onCopyImage: () -> Unit,
+    onOpenWith: () -> Unit,
     onDownload: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1911,9 +1930,9 @@ private fun PreviewMoreDialog(
             PreviewSwitchRow("自动刷新", "文件变化时重新读取预览", autoRefresh, onAutoRefreshChange)
             if (renderer == FileRenderer.IMAGE) {
                 PreviewOptionRow("复制图片", R.drawable.lucide_ic_copy, onClick = onCopyImage)
-                PreviewOptionRow("下载到本机", R.drawable.lucide_ic_download, onClick = onDownload)
             }
-            if (renderer == FileRenderer.PDF || renderer == FileRenderer.EXCEL || renderer == FileRenderer.OFFICE) {
+            PreviewOptionRow("用其他应用打开", R.drawable.lucide_ic_external_link, onClick = onOpenWith)
+            if (renderer == FileRenderer.IMAGE || renderer == FileRenderer.PDF || renderer == FileRenderer.EXCEL || renderer == FileRenderer.OFFICE) {
                 PreviewOptionRow("下载到本机", R.drawable.lucide_ic_download, onClick = onDownload)
             }
             Spacer(Modifier.height(8.dp))
