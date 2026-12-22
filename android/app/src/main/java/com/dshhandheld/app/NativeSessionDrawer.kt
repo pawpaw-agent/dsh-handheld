@@ -250,6 +250,10 @@ internal fun NativeSessionDrawer(
     val focusManager = LocalFocusManager.current
     val configuration = LocalConfiguration.current
     val drawerWidth = minOf(280.dp, (configuration.screenWidthDp - 48).coerceAtLeast(200).dp)
+    val draftStore = remember(context) { NativeComposerDraftStore(context) }
+    val draftIds = remember(draftStore, sessions) {
+        sessions.asSequence().map { it.sessionId }.filter { it.isNotBlank() && draftStore.hasDraft(it) }.toSet()
+    }
 
     // ── 持久视图状态 ────────────────────────────────────────────────────
     var groupMode by remember { mutableStateOf(DrawerGroupMode.Workspace) }
@@ -1444,6 +1448,7 @@ internal fun NativeSessionDrawer(
                                         selected = entry.selected,
                                         unread = entry.item.sessionId in unreadIds,
                                         unreadFailed = entry.item.sessionId in unreadFailedIds,
+                                        hasDraft = entry.item.sessionId in draftIds,
                                         menuOpen = menuSessionId == entry.item.sessionId,
                                         canMoveUp = canMoveUp,
                                         canMoveDown = canMoveDown,
@@ -2392,6 +2397,7 @@ private fun DrawerSessionRow(
     selected: Boolean,
     unread: Boolean = false,
     unreadFailed: Boolean = false,
+    hasDraft: Boolean = false,
     menuOpen: Boolean,
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
@@ -2444,6 +2450,17 @@ private fun DrawerSessionRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (hasDraft) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "草稿",
+                    color = palette.accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(palette.accent.copy(alpha = 0.12f)).padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
             if (unread) {
                 Spacer(Modifier.width(4.dp))
                 Box(Modifier.size(7.dp).clip(CircleShape).background(if (unreadFailed) palette.error else palette.accent))

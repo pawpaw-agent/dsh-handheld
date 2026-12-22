@@ -23,5 +23,8 @@ internal class NativeComposerDraftStore(context: Context) {
 
     fun clear(sessionId: String) = save(sessionId, "")
 
+    /** 会话是否有非空文字草稿（抽屉/列表展示「草稿」标记用）。 */
+    fun hasDraft(sessionId: String): Boolean = sessionId.isNotBlank() && load(sessionId).isNotBlank()
+
     private fun key(sessionId: String): String = "draft:" + sessionId
 }

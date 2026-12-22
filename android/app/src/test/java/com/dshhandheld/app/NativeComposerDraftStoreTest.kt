@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,5 +35,21 @@ class NativeComposerDraftStoreTest {
         store.save("s2", "")
         assertFalse(prefs.all.containsKey("draft:s2"))
         assertEquals(0, prefs.all.size)
+    }
+
+    @Test
+    fun reportsDraftPresenceOnlyForNonBlankText() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("dsh-composer-drafts", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val store = NativeComposerDraftStore(context)
+        assertFalse(store.hasDraft("s1"))
+        assertFalse(store.hasDraft(""))
+        assertFalse(store.hasDraft("   "))
+        store.save("s1", "draft text")
+        assertTrue(store.hasDraft("s1"))
+        assertFalse(store.hasDraft("s2"))
+        store.save("s1", "")
+        assertFalse(store.hasDraft("s1"))
     }
 }
