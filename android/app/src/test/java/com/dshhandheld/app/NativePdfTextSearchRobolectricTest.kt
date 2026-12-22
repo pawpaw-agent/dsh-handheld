@@ -92,4 +92,46 @@ class NativePdfTextSearchRobolectricTest {
             broken.delete()
         }
     }
+
+    @Test
+    fun locatesPageHighlightRectsForSearchQuery() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        PDFBoxResourceLoader.init(context.applicationContext)
+        val file = File(context.cacheDir, "native-pdf-highlight-test.pdf")
+        PDDocument().use { doc ->
+            val page = PDPage()
+            doc.addPage(page)
+            PDPageContentStream(doc, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(50f, 700f)
+                stream.showText("Hello brown fox")
+                stream.endText()
+            }
+            doc.save(file)
+        }
+        try {
+            val rects = readPdfPageHighlights(context.applicationContext, file, 0, "BROWN")
+            assertTrue(rects.isNotEmpty())
+            assertTrue(rects.all { it.x in 0f..1f && it.y in 0f..1f && it.width > 0f && it.height > 0f && it.x + it.width <= 1.001f && it.y + it.height <= 1.001f })
+            val brown = rects.first()
+            assertTrue("x=" + brown.x, brown.x in 0.05f..0.45f)
+            assertTrue("y=" + brown.y, brown.y in 0.05f..0.3f)
+            val phrase = readPdfPageHighlights(context.applicationContext, file, 0, "hello brown")
+            assertTrue(phrase.isNotEmpty())
+            assertTrue(phrase.all { it.width > 0f && it.height > 0f })
+            assertTrue(readPdfPageHighlights(context.applicationContext, file, 0, "missing").isEmpty())
+            assertTrue(readPdfPageHighlights(context.applicationContext, file, 0, "   ").isEmpty())
+            assertTrue(readPdfPageHighlights(context.applicationContext, file, 9, "BROWN").isEmpty())
+        } finally {
+            file.delete()
+        }
+        val broken = File(context.cacheDir, "native-pdf-highlight-broken.bin")
+        broken.writeText("not a pdf")
+        try {
+            assertTrue(readPdfPageHighlights(context.applicationContext, broken, 0, "x").isEmpty())
+        } finally {
+            broken.delete()
+        }
+    }
 }

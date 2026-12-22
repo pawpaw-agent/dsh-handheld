@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1148,10 +1150,23 @@ internal fun PdfPreviewBody(
     var zoom by remember(loader) { mutableFloatStateOf(1f) }
     var pageJumpOpen by remember(loader) { mutableStateOf(false) }
     var searchOpen by remember(loader) { mutableStateOf(false) }
+    var highlightPage by remember(loader) { mutableStateOf<Int?>(null) }
+    var highlightQuery by remember(loader) { mutableStateOf("") }
+    var highlightRects by remember(loader) { mutableStateOf<List<PdfHighlightRect>>(emptyList()) }
     var copyBusy by remember(loader) { mutableStateOf(false) }
     var copyHint by remember(loader) { mutableStateOf<String?>(null) }
     val currentPage by remember(loader) {
         derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, loader.pageCount) }
+    }
+    LaunchedEffect(loader, highlightPage, highlightQuery) {
+        val page = highlightPage
+        val query = highlightQuery
+        highlightRects = emptyList()
+        if (page != null && query.isNotBlank()) {
+            highlightRects = withContext(Dispatchers.IO) {
+                runCatching { readPdfPageHighlights(context, file, page, query) }.getOrNull().orEmpty()
+            }
+        }
     }
     LaunchedEffect(copyHint) {
         if (copyHint != null) {
@@ -1231,12 +1246,30 @@ internal fun PdfPreviewBody(
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), color = p.accent, strokeWidth = 2.dp)
                         }
                     } else {
-                        Image(
-                            bitmap = page.asImageBitmap(),
-                            contentDescription = "PDF 第 " + (index + 1) + " 页",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.width(displayWidth).aspectRatio(page.width.toFloat() / page.height.coerceAtLeast(1)),
-                        )
+                        Box(
+                            Modifier.width(displayWidth).aspectRatio(page.width.toFloat() / page.height.coerceAtLeast(1)),
+                        ) {
+                            Image(
+                                bitmap = page.asImageBitmap(),
+                                contentDescription = "PDF 第 " + (index + 1) + " 页",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (highlightPage == index && highlightRects.isNotEmpty()) {
+                                Canvas(Modifier.fillMaxSize()) {
+                                    highlightRects.forEach { rect ->
+                                        drawRect(
+                                            color = Color(0x66FFD54F),
+                                            topLeft = Offset(rect.x * size.width, rect.y * size.height),
+                                            size = Size(
+                                                maxOf(1f, rect.width * size.width),
+                                                maxOf(1f, rect.height * size.height),
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1259,6 +1292,9 @@ internal fun PdfPreviewBody(
             }.padding(horizontal = 8.dp, vertical = 8.dp))
             Text("搜索", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                 searchOpen = true
+                highlightPage = null
+                highlightQuery = ""
+                highlightRects = emptyList()
             }.padding(horizontal = 8.dp, vertical = 8.dp))
             Text(
                 if (copyBusy) "复制中…" else "复制本页",
@@ -1296,8 +1332,10 @@ internal fun PdfPreviewBody(
     if (searchOpen) {
         PdfTextSearchDialog(
             file = file,
-            onJump = { pageIndex ->
+            onJump = { pageIndex, query ->
                 scope.launch { listState.scrollToItem(pageIndex) }
+                highlightPage = pageIndex
+                highlightQuery = query
                 searchOpen = false
             },
             onDismiss = { searchOpen = false },
@@ -1358,7 +1396,7 @@ private data class PdfTextSearchState(
 @Composable
 internal fun PdfTextSearchDialog(
     file: File,
-    onJump: (Int) -> Unit,
+    onJump: (Int, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalDshPalette.current
@@ -1453,7 +1491,7 @@ internal fun PdfTextSearchDialog(
                         items(hits) { hit ->
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .clickable { onJump(hit.pageIndex) }
+                                    .clickable { onJump(hit.pageIndex, query.trim()) }
                                     .padding(horizontal = 6.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {

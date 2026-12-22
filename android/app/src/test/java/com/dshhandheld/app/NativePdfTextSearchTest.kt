@@ -33,4 +33,12 @@ class NativePdfTextSearchTest {
         assertTrue(pdfSearchSnippets(pages, " ").isEmpty())
         assertEquals(1, pdfSearchSnippets(listOf("quick brown fox"), "quick\n brown", maxHits = 10).size)
     }
+
+    @Test
+    fun collapsesPdfMatchTextForHighlightSearch() {
+        assertEquals("hellobrownfox", collapsePdfMatchText(" Hello\n brown\tFOX "))
+        assertEquals("", collapsePdfMatchText(" \n\t "))
+        assertEquals("中文", collapsePdfMatchText("中 文"))
+        assertEquals("abc123", collapsePdfMatchText("A B C 1 2 3"))
+    }
 }
