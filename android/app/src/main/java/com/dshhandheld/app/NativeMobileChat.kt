@@ -89,6 +89,11 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import com.dshhandheld.diag.DiagLog
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -144,6 +149,7 @@ internal fun NativeMobileChatScreen(
     onSessionModel: (String, String, String) -> Unit,
     onBackHome: () -> Unit,
     onSessionForked: (String) -> Unit = {},
+    onOpenSessionReference: ((String) -> Unit)? = null,
     busyEnter: String = "queue",
     showCodeDiff: Boolean = true,
     subagentParentTitle: String = "",
@@ -1561,7 +1567,7 @@ internal fun NativeMobileChatScreen(
                                 val row = entry.row
                                 when (row.kind) {
                                     ChatRowKind.TurnHeader -> ChatTurnHeaderReveal(row.turnClosed) { ChatTurnHeaderRow(row) }
-                                    ChatRowKind.User -> ChatUserRow(activity, session.sessionId, row, onCopy = { copyText("消息", it) })
+                                    ChatRowKind.User -> ChatUserRow(activity, session.sessionId, row, onCopy = { copyText("消息", it) }, onOpenSessionRef = onOpenSessionReference)
                                     ChatRowKind.Context -> ChatContextRow(row)
                                     ChatRowKind.Reasoning -> ChatReasoningRow(activity, session.sessionId, row, cotTranslation, markdownImageContext)
                                     ChatRowKind.Tool -> ChatToolRootRow(
@@ -2056,9 +2062,35 @@ private fun ChatTurnHeaderRow(row: ChatRow) {
 }
 
 @Composable
-private fun ChatUserRow(activity: NativeClientActivity, sessionId: String, row: ChatRow, onCopy: (String) -> Unit) {
+private fun ChatUserRow(
+    activity: NativeClientActivity,
+    sessionId: String,
+    row: ChatRow,
+    onCopy: (String) -> Unit,
+    onOpenSessionRef: ((String) -> Unit)? = null,
+) {
     val p = LocalDshPalette.current
     val hasAttachments = row.images.isNotEmpty() || row.files.isNotEmpty()
+    val referenceSegments = remember(row.text) { readableSessionReferenceSegments(row.text) }
+    val referenceText = remember(referenceSegments, p.accent, onOpenSessionRef) {
+        buildAnnotatedString {
+            referenceSegments.forEach { segment ->
+                val target = segment.sessionId
+                if (target != null && onOpenSessionRef != null) {
+                    val link = LinkAnnotation.Url(
+                        url = "dsh-open-session:" + Uri.encode(target),
+                        styles = TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline)),
+                        linkInteractionListener = { onOpenSessionRef(target) },
+                    )
+                    pushLink(link)
+                    append(segment.text)
+                    pop()
+                } else {
+                    append(segment.text)
+                }
+            }
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp), horizontalAlignment = Alignment.End) {
         Column(Modifier.fillMaxWidth(0.82f).widthIn(max = 525.dp), horizontalAlignment = Alignment.End) {
             if (hasAttachments) {
@@ -2072,7 +2104,7 @@ private fun ChatUserRow(activity: NativeClientActivity, sessionId: String, row: 
             }
             if (row.text.isNotBlank()) {
                 Text(
-                    readableSessionReferenceText(row.text),
+                    referenceText,
                     color = p.textPrimary,
                     fontSize = 14.sp,
                     lineHeight = 24.sp,

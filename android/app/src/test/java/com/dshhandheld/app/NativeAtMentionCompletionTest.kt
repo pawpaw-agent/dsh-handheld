@@ -153,4 +153,36 @@ class NativeAtMentionCompletionTest {
         assertEquals(malformed, readableSessionReferenceText(malformed))
         assertEquals("plain text", readableSessionReferenceText("plain text"))
     }
+
+    @Test
+    fun segmentsReadableSessionReferencesWithTargetSessionIds() {
+        assertEquals(
+            listOf(
+                ReadableSessionReferenceSegment("ask "),
+                ReadableSessionReferenceSegment("@Alpha", "s1"),
+                ReadableSessionReferenceSegment(" now"),
+            ),
+            readableSessionReferenceSegments("ask @[Alpha](dsh-session:InMxIg) now"),
+        )
+        assertEquals(
+            listOf(
+                ReadableSessionReferenceSegment("ref "),
+                ReadableSessionReferenceSegment("@s1", "s1"),
+                ReadableSessionReferenceSegment(" and "),
+                ReadableSessionReferenceSegment("@session_abc-1", "session_abc-1"),
+            ),
+            readableSessionReferenceSegments("ref dsh-session:InMxIg and dsh-session:InNlc3Npb25fYWJjLTEi"),
+        )
+        assertEquals(
+            listOf(
+                ReadableSessionReferenceSegment("@A", "s1"),
+                ReadableSessionReferenceSegment(" then "),
+                ReadableSessionReferenceSegment("@session_abc-1", "session_abc-1"),
+            ),
+            readableSessionReferenceSegments("@[A](dsh-session:InMxIg) then dsh-session:InNlc3Npb25fYWJjLTEi"),
+        )
+        val malformed = "@[Bad](dsh-session:notcanon) and dsh-session:notcanon"
+        assertEquals(listOf(ReadableSessionReferenceSegment(malformed)), readableSessionReferenceSegments(malformed))
+        assertEquals(listOf(ReadableSessionReferenceSegment("plain text")), readableSessionReferenceSegments("plain text"))
+    }
 }

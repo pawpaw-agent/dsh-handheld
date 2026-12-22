@@ -119,19 +119,48 @@ private fun unescapeSessionReferenceLabel(label: String): String {
  * 对齐 Web parseSessionReferenceText 的展示文本：把 canonical `@[label](dsh-session:…)` 与裸 `dsh-session:…` URI
  * 归一化为 `@label` / `@sessionId`；标签反转义、URI 非法或非 canonical 时保留原文（不抛出）。
  */
-internal fun readableSessionReferenceText(text: String): String {
-    if (!text.contains("dsh-session:")) return text
-    return SESSION_REFERENCE_REGEX.replace(text) { match ->
-        val markdownLabel = match.groups[1]?.value
-        val uri = match.groups[2]?.value ?: match.groups[3]?.value ?: return@replace match.value
-        val sessionId = decodeCanonicalSessionReferenceUri(uri) ?: return@replace match.value
-        val label = when {
-            markdownLabel != null -> unescapeSessionReferenceLabel(markdownLabel)
-            else -> sessionId
-        }
-        "@" + label
+internal data class ReadableSessionReferenceSegment(
+    val text: String,
+    val sessionId: String? = null,
+)
+
+/**
+ * 将文本切成可读片段：canonical 引用返回带目标 sessionId 的 @label 片段（供气泡渲染可点击链接），
+ * 其余文本（含非法/非 canonical 引用原文）合并为普通片段；无 dsh-session 时直接返回单个普通片段。
+ */
+internal fun readableSessionReferenceSegments(text: String): List<ReadableSessionReferenceSegment> {
+    if (!text.contains("dsh-session:")) return listOf(ReadableSessionReferenceSegment(text))
+    val out = ArrayList<ReadableSessionReferenceSegment>()
+    fun appendPlain(part: String) {
+        if (part.isEmpty()) return
+        val last = out.lastOrNull()
+        if (last != null && last.sessionId == null) out[out.size - 1] = ReadableSessionReferenceSegment(last.text + part)
+        else out += ReadableSessionReferenceSegment(part)
     }
+    var cursor = 0
+    for (match in SESSION_REFERENCE_REGEX.findAll(text)) {
+        if (match.range.first > cursor) appendPlain(text.substring(cursor, match.range.first))
+        val markdownLabel = match.groups[1]?.value
+        val uri = match.groups[2]?.value ?: match.groups[3]?.value
+        val sessionId = uri?.let(::decodeCanonicalSessionReferenceUri)
+        if (sessionId == null) {
+            appendPlain(match.value)
+        } else {
+            val label = when {
+                markdownLabel != null -> unescapeSessionReferenceLabel(markdownLabel)
+                else -> sessionId
+            }
+            out += ReadableSessionReferenceSegment("@" + label, sessionId)
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < text.length) appendPlain(text.substring(cursor))
+    return out
 }
+
+/** 对齐 Web parseSessionReferenceText 的展示文本：canonical 引用与裸 URI 归一化为 @label / @sessionId。 */
+internal fun readableSessionReferenceText(text: String): String =
+    readableSessionReferenceSegments(text).joinToString("") { it.text }
 
 /** 是否是形态完整的 canonical 会话 mention（Host 返回值直接用，避免二次编码/拼接不完整）。 */
 internal fun isCanonicalSessionMention(mention: String): Boolean =

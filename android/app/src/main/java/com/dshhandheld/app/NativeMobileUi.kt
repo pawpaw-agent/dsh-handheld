@@ -521,6 +521,22 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         jobsOpen = false
         markSessionRead(item.sessionId)
     }
+    fun openSessionReference(sessionId: String) {
+        if (sessionId.isBlank()) return
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { activity.loadSessions(includeSubagents = true) }.getOrNull()
+            }
+            val item = loaded?.firstOrNull { it.sessionId == sessionId }
+            if (item != null) {
+                sessions = loaded
+                selectSession(item)
+            } else {
+                refresh()
+                showToast("未找到该会话，可能已删除或尚未加载")
+            }
+        }
+    }
     // 当前选中会话且应用在前台：新完成轮次自动标记已读；manualUnread 保留给下次显式打开或菜单处理。
     LaunchedEffect(selectedSession?.sessionId, sessionReadStates, appResumed) {
         if (!appResumed) return@LaunchedEffect
@@ -681,6 +697,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                 onOpenRightPanel = { rightTab = MobileRightTab.Start },
                                 onOpenJobs = { jobsOpen = true },
                                 onSessionsRefresh = { refresh() },
+                                onOpenSessionReference = { sid -> openSessionReference(sid) },
                                 onSessionForked = { childId ->
                                     scope.launch {
                                         val loaded = withContext(Dispatchers.IO) {
