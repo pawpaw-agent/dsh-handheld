@@ -70,4 +70,33 @@ class HtmlInlineStyleTest {
         assertTrue(body.select("script").isEmpty())
         assertTrue(body.select("iframe").isEmpty())
     }
+
+    @Test
+    fun parsesHslModernRgbNamedAndTransparentColors() {
+        assertEquals(0xFFFF0000.toInt(), parseCssColorValue("hsl(0, 100%, 50%)"))
+        assertEquals(0xFF00FF00.toInt(), parseCssColorValue("hsl(120, 100%, 50%)"))
+        assertEquals(0xFF0000FF.toInt(), parseCssColorValue("hsl(240 100% 50%)"))
+        assertEquals(0xFF00FFFF.toInt(), parseCssColorValue("hsl(0.5turn 100% 50%)"))
+        assertEquals(0xFF00FFFF.toInt(), parseCssColorValue("hsl(200grad 100% 50%)"))
+        assertEquals(0xFF00FFFF.toInt(), parseCssColorValue("hsl(3.14159265rad 100% 50%)"))
+        assertEquals(0x7FFF0000.toInt(), parseCssColorValue("hsla(0, 100%, 50%, 0.5)"))
+        assertEquals(0x3F00FF00.toInt(), parseCssColorValue("hsl(120 100% 50% / 25%)"))
+        assertEquals(0xFF808080.toInt(), parseCssColorValue("hsl(0 0% 50%)"))
+        assertEquals(0xFFFF0000.toInt(), parseCssColorValue("rgb(255 0 0)"))
+        assertEquals(0x7FFF0000.toInt(), parseCssColorValue("rgb(255 0 0 / 50%)"))
+        assertEquals(0xFFFF0000.toInt(), parseCssColorValue("rgba(100%, 0%, 0%, 1)"))
+        assertEquals(0x00000000, parseCssColorValue("transparent"))
+        assertEquals(0xFFDC143C.toInt(), parseCssColorValue("crimson"))
+        assertEquals(0xFF90EE90.toInt(), parseCssColorValue("lightgreen"))
+        assertEquals(0xFFF5DEB3.toInt(), parseCssColorValue("wheat"))
+        assertNull(parseCssColorValue("hsl(360 101% 50%)"))
+        assertNull(parseCssColorValue("hsl(10 20% 30)"))
+        assertNull(parseCssColorValue("rgb(256 0 0)"))
+        assertNull(parseCssColorValue("rgb(0 0)"))
+        assertNull(parseCssColorValue("hsla(0 10% 10% / 2)"))
+        assertNull(parseCssColorValue("notacolor"))
+        val style = parseHtmlStyleAttribute("color: hsl(120 100% 50%); background-color: hsl(0 100% 50% / 20%)")
+        assertEquals(0xFF00FF00.toInt(), style.color)
+        assertEquals(0x33FF0000, style.background)
+    }
 }
