@@ -749,6 +749,7 @@ internal fun NativeMobileChatScreen(
                                     val shouldFollow = chatAtBottom()
                                     val activeAcc = acc ?: ChatAccumulator().also { acc = it }
                                     activeAcc.applyLive(frame)
+                                    activeAcc.applyProjections(frame.optJSONObject("projections"))
                                     if (shouldFollow) streamStickToBottom = true
                                     publishChat()
                                     if (shouldFollow) forceScrollTick++
@@ -1313,6 +1314,7 @@ internal fun NativeMobileChatScreen(
                             pickedImage = null
                             pickedFile = null
                             if (commandName == "goal") goalReloadKey++
+                            if (commandName == "plan") streamRetry++
                             if (chatCommandTriggersSessionExport(commandName)) downloadSessionLog()
                         }
                     }
@@ -1358,6 +1360,19 @@ internal fun NativeMobileChatScreen(
                 throw ce
             } catch (t: Throwable) {
                 error = "停止失败：${t.message ?: t.javaClass.simpleName}"
+            }
+        }
+    }
+
+    fun exitPlanModeNow() {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { activity.executeCommand(session.sessionId, "/plan off", JSONArray()) }.getOrNull()
+            }
+            if (result == null || !result.ok) {
+                onToast("退出计划模式失败：" + (result?.text.run { if (this.isNullOrBlank()) "未知错误" else this } ?: "未知错误"))
+            } else {
+                streamRetry++
             }
         }
     }
@@ -1796,6 +1811,9 @@ internal fun NativeMobileChatScreen(
                     onSend = { sendNow() },
                     onStop = { stopNow() },
                     onVoice = { onToast("语音输入暂未支持") },
+                    planModeActive = chatState.planModeActive,
+                    planModePending = chatState.planModePending,
+                    onExitPlanMode = { exitPlanModeNow() },
                     showModelBadge = false,
                     placeholder = "发消息或创建任务, / 调用指令, @ 引用文件",
                     showCommandsSection = true,

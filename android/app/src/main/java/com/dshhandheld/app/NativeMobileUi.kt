@@ -1329,6 +1329,9 @@ internal fun MobileComposer(
     onStop: () -> Unit,
     sendLabelForBusy: String = "发送",
     onVoice: () -> Unit = {},
+    planModeActive: Boolean = false,
+    planModePending: Boolean = false,
+    onExitPlanMode: () -> Unit = {},
     showModelBadge: Boolean = true,
     modifier: Modifier = Modifier,
     placeholder: String = "描述你想要构建的内容",
@@ -1387,6 +1390,10 @@ internal fun MobileComposer(
             MobIconButton(R.drawable.lucide_ic_plus, "添加文件或调用指令", { attachMenu = true; onCommandsOpen() }, size = 32.dp, iconSize = 16.dp, tint = p.textPrimary, background = p.selector)
             Spacer(Modifier.width(2.dp))
             MobChip(permissionLabel, onPermissionClick, iconRes = R.drawable.lucide_ic_shield_alert, trailingChevron = true, showText = false)
+            if (planModeActive) {
+                Spacer(Modifier.width(2.dp))
+                MobChip("计划", onExitPlanMode, iconRes = R.drawable.lucide_ic_list, selected = true, enabled = !planModePending)
+            }
             Spacer(Modifier.width(2.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 MobileModelChip(modelLabel, modelBadge, onModelClick, showBadge = showModelBadge)

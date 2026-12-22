@@ -161,6 +161,9 @@ internal data class ChatState(
     val pendingSteering: List<QueuedInput> = emptyList(),
     /** 正在流式生成的 assistant/reasoning/tool-call（尚未落到 durable 行）。 */
     val streaming: ChatStreamingState? = null,
+    /** plan 投影：计划模式当前是否激活 / 是否有切换命令等待生效。 */
+    val planModeActive: Boolean = false,
+    val planModePending: Boolean = false,
 )
 
 /** 把 inbox 里一条 wire UserMessage 解析成队列/待插话 UI 模型。 */
@@ -807,6 +810,8 @@ internal class ChatAccumulator {
     private var modelProvider = ""
     private var modelId = ""
     private var modelEffort = ""
+    private var planModeActive = false
+    private var planModePending = false
 
     fun seed(records: JSONArray?, projections: JSONObject?) {
         applyProjections(projections)
@@ -1124,12 +1129,18 @@ internal class ChatAccumulator {
             queuedInputs = queued,
             pendingSteering = steering,
             streaming = streamActive?.toState(settled = false) ?: streamRetained,
+            planModeActive = planModeActive,
+            planModePending = planModePending,
         )
     }
 
-    private fun applyProjections(projections: JSONObject?) {
+    fun applyProjections(projections: JSONObject?) {
         if (projections == null) return
         val values = projections.optJSONObject("values") ?: projections
+        values.optJSONObject("plan")?.let { plan ->
+            planModeActive = plan.optBoolean("active", false)
+            planModePending = plan.optBoolean("pending", false)
+        }
         values.optJSONObject("sessionStats")?.let { s ->
             hasProjectionTurns = true
             stats = stats.copy(
