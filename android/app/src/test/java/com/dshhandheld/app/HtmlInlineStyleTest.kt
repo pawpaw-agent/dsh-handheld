@@ -139,4 +139,13 @@ class HtmlInlineStyleTest {
         assertFalse(mergeHtmlInlineStyle(HtmlInlineStyle(), HtmlInlineStyle(hidden = true)).hidden == false)
         assertFalse(htmlInlineStyleHasSpan(HtmlInlineStyle(hidden = true)))
     }
+
+    @Test
+    fun parsesVisibilityHiddenAsHidden() {
+        assertTrue(parseHtmlStyleAttribute("visibility: hidden").hidden)
+        assertTrue(parseHtmlStyleAttribute("VISIBILITY: COLLAPSE").hidden)
+        assertFalse(parseHtmlStyleAttribute("visibility: visible").hidden)
+        assertTrue(parseHtmlStyleAttribute("visibility: hidden; color: red").hidden)
+        assertFalse(parseHtmlStyleAttribute("visibility: inherit").hidden)
+    }
 }
