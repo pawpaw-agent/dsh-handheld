@@ -22,10 +22,14 @@ internal data class HtmlInlineStyle(
     val strikeThrough: Boolean = false,
     /** "left" / "center" / "right" */
     val align: String? = null,
+    /** CSS font-family 为等宽族（monospace/Menlo/Consolas 等）时使用代码字体。 */
+    val monospace: Boolean = false,
+    /** 绝对 letter-spacing（px/pt/sp/em/rem），限制在 -2..20sp。 */
+    val letterSpacingSp: Float? = null,
 )
 
 internal fun htmlInlineStyleHasSpan(style: HtmlInlineStyle): Boolean =
-    style.color != null || style.background != null || style.fontSizeSp != null || style.bold || style.italic || style.underline || style.strikeThrough
+    style.color != null || style.background != null || style.fontSizeSp != null || style.bold || style.italic || style.underline || style.strikeThrough || style.monospace || style.letterSpacingSp != null
 
 internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyle): HtmlInlineStyle =
     HtmlInlineStyle(
@@ -45,6 +49,8 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         underline = base.underline || overlay.underline,
         strikeThrough = base.strikeThrough || overlay.strikeThrough,
         align = overlay.align ?: base.align,
+        monospace = base.monospace || overlay.monospace,
+        letterSpacingSp = overlay.letterSpacingSp ?: base.letterSpacingSp,
     )
 
 private val HTML_NAMED_COLORS = mapOf(
@@ -294,6 +300,32 @@ internal fun parseCssLineHeightMultiplier(raw: String?): Float? {
     return number.takeIf { it in 0.8f..3.0f }
 }
 
+/** 常见等宽 font-family 检测（monospace/代码字体族）；其它族返回 false。 */
+internal fun isMonospaceFontFamily(raw: String?): Boolean {
+    val value = raw?.trim()?.lowercase().orEmpty()
+    if (value.isEmpty()) return false
+    return listOf("monospace", "mono", "courier", "consolas", "menlo", "monaco", "source code", "fira code", "ui-monospace", "dejavu sans mono")
+        .any { value.contains(it) }
+}
+
+/** CSS letter-spacing：支持 px/pt/sp/em/rem（em 相对当前字号，rem 相对 16sp）与 0；限制 -2..20sp。 */
+internal fun parseCssLetterSpacingSp(raw: String?, fontSizeSp: Float = 14f): Float? {
+    val value = raw?.trim()?.lowercase().orEmpty()
+    if (value.isEmpty() || value == "normal") return null
+    val match = Regex("^([+-]?\\d+(?:\\.\\d+)?)(px|pt|sp|em|rem)?$").matchEntire(value) ?: return null
+    val number = match.groupValues[1].toFloatOrNull() ?: return null
+    val size = when (match.groupValues[2]) {
+        "", "px" -> number
+        "pt" -> number * 4f / 3f
+        "sp" -> number
+        "em" -> number * fontSizeSp
+        "rem" -> number * 16f
+        else -> return null
+    }
+    if (!size.isFinite()) return null
+    return size.coerceIn(-2f, 20f)
+}
+
 internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
     var style = HtmlInlineStyle()
     raw.orEmpty().split(';').forEach { declaration ->
@@ -306,6 +338,8 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
             "color" -> parseCssColorValue(value)?.let { style = style.copy(color = it) }
             "background-color", "background" -> parseCssColorValue(value)?.let { style = style.copy(background = it) }
             "font-size" -> parseCssFontSizeSp(value)?.let { style = style.copy(fontSizeSp = it) }
+            "font-family" -> if (isMonospaceFontFamily(value)) style = style.copy(monospace = true)
+            "letter-spacing" -> parseCssLetterSpacingSp(value, style.fontSizeSp ?: 14f)?.let { style = style.copy(letterSpacingSp = it) }
             "line-height" -> {
                 val absolute = parseCssLineHeightSp(value)
                 if (absolute != null) {

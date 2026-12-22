@@ -99,4 +99,30 @@ class HtmlInlineStyleTest {
         assertEquals(0xFF00FF00.toInt(), style.color)
         assertEquals(0x33FF0000, style.background)
     }
+
+    @Test
+    fun parsesFontFamilyMonospaceAndLetterSpacing() {
+        assertTrue(parseHtmlStyleAttribute("font-family: monospace").monospace)
+        assertTrue(parseHtmlStyleAttribute("font-family: Menlo, Consolas, monospace").monospace)
+        assertTrue(parseHtmlStyleAttribute("font-family: 'Courier New', serif").monospace)
+        assertTrue(parseHtmlStyleAttribute("font-family: ui-monospace").monospace)
+        assertFalse(parseHtmlStyleAttribute("font-family: Arial, sans-serif").monospace)
+        assertFalse(parseHtmlStyleAttribute("font-family: serif").monospace)
+        assertEquals(1f, parseHtmlStyleAttribute("letter-spacing: 1px").letterSpacingSp!!, 0.001f)
+        assertEquals(1f, parseHtmlStyleAttribute("letter-spacing: 0.75pt").letterSpacingSp!!, 0.001f)
+        assertEquals(1.5f, parseHtmlStyleAttribute("font-size: 10px; letter-spacing: 0.15em").letterSpacingSp!!, 0.001f)
+        assertEquals(1.6f, parseHtmlStyleAttribute("letter-spacing: 0.1rem").letterSpacingSp!!, 0.001f)
+        assertEquals(-1f, parseHtmlStyleAttribute("letter-spacing: -1px").letterSpacingSp!!, 0.001f)
+        assertEquals(20f, parseHtmlStyleAttribute("letter-spacing: 30px").letterSpacingSp!!, 0.001f)
+        assertEquals(-2f, parseHtmlStyleAttribute("letter-spacing: -10px").letterSpacingSp!!, 0.001f)
+        assertEquals(0f, parseHtmlStyleAttribute("letter-spacing: 0").letterSpacingSp!!, 0.001f)
+        assertNull(parseHtmlStyleAttribute("letter-spacing: normal").letterSpacingSp)
+        assertNull(parseHtmlStyleAttribute("letter-spacing: 1ch").letterSpacingSp)
+        assertTrue(htmlInlineStyleHasSpan(HtmlInlineStyle(monospace = true)))
+        assertTrue(htmlInlineStyleHasSpan(HtmlInlineStyle(letterSpacingSp = 0.5f)))
+        assertFalse(htmlInlineStyleHasSpan(HtmlInlineStyle()))
+        val merged = mergeHtmlInlineStyle(HtmlInlineStyle(monospace = true, letterSpacingSp = 0.5f), HtmlInlineStyle())
+        assertTrue(merged.monospace)
+        assertEquals(0.5f, merged.letterSpacingSp!!, 0.001f)
+    }
 }
