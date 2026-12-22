@@ -170,4 +170,24 @@ class NativeFilePreviewRenderersTest {
         assertFalse(hasText("alert('xss')"))
         assertFalse(hasText("a.png"))
     }
+
+    @Test
+    fun htmlDetailsSummaryTogglesBody() {
+        show { HtmlPreviewBody(html = "<details><summary>More</summary><p>Hidden body</p></details>", eof = true, loadingMore = false, moreError = null, onLoadMore = {}) }
+        composeRule.waitUntil(5_000) { hasText("More") }
+        assertFalse(hasText("Hidden body"))
+        composeRule.onNodeWithText("More").performClick()
+        composeRule.waitUntil(5_000) { hasText("Hidden body") }
+    }
+
+    @Test
+    fun htmlSanitizerKeepsDetailsOpenAttribute() {
+        val open = sanitizeHtmlPreview("<details open><summary>More</summary><p>Body</p></details>")!!
+        val openDetails = open.selectFirst("details")!!
+        assertTrue(openDetails.hasAttr("open"))
+        assertEquals("More", openDetails.selectFirst("summary")!!.text())
+        assertEquals("Body", openDetails.selectFirst("p")!!.text())
+        val closed = sanitizeHtmlPreview("<details><summary>S</summary><p>B</p></details>")!!
+        assertFalse(closed.selectFirst("details")!!.hasAttr("open"))
+    }
 }

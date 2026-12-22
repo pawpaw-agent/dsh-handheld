@@ -430,10 +430,11 @@ internal fun CsvPreviewBody(
 private fun htmlSafelist(): Safelist = Safelist()
     .addTags("h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "strong", "b", "em", "i", "u", "s",
         "code", "pre", "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "div", "span", "img",
-        "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption")
+        "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption", "details", "summary")
     // 链接仅允许 http/https/mailto；图片允许 http/https 与相对工作区路径（不加载 CSS/JS/iframe）。
     .addAttributes("a", "href")
     .addAttributes("img", "src", "alt")
+    .addAttributes("details", "open")
     // style 属性保留给安全内联样式解析器（仅颜色/背景色/粗斜体/下划线/删除线/文本对齐）；不执行 CSS/JS。
     // class/id 仅用于安全样式表子集匹配（无 JS/CSS 引擎，不参与脚本或 DOM 查询逻辑）。
     .addAttributes(":all", "style", "class", "id")
@@ -697,6 +698,15 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
             }
         }
         "table" -> HtmlTable(el, onOpenUrl, imageContext)
+        "details" -> HtmlDetailsBlock(el, onOpenUrl, imageContext)
+        "summary" -> Text(
+            htmlInlineAnnotated(el, p, onOpenUrl),
+            color = p.textPrimary,
+            fontSize = 14.sp,
+            lineHeight = 23.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.fillMaxWidth(),
+        )
         "hr" -> Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
         "div", "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption" ->
             HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = parseHtmlStyleAttribute(el.attr("style")))
@@ -707,6 +717,46 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
             Text(htmlInlineAnnotated(el, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
         } else {
             HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = parseHtmlStyleAttribute(el.attr("style")))
+        }
+    }
+}
+
+@Composable
+private fun HtmlDetailsBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: MarkdownImageContext?) {
+    val p = LocalDshPalette.current
+    val summary = el.children().firstOrNull { it.tagName().equals("summary", ignoreCase = true) }
+    val bodyNodes = el.childNodes().filter { node ->
+        !(node is Element && node.tagName().equals("summary", ignoreCase = true))
+    }
+    var expanded by remember(el.outerHtml()) { mutableStateOf(el.hasAttr("open")) }
+    val blockStyle = parseHtmlStyleAttribute(el.attr("style"))
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        if (summary != null) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 36.dp).clickable { expanded = !expanded }.padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (expanded) "▾" else "▸", color = p.textSecondary, fontSize = 12.sp, modifier = Modifier.width(16.dp))
+                Text(
+                    htmlInlineAnnotated(summary, p, onOpenUrl),
+                    color = p.textPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (expanded) {
+                Box(Modifier.padding(top = 4.dp, bottom = 4.dp)) {
+                    HtmlBlockChildren(bodyNodes, onOpenUrl, imageContext, inheritedStyle = blockStyle)
+                }
+            }
+        } else {
+            HtmlBlockChildren(bodyNodes, onOpenUrl, imageContext, inheritedStyle = blockStyle)
         }
     }
 }
