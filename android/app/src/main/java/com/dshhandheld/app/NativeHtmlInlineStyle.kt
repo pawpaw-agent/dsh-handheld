@@ -26,6 +26,8 @@ internal data class HtmlInlineStyle(
     val monospace: Boolean = false,
     /** 绝对 letter-spacing（px/pt/sp/em/rem），限制在 -2..20sp。 */
     val letterSpacingSp: Float? = null,
+    /** CSS display:none（或元素 hidden 属性）→ 不渲染该元素及其子树。 */
+    val hidden: Boolean = false,
 )
 
 internal fun htmlInlineStyleHasSpan(style: HtmlInlineStyle): Boolean =
@@ -51,6 +53,7 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         align = overlay.align ?: base.align,
         monospace = base.monospace || overlay.monospace,
         letterSpacingSp = overlay.letterSpacingSp ?: base.letterSpacingSp,
+        hidden = base.hidden || overlay.hidden,
     )
 
 private val HTML_NAMED_COLORS = mapOf(
@@ -340,6 +343,7 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
             "font-size" -> parseCssFontSizeSp(value)?.let { style = style.copy(fontSizeSp = it) }
             "font-family" -> if (isMonospaceFontFamily(value)) style = style.copy(monospace = true)
             "letter-spacing" -> parseCssLetterSpacingSp(value, style.fontSizeSp ?: 14f)?.let { style = style.copy(letterSpacingSp = it) }
+            "display" -> if (value == "none") style = style.copy(hidden = true)
             "line-height" -> {
                 val absolute = parseCssLineHeightSp(value)
                 if (absolute != null) {

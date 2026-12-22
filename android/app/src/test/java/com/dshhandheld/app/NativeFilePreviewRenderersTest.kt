@@ -215,4 +215,35 @@ class NativeFilePreviewRenderersTest {
         }
         assertEquals("US D I MKPVACQL12", paragraph.text())
     }
+
+    @Test
+    fun htmlHiddenElementsAreSkipped() {
+        show {
+            HtmlPreviewBody(
+                html = "<p>Visible</p><p style=\"display:none\">HiddenStyle</p><p hidden>HiddenAttr</p><p>Before <span style=\"display:none\">HiddenInline</span>After</p><table><tr><td>Cell</td><td style=\"display:none\">HiddenCell</td></tr></table><ul><li>Item</li><li hidden>HiddenItem</li></ul>",
+                eof = true, loadingMore = false, moreError = null, onLoadMore = {},
+            )
+        }
+        composeRule.waitUntil(5_000) { hasText("Visible") }
+        assertTrue(hasText("Before"))
+        assertTrue(hasText("After"))
+        assertFalse(hasText("HiddenStyle"))
+        assertFalse(hasText("HiddenAttr"))
+        assertFalse(hasText("HiddenInline"))
+        assertFalse(hasText("HiddenCell"))
+        assertFalse(hasText("HiddenItem"))
+        assertTrue(hasText("Cell"))
+        assertTrue(hasText("Item"))
+    }
+
+    @Test
+    fun htmlSanitizerKeepsHiddenAttributeAndDisplayNoneStyle() {
+        val body = sanitizeHtmlPreview("<div hidden><p>AttrHidden</p></div><p style=\"display: none; color: red\">StyleHidden</p>")!!
+        val div = body.selectFirst("div")!!
+        assertTrue(div.hasAttr("hidden"))
+        val p = body.select("p").first { it.text() == "StyleHidden" }
+        val style = parseHtmlStyleAttribute(p.attr("style"))
+        assertTrue(style.hidden)
+        assertEquals(0xFFFF0000.toInt(), style.color)
+    }
 }

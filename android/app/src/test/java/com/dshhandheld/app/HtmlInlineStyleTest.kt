@@ -125,4 +125,18 @@ class HtmlInlineStyleTest {
         assertTrue(merged.monospace)
         assertEquals(0.5f, merged.letterSpacingSp!!, 0.001f)
     }
+
+    @Test
+    fun parsesHiddenAndDisplayNone() {
+        assertTrue(parseHtmlStyleAttribute("display: none").hidden)
+        assertTrue(parseHtmlStyleAttribute("DISPLAY:NONE; color: red").hidden)
+        assertFalse(parseHtmlStyleAttribute("display: block").hidden)
+        assertFalse(parseHtmlStyleAttribute("display:inline").hidden)
+        assertFalse(parseHtmlStyleAttribute("color: red").hidden)
+        val merged = mergeHtmlInlineStyle(HtmlInlineStyle(hidden = true), HtmlInlineStyle(color = 0xFFFF0000.toInt()))
+        assertTrue(merged.hidden)
+        assertEquals(0xFFFF0000.toInt(), merged.color)
+        assertFalse(mergeHtmlInlineStyle(HtmlInlineStyle(), HtmlInlineStyle(hidden = true)).hidden == false)
+        assertFalse(htmlInlineStyleHasSpan(HtmlInlineStyle(hidden = true)))
+    }
 }
