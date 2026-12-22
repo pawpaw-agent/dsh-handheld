@@ -620,6 +620,8 @@ private fun pushHtmlInlineStyle(out: AnnotatedString.Builder, style: HtmlInlineS
             fontSize = style.fontSizeSp?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
             fontWeight = if (style.bold) FontWeight.Bold else null,
             fontStyle = if (style.italic) FontStyle.Italic else null,
+            fontFamily = if (style.monospace) DshCodeFontFamily else null,
+            letterSpacing = style.letterSpacingSp?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
             textDecoration = decoration,
         ),
     )
