@@ -2739,6 +2739,11 @@ private fun ToolDetailBody(
             if (name.isNotBlank() || result.isNotBlank()) ToolSkillCard(name, result, isError)
             else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
         }
+        toolName == "todo_write" -> {
+            val items = parseTodoToolItems(argsJson)
+            if (items != null) ToolTodoCard(items, result, isError)
+            else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
+        }
         toolRowVariant(toolName) == ToolRowVariant.Bash -> {
             val command = jsonText(toolArgsObject(argsJson), "command").ifBlank { toolSummaryBase(toolName, argsJson) }
             if (command.isNotBlank() || result.isNotBlank()) ToolTerminalCard(command, result)
@@ -2756,6 +2761,47 @@ private fun ToolDetailBody(
                 output = result.takeIf { it.isNotBlank() }?.take(12000),
                 errorOutput = isError,
             )
+        }
+    }
+}
+
+@Composable
+private fun ToolTodoCard(items: List<TodoToolItem>, result: String, isError: Boolean) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+        Text(todoToolSummary(items), color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.selector)
+                .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (items.isEmpty()) {
+                Text("暂无任务", color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp)
+            }
+            items.forEach { item ->
+                val (iconRes, tint) = when (item.status) {
+                    "completed" -> R.drawable.lucide_ic_check to p.success
+                    "in_progress" -> R.drawable.lucide_ic_loader to p.accent
+                    else -> R.drawable.lucide_ic_circle to p.textTertiary
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    Icon(painterResource(iconRes), contentDescription = null, tint = tint, modifier = Modifier.padding(top = 2.dp).size(14.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        item.content,
+                        color = if (item.status == "completed") p.textTertiary else p.textPrimary,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        textDecoration = if (item.status == "completed") TextDecoration.LineThrough else null,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        if (isError && result.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(result.take(2000), color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
         }
     }
 }

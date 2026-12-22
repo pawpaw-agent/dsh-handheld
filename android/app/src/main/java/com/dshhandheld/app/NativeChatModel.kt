@@ -490,6 +490,8 @@ internal fun toolSummaryBase(toolName: String, argsJson: String): String {
             firstNonBlank(planMarkdownTitle(jsonText(obj, "plan")), description)
         } else if (toolName == "skill") {
             firstNonBlank(jsonText(obj, "name"), description)
+        } else if (toolName == "todo_write") {
+            parseTodoToolItems(argsJson)?.let(::todoToolSummary) ?: firstNonBlank(description)
         } else if (description.isNotBlank()) {
             description
         } else {
