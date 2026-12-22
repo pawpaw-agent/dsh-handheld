@@ -955,7 +955,7 @@ internal fun NativeMobileChatScreen(
         activity.executeCommand(session.sessionId, invocation.canonicalLine, attachments)
     }
 
-    // @ 文件/会话引用补全：仅尾部活动 token 且有查询时防抖搜索工作区文件并筛选会话；切到 slash 指令面板时静默隐藏。
+    // @ 文件/会话引用补全：仅尾部活动 token 且有查询时防抖；优先调用 Host fileReferences/list 与 sessionReferenceResolver/candidates（对齐 Web），失败回退 workspaceFiles/search 与 loadSessions。
     LaunchedEffect(mentionToken, commandPaletteVisible, session.sessionId, activity.clientGeneration) {
         val token = mentionToken
         if (token == null || commandPaletteVisible) {
@@ -976,19 +976,32 @@ internal fun NativeMobileChatScreen(
         mentionError = null
         try {
             delay(180)
-            val (raw, sessions) = withContext(Dispatchers.IO) {
-                val fileRaw = runCatching { activity.searchWorkspaceFiles(session.sessionId, token.query, "[]", false, true) }.getOrNull()
-                val sessionList = runCatching { activity.loadSessions(includeSubagents = true) }.getOrNull()
-                fileRaw to sessionList
+            val (files, sessions, fileFailed) = withContext(Dispatchers.IO) {
+                val queryArgs = JSONObject().put("agentId", session.sessionId).put("query", token.query).toString()
+                val directFileRaw = runCatching { activity.rpcRaw("fileReferences/list", queryArgs) }.getOrNull()
+                val directFiles = directFileRaw?.let { parseFileReferenceCandidates(it) }
+                var failed = false
+                val files: List<FileMentionCandidate>? = if (directFiles != null) {
+                    directFiles
+                } else {
+                    val searchRaw = runCatching { activity.searchWorkspaceFiles(session.sessionId, token.query, "[]", false, true) }.getOrNull()
+                    val parsed = searchRaw?.let(::parseFileMentionCandidates)
+                    if (parsed == null) failed = true
+                    parsed
+                }
+                val directSessionRaw = runCatching { activity.rpcRaw("sessionReferenceResolver/candidates", queryArgs) }.getOrNull()
+                val directSessions = directSessionRaw?.let { parseSessionReferenceCandidates(it, session.sessionId) }
+                val sessions = if (directSessions != null) {
+                    directSessions
+                } else {
+                    val sessionList = runCatching { activity.loadSessions(includeSubagents = true) }.getOrNull()
+                    sessionList?.let { filterSessionMentionCandidates(it, session.sessionId, token.query) }.orEmpty()
+                }
+                Triple(files, sessions, failed)
             }
-            if (raw == null) {
-                mentionResults = emptyList()
-                mentionError = "搜索工作区文件失败"
-            } else {
-                mentionResults = parseFileMentionCandidates(raw)
-                mentionError = null
-            }
-            sessionMentionResults = sessions?.let { filterSessionMentionCandidates(it, session.sessionId, token.query) } ?: emptyList()
+            mentionResults = files.orEmpty()
+            sessionMentionResults = sessions
+            mentionError = if (fileFailed) "搜索工作区文件失败" else null
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -1012,7 +1025,7 @@ internal fun NativeMobileChatScreen(
 
     fun pickSessionMention(candidate: SessionMentionCandidate) {
         val token = activeFileMention(input) ?: return
-        val next = applySessionMentionSelection(input, token, candidate.sessionId, candidate.label) ?: return
+        val next = applySessionMentionSelection(input, token, candidate.sessionId, candidate.label, candidate.mention) ?: return
         updateInput(next)
         mentionResults = emptyList()
         sessionMentionResults = emptyList()
