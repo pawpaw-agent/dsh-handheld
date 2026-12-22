@@ -462,6 +462,7 @@ internal fun NativeMobileChatScreen(
     var commandsLoading by remember(session.sessionId) { mutableStateOf(false) }
     var commandsError by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var mentionResults by remember(session.sessionId) { mutableStateOf<List<FileMentionCandidate>>(emptyList()) }
+    var sessionMentionResults by remember(session.sessionId) { mutableStateOf<List<SessionMentionCandidate>>(emptyList()) }
     var mentionLoading by remember(session.sessionId) { mutableStateOf(false) }
     var mentionError by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var forceScrollTick by remember(session.sessionId) { mutableIntStateOf(0) }
@@ -954,27 +955,31 @@ internal fun NativeMobileChatScreen(
         activity.executeCommand(session.sessionId, invocation.canonicalLine, attachments)
     }
 
-    // @ 文件引用补全：仅尾部活动 token 且有查询时防抖搜索工作区文件；切到 slash 指令面板时静默隐藏。
+    // @ 文件/会话引用补全：仅尾部活动 token 且有查询时防抖搜索工作区文件并筛选会话；切到 slash 指令面板时静默隐藏。
     LaunchedEffect(mentionToken, commandPaletteVisible, session.sessionId, activity.clientGeneration) {
         val token = mentionToken
         if (token == null || commandPaletteVisible) {
             mentionLoading = false
             mentionError = null
             mentionResults = emptyList()
+            sessionMentionResults = emptyList()
             return@LaunchedEffect
         }
         if (token.query.isBlank()) {
             mentionLoading = false
             mentionError = null
             mentionResults = emptyList()
+            sessionMentionResults = emptyList()
             return@LaunchedEffect
         }
         mentionLoading = true
         mentionError = null
         try {
             delay(180)
-            val raw = withContext(Dispatchers.IO) {
-                runCatching { activity.searchWorkspaceFiles(session.sessionId, token.query, "[]", false, true) }.getOrNull()
+            val (raw, sessions) = withContext(Dispatchers.IO) {
+                val fileRaw = runCatching { activity.searchWorkspaceFiles(session.sessionId, token.query, "[]", false, true) }.getOrNull()
+                val sessionList = runCatching { activity.loadSessions(includeSubagents = true) }.getOrNull()
+                fileRaw to sessionList
             }
             if (raw == null) {
                 mentionResults = emptyList()
@@ -983,10 +988,12 @@ internal fun NativeMobileChatScreen(
                 mentionResults = parseFileMentionCandidates(raw)
                 mentionError = null
             }
+            sessionMentionResults = sessions?.let { filterSessionMentionCandidates(it, session.sessionId, token.query) } ?: emptyList()
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             mentionResults = emptyList()
+            sessionMentionResults = emptyList()
             mentionError = t.message ?: t.javaClass.simpleName
         } finally {
             mentionLoading = false
@@ -999,6 +1006,16 @@ internal fun NativeMobileChatScreen(
         val next = applyFileMentionSelection(input, token, candidate.path, candidate.type) ?: return
         updateInput(next)
         mentionResults = emptyList()
+        sessionMentionResults = emptyList()
+        mentionError = null
+    }
+
+    fun pickSessionMention(candidate: SessionMentionCandidate) {
+        val token = activeFileMention(input) ?: return
+        val next = applySessionMentionSelection(input, token, candidate.sessionId, candidate.label) ?: return
+        updateInput(next)
+        mentionResults = emptyList()
+        sessionMentionResults = emptyList()
         mentionError = null
     }
 
@@ -1527,9 +1544,11 @@ internal fun NativeMobileChatScreen(
                 FileMentionPanel(
                     query = mentionToken.query,
                     candidates = mentionResults,
+                    sessionCandidates = sessionMentionResults,
                     loading = mentionLoading,
                     error = mentionError,
                     onPick = { pickFileMention(it) },
+                    onPickSession = { pickSessionMention(it) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 4.dp),
                 )
             }
@@ -2736,25 +2755,36 @@ private fun ChatRunningRow(startTime: Long, showDivider: Boolean) {
 private fun FileMentionPanel(
     query: String,
     candidates: List<FileMentionCandidate>,
+    sessionCandidates: List<SessionMentionCandidate>,
     loading: Boolean,
     error: String?,
     onPick: (FileMentionCandidate) -> Unit,
+    onPickSession: (SessionMentionCandidate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
     val shape = RoundedCornerShape(18.dp)
     Column(modifier.clip(shape).background(p.layer2).border(1.dp, p.borderL2, shape).padding(vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("引用文件", color = p.textTertiary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text("引用文件 / 对话", color = p.textTertiary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             if (loading) CircularProgressIndicator(color = p.accent, strokeWidth = 1.4.dp, modifier = Modifier.size(12.dp))
         }
+        if (error != null) {
+            Text("文件搜索失败：$error", color = p.error, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         when {
-            error != null -> Text("文件搜索失败：$error", color = p.error, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            query.isBlank() -> Text("继续输入路径以筛选工作区文件（空格路径可用引号）", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-            candidates.isEmpty() && loading -> Text("正在搜索工作区文件…", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-            candidates.isEmpty() -> Text("无匹配文件；发送将保留当前 @ 文本", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-            else -> Column(Modifier.heightIn(max = 232.dp).verticalScroll(rememberScrollState())) {
-                candidates.forEach { candidate -> FileMentionRow(candidate, onClick = { onPick(candidate) }) }
+            query.isBlank() -> Text("继续输入以筛选工作区文件或对话（空格路径可用引号）", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            candidates.isEmpty() && sessionCandidates.isEmpty() && loading -> Text("正在搜索工作区文件与对话…", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            candidates.isEmpty() && sessionCandidates.isEmpty() -> Text("无匹配文件或对话；发送将保留当前 @ 文本", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            else -> Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                if (candidates.isNotEmpty()) {
+                    Text("文件", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
+                    candidates.forEach { candidate -> FileMentionRow(candidate, onClick = { onPick(candidate) }) }
+                }
+                if (sessionCandidates.isNotEmpty()) {
+                    Text("对话", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
+                    sessionCandidates.forEach { candidate -> SessionMentionRow(candidate, onClick = { onPickSession(candidate) }) }
+                }
             }
         }
     }
@@ -2778,6 +2808,20 @@ private fun FileMentionRow(candidate: FileMentionCandidate, onClick: () -> Unit)
         if (candidate.isDirectory) {
             Text("目录", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
         }
+    }
+}
+
+@Composable
+private fun SessionMentionRow(candidate: SessionMentionCandidate, onClick: () -> Unit) {
+    val p = LocalDshPalette.current
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.lucide_ic_message_circle), null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(candidate.label, color = p.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("对话", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
     }
 }
 

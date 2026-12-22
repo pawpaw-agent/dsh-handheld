@@ -57,4 +57,43 @@ class NativeAtMentionCompletionTest {
         assertTrue(parseFileMentionCandidates("{}").isEmpty())
         assertTrue(parseFileMentionCandidates(null).isEmpty())
     }
+
+    @Test
+    fun formatsSessionReferenceMentionsCanonically() {
+        assertEquals("@[s1](dsh-session:InMxIg)", formatSessionReferenceMention("s1"))
+        assertEquals("@[session_abc-1](dsh-session:InNlc3Npb25fYWJjLTEi)", formatSessionReferenceMention("session_abc-1", "session_abc-1"))
+        assertEquals("@[a\\]b\\\\c](dsh-session:InMxIg)", formatSessionReferenceMention("s1", "a]b\\c"))
+        assertEquals("@[My Title](dsh-session:InMxIg)", formatSessionReferenceMention("s1", " My\nTitle "))
+        assertEquals("@[s1](dsh-session:InMxIg)", formatSessionReferenceMention("s1", "   "))
+        assertNull(formatSessionReferenceMention("   ", "label"))
+    }
+
+    @Test
+    fun replacesActiveTokenWithSessionReference() {
+        val active = activeFileMention("see @abc")!!
+        assertEquals("see @[Title](dsh-session:InMxIg) ", applySessionMentionSelection("see @abc", active, "s1", "Title"))
+        val quoted = activeFileMention("see @\"my ses")!!
+        assertEquals("see @[Title](dsh-session:InMxIg) ", applySessionMentionSelection("see @\"my ses", quoted, "s1", "Title"))
+        assertNull(applySessionMentionSelection("x", ActiveFileMention(start = 3, query = "", quoted = false), "s1", "T"))
+        assertNull(applySessionMentionSelection("x", active, "   ", "T"))
+    }
+
+    @Test
+    fun filtersSessionCandidatesExcludingSelfAndBlankQuery() {
+        val sessions = listOf(
+            NativeSessionItem("current", "Current Session", "/w", true, false, 300L),
+            NativeSessionItem("s1", "Alpha Title", "/w/project", false, false, 200L),
+            NativeSessionItem("s2", "", "/other", false, false, 150L),
+            NativeSessionItem("s3", "Alpha Notes", "/w", false, false, 100L),
+        )
+        val alpha = filterSessionMentionCandidates(sessions, "current", "alpha")
+        assertEquals(listOf(SessionMentionCandidate("s1", "Alpha Title", "Alpha Title"), SessionMentionCandidate("s3", "Alpha Notes", "Alpha Notes")), alpha)
+        val byId = filterSessionMentionCandidates(sessions, "current", "S2")
+        assertEquals(listOf(SessionMentionCandidate("s2", "s2", "s2")), byId)
+        val byPath = filterSessionMentionCandidates(sessions, "current", "/other")
+        assertEquals(listOf("s2"), byPath.map { it.sessionId })
+        assertTrue(filterSessionMentionCandidates(sessions, "current", "  ").isEmpty())
+        assertTrue(filterSessionMentionCandidates(sessions, "current", "alpha", limit = 1).size == 1)
+        assertTrue(filterSessionMentionCandidates(sessions, "current", "current").none { it.sessionId == "current" })
+    }
 }

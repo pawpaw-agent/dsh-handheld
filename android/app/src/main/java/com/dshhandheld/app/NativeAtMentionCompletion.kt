@@ -58,6 +58,64 @@ internal fun applyFileMentionSelection(text: String, active: ActiveFileMention, 
     return text.substring(0, active.start) + mention + suffix
 }
 
+/** @ 会话引用候选（对齐 Web sessionReferenceResolver/candidates 的展示字段）。 */
+internal data class SessionMentionCandidate(
+    val sessionId: String,
+    val label: String,
+    val title: String,
+)
+
+/**
+ * 对齐 Web session-reference grammar：@[label](dsh-session:<base64url(JSON(sessionId))>)。
+ * label 去除换行/压缩空白并转义反斜杠与 ]；空 label 回退 sessionId。
+ */
+internal fun formatSessionReferenceMention(sessionId: String, label: String? = null): String? {
+    val id = sessionId.trim()
+    if (id.isEmpty()) return null
+    val cleaned = (label?.trim().takeUnless { it.isNullOrEmpty() } ?: id).replace(Regex("\\s+"), " ")
+    val escaped = cleaned.replace("\\", "\\\\").replace("]", "\\]")
+    if (escaped.isEmpty()) return null
+    val payload = java.util.Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(JSONObject.quote(id).toByteArray(Charsets.UTF_8))
+    return "@[" + escaped + "](dsh-session:" + payload + ")"
+}
+
+/** 用选中的会话引用替换当前尾部 @ token（后补空格结束引用）。 */
+internal fun applySessionMentionSelection(text: String, active: ActiveFileMention, sessionId: String, label: String): String? {
+    val mention = formatSessionReferenceMention(sessionId, label) ?: return null
+    if (active.start !in 0..text.length) return null
+    return text.substring(0, active.start) + mention + " "
+}
+
+/**
+ * 从当前会话列表筛选可引用的会话候选：排除当前会话与空 id，按 title / sessionId / cwd 不区分大小写子串匹配，
+ * 保持传入顺序（调用方按更新时间排序）并截断 limit。查询为空返回空列表。
+ */
+internal fun filterSessionMentionCandidates(
+    sessions: List<NativeSessionItem>,
+    currentSessionId: String,
+    query: String,
+    limit: Int = 10,
+): List<SessionMentionCandidate> {
+    val needle = query.trim()
+    if (needle.isEmpty() || limit <= 0) return emptyList()
+    val out = ArrayList<SessionMentionCandidate>()
+    for (session in sessions) {
+        if (session.sessionId.isBlank() || session.sessionId == currentSessionId) continue
+        val title = session.title.trim()
+        if (title.isBlank() && session.sessionId.isBlank()) continue
+        val matches = title.contains(needle, ignoreCase = true) ||
+            session.sessionId.contains(needle, ignoreCase = true) ||
+            session.cwd.contains(needle, ignoreCase = true) ||
+            session.workingDirectory.contains(needle, ignoreCase = true)
+        if (!matches) continue
+        val display = title.replace(Regex("\\s+"), " ").ifBlank { session.sessionId }
+        out += SessionMentionCandidate(session.sessionId, display, title.ifBlank { session.sessionId })
+        if (out.size >= limit) break
+    }
+    return out
+}
+
 /** 解析 workspaceFiles/search 的 matches：去重、跳过 other/空路径/含引号；按原顺序截断 limit。 */
 internal fun parseFileMentionCandidates(raw: String?, limit: Int = 20): List<FileMentionCandidate> {
     val root = runCatching { JSONObject(raw.orEmpty()) }.getOrNull() ?: return emptyList()
