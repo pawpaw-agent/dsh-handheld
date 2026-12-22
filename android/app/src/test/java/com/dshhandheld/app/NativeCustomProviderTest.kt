@@ -456,4 +456,14 @@ class NativeCustomProviderTest {
         assertEquals("b", reordered.getJSONArray("models").getJSONObject(0).optString("id"))
         assertEquals(false, reordered.getJSONArray("models").getJSONObject(0).opt("reasoningEfforts"))
     }
+
+    @Test
+    fun togglesCatalogModelIdsFromBuiltInList() {
+        assertEquals("a", toggleCatalogModelId("", "a"))
+        assertEquals("a\nb", toggleCatalogModelId("a", "b"))
+        assertEquals("b", toggleCatalogModelId("a\nb", "a"))
+        assertEquals("a\nb\nc", toggleCatalogModelId("a\nb", "c"))
+        assertEquals("a", toggleCatalogModelId("a, b", "b"))
+        assertEquals("a\nb", toggleCatalogModelId("a\nb", " "))
+    }
 }
