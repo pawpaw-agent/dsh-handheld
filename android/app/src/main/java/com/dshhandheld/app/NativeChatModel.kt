@@ -353,6 +353,7 @@ internal fun toolTitleLabel(toolName: String): String = when (toolName) {
     "edit", "apply_patch" -> "编辑"
     "run_code", "cua_run_code" -> "源代码"
     "todo_write" -> "更新任务清单"
+    "exit_plan_mode" -> "提交计划"
     "ask_user_question" -> "提问"
     "create_goal" -> "创建目标"
     "get_goal" -> "查看目标"
@@ -481,7 +482,11 @@ internal fun toolSummaryBase(toolName: String, argsJson: String): String {
             description, jsonStringList(obj, "queries"), jsonText(obj, "query"), jsonText(obj, "pattern"), jsonText(obj, "url"), path,
         )
         ToolRowVariant.Code -> description
-        ToolRowVariant.Others -> if (description.isNotBlank()) description else {
+        ToolRowVariant.Others -> if (toolName == "exit_plan_mode") {
+            firstNonBlank(planMarkdownTitle(jsonText(obj, "plan")), description)
+        } else if (description.isNotBlank()) {
+            description
+        } else {
             var found = ""
             val keys = obj.keys()
             while (keys.hasNext() && found.isBlank()) {
@@ -493,6 +498,14 @@ internal fun toolSummaryBase(toolName: String, argsJson: String): String {
         }
     }
     return toolFirstLine(raw)
+}
+
+/** 计划 Markdown 的标题：取首个 # 标题；无标题回退首行非空文本，再回退「计划」。用于计划工具卡片与摘要。 */
+internal fun planMarkdownTitle(plan: String): String {
+    val heading = plan.lineSequence().map { it.trim() }.firstOrNull { Regex("^#{1,6}\\s+\\S").containsMatchIn(it) }
+    val headingText = heading?.replaceFirst(Regex("^#{1,6}\\s+"), "")?.trim().orEmpty()
+    if (headingText.isNotEmpty()) return headingText
+    return plan.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(120) ?: "计划"
 }
 
 private fun applyPatchSummary(obj: JSONObject): String {

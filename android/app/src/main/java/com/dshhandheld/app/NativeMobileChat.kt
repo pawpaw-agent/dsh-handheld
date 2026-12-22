@@ -2706,6 +2706,11 @@ private fun ToolDetailBody(
             if (content.isNotBlank()) ToolReadCard(pathLabel, content)
             else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
         }
+        toolName == "exit_plan_mode" -> {
+            val plan = toolArgsObject(argsJson)?.optString("plan").orEmpty()
+            if (plan.isNotBlank()) ToolPlanCard(plan, result, isError)
+            else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
+        }
         toolRowVariant(toolName) == ToolRowVariant.Bash -> {
             val command = jsonText(toolArgsObject(argsJson), "command").ifBlank { toolSummaryBase(toolName, argsJson) }
             if (command.isNotBlank() || result.isNotBlank()) ToolTerminalCard(command, result)
@@ -2722,6 +2727,32 @@ private fun ToolDetailBody(
                 input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) },
                 output = result.takeIf { it.isNotBlank() }?.take(12000),
                 errorOutput = isError,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolPlanCard(plan: String, result: String, isError: Boolean) {
+    val p = LocalDshPalette.current
+    val title = remember(plan) { planMarkdownTitle(plan) }
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+        Text(title, color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp))
+        Box(
+            Modifier.fillMaxWidth().heightIn(max = 360.dp).clip(RoundedCornerShape(12.dp))
+                .background(p.selector).border(1.dp, p.borderL2, RoundedCornerShape(12.dp))
+                .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            MobileMarkdown(plan, imageContext = null)
+        }
+        if (result.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                result.take(2000),
+                color = if (isError) p.error else p.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
             )
         }
     }

@@ -374,6 +374,17 @@ class NativeChatModelTest {
     }
 
     @Test
+    fun buildsPlanToolTitleSummaryAndHeading() {
+        assertEquals("提交计划", toolTitleLabel("exit_plan_mode"))
+        val args = org.json.JSONObject().put("plan", "# 对齐 Web 计划\n\n- 步骤一").toString()
+        assertEquals("对齐 Web 计划", toolSummaryBase("exit_plan_mode", args))
+        assertEquals("对齐 Web 计划", planMarkdownTitle("# 对齐 Web 计划\n\n正文"))
+        assertEquals("Sub Title", planMarkdownTitle("\n  ## Sub Title  \n正文"))
+        assertEquals("plain first line", planMarkdownTitle("\nplain first line\nsecond"))
+        assertEquals("计划", planMarkdownTitle(""))
+    }
+
+    @Test
     fun toolLabelsMatchWebDirectAndActivityTitles() {
         assertEquals("读取", toolTitleLabel("read"))
         assertEquals("读取图片", toolTitleLabel("read_image"))
