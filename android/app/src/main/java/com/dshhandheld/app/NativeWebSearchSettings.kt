@@ -106,6 +106,13 @@ internal fun webSearchBillingOverrideFields(value: JSONObject?, capability: Stri
     return fields.filter { value?.optString(it)?.trim()?.isNotEmpty() == true }
 }
 
+/** AnySearch 页脚提示：已提供「网页搜索」设置页时引导过去，否则保留 Web 端说明。 */
+internal fun anySearchRoutingHint(webSearchPageAvailable: Boolean): String = if (webSearchPageAvailable) {
+    "API Key、连通性与运行状态在本页管理；web_search / web_fetch 的搜索源路由、DeepSeek API 等可在「网页搜索」页调整。"
+} else {
+    "原生端仅提供 API Key 与运行状态管理；web_search / web_fetch 的搜索源路由切换请在 Web 端设置。"
+}
+
 internal fun webSearchBillingValue(raw: String?): String =
     raw?.trim()?.takeIf { it == "auto" || it == "account" || it == "api-key" } ?: "auto"
 
