@@ -461,6 +461,9 @@ internal fun NativeMobileChatScreen(
     var commandsLoaded by remember(session.sessionId) { mutableStateOf(false) }
     var commandsLoading by remember(session.sessionId) { mutableStateOf(false) }
     var commandsError by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    var mentionResults by remember(session.sessionId) { mutableStateOf<List<FileMentionCandidate>>(emptyList()) }
+    var mentionLoading by remember(session.sessionId) { mutableStateOf(false) }
+    var mentionError by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var forceScrollTick by remember(session.sessionId) { mutableIntStateOf(0) }
     var handledForceTick by remember(session.sessionId) { mutableIntStateOf(0) }
     val  turnTails = remember(chatState.rows) { deriveTurnTails(chatState.rows) }
@@ -551,6 +554,7 @@ internal fun NativeMobileChatScreen(
     val slashDraft = input.trimStart()
     val slashQuery: String? = if (slashDraft.startsWith("/") && slashDraft.none { it.isWhitespace() }) slashDraft.substring(1) else null
     val commandPaletteVisible = slashQuery != null && pending.isEmpty()
+    val mentionToken = remember(input) { activeFileMention(input) }
     val orderedCommands = remember(commandCatalog) { orderedCommandDescriptors(commandCatalog) }
     val paletteCommands = if (slashQuery != null) {
         orderedCommands.filter { cmd ->
@@ -950,7 +954,54 @@ internal fun NativeMobileChatScreen(
         activity.executeCommand(session.sessionId, invocation.canonicalLine, attachments)
     }
 
-    /** 从 `+` 菜单或 slash 面板选中指令：带 input 的插入本地化 token 等用户补参数，无 input 的直接执行。 */
+    // @ 文件引用补全：仅尾部活动 token 且有查询时防抖搜索工作区文件；切到 slash 指令面板时静默隐藏。
+    LaunchedEffect(mentionToken, commandPaletteVisible, session.sessionId, activity.clientGeneration) {
+        val token = mentionToken
+        if (token == null || commandPaletteVisible) {
+            mentionLoading = false
+            mentionError = null
+            mentionResults = emptyList()
+            return@LaunchedEffect
+        }
+        if (token.query.isBlank()) {
+            mentionLoading = false
+            mentionError = null
+            mentionResults = emptyList()
+            return@LaunchedEffect
+        }
+        mentionLoading = true
+        mentionError = null
+        try {
+            delay(180)
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { activity.searchWorkspaceFiles(session.sessionId, token.query, "[]", false, true) }.getOrNull()
+            }
+            if (raw == null) {
+                mentionResults = emptyList()
+                mentionError = "搜索工作区文件失败"
+            } else {
+                mentionResults = parseFileMentionCandidates(raw)
+                mentionError = null
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            mentionResults = emptyList()
+            mentionError = t.message ?: t.javaClass.simpleName
+        } finally {
+            mentionLoading = false
+        }
+    }
+
+    /** 从  菜单或 slash 面板选中指令：带 input 的插入本地化 token 等用户补参数，无 input 的直接执行。 */
+    fun pickFileMention(candidate: FileMentionCandidate) {
+        val token = activeFileMention(input) ?: return
+        val next = applyFileMentionSelection(input, token, candidate.path, candidate.type) ?: return
+        updateInput(next)
+        mentionResults = emptyList()
+        mentionError = null
+    }
+
     fun pickCommand(cmd: NativeCommandDescriptor) {
         if (sending) return
         if (cmd.name == "feedback") {
@@ -1472,6 +1523,16 @@ internal fun NativeMobileChatScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 4.dp),
                 )
             }
+            if (mentionToken != null && !commandPaletteVisible) {
+                FileMentionPanel(
+                    query = mentionToken.query,
+                    candidates = mentionResults,
+                    loading = mentionLoading,
+                    error = mentionError,
+                    onPick = { pickFileMention(it) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 4.dp),
+                )
+            }
             goal?.takeIf { goalPhaseLabel(it) != null }?.let { currentGoal ->
                 GoalDock(
                     goal = currentGoal,
@@ -1533,7 +1594,7 @@ internal fun NativeMobileChatScreen(
                     onStop = { stopNow() },
                     onVoice = { onToast("语音输入暂未支持") },
                     showModelBadge = false,
-                    placeholder = "发消息或创建任务, / 调用指令",
+                    placeholder = "发消息或创建任务, / 调用指令, @ 引用文件",
                     showCommandsSection = true,
                     commands = orderedCommands,
                     commandsLoading = commandsLoading,
@@ -2667,6 +2728,55 @@ private fun ChatRunningRow(startTime: Long, showDivider: Boolean) {
                     fontWeight = FontWeight.Medium,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun FileMentionPanel(
+    query: String,
+    candidates: List<FileMentionCandidate>,
+    loading: Boolean,
+    error: String?,
+    onPick: (FileMentionCandidate) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalDshPalette.current
+    val shape = RoundedCornerShape(18.dp)
+    Column(modifier.clip(shape).background(p.layer2).border(1.dp, p.borderL2, shape).padding(vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("引用文件", color = p.textTertiary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            if (loading) CircularProgressIndicator(color = p.accent, strokeWidth = 1.4.dp, modifier = Modifier.size(12.dp))
+        }
+        when {
+            error != null -> Text("文件搜索失败：$error", color = p.error, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            query.isBlank() -> Text("继续输入路径以筛选工作区文件（空格路径可用引号）", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            candidates.isEmpty() && loading -> Text("正在搜索工作区文件…", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            candidates.isEmpty() -> Text("无匹配文件；发送将保留当前 @ 文本", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            else -> Column(Modifier.heightIn(max = 232.dp).verticalScroll(rememberScrollState())) {
+                candidates.forEach { candidate -> FileMentionRow(candidate, onClick = { onPick(candidate) }) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileMentionRow(candidate: FileMentionCandidate, onClick: () -> Unit) {
+    val p = LocalDshPalette.current
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painterResource(if (candidate.isDirectory) R.drawable.lucide_ic_folder else R.drawable.lucide_ic_file_text),
+            null,
+            tint = p.textSecondary,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(candidate.path, color = p.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (candidate.isDirectory) {
+            Text("目录", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
         }
     }
 }
