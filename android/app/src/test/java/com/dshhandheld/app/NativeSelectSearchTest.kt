@@ -36,4 +36,20 @@ class NativeSelectSearchTest {
         assertFalse(shouldShowSelectSearch(2, threshold = 3))
         assertTrue(shouldShowSelectSearch(3, threshold = 3))
     }
+    @Test
+    fun filtersWorkspaceAndPresetPickerItems() {
+        val workspaces = listOf(
+            NativeWorkspace("w1", "工作区 A", "/tmp/alpha"),
+            NativeWorkspace("w2", "Hobby", "/home/user/beta"),
+        )
+        assertEquals(workspaces, filterSelectOptions("", workspaces) { listOf(it.title, it.path, it.workspaceId) })
+        assertEquals(listOf(workspaces[0]), filterSelectOptions("ALPHA", workspaces) { listOf(it.title, it.path, it.workspaceId) })
+        assertEquals(listOf(workspaces[1]), filterSelectOptions("hobby", workspaces) { listOf(it.title, it.path, it.workspaceId) })
+        assertEquals(listOf(workspaces[1]), filterSelectOptions("w2", workspaces) { listOf(it.title, it.path, it.workspaceId) })
+        assertTrue(filterSelectOptions("nope", workspaces) { listOf(it.title, it.path, it.workspaceId) }.isEmpty())
+        val presets = listOf(MobilePresetOption("ptc", "PTC 模式"), MobilePresetOption("standard", "标准模式"))
+        assertEquals(listOf(presets[0]), filterSelectOptions("ptc", presets) { listOf(it.name, it.id) })
+        assertEquals(listOf(presets[1]), filterSelectOptions("标准", presets) { listOf(it.name, it.id) })
+        assertTrue(filterSelectOptions("missing", presets) { listOf(it.name, it.id) }.isEmpty())
+    }
 }
