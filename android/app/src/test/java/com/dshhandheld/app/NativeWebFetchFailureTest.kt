@@ -43,4 +43,14 @@ class NativeWebFetchFailureTest {
         assertNull(autoReviewDenial("AutoReviewDeniedError", "OTHER", "x"))
         assertNull(autoReviewDenial("", "", ""))
     }
+
+    @Test
+    fun buildsFriendlyToolErrorSummary() {
+        assertEquals("Auto review 已拒绝", toolErrorSummary("AutoReviewDeniedError", "AUTO_REVIEW_DENIED", "原因", "raw"))
+        assertEquals("无法解析域名，请检查网络、代理或 DNS 设置", toolErrorSummary("WebError", "WEB_FETCH_DNS_FAILED", "", "raw"))
+        assertEquals("已取消", toolErrorSummary("", "ASK_CANCELLED", "", "raw"))
+        assertEquals("已中断", toolErrorSummary("", "ASK_ABORTED", "", "raw"))
+        assertEquals("第一行错误", toolErrorSummary("", "OTHER", "", "第一行错误\n第二行"))
+        assertEquals("失败", toolErrorSummary("", "", "", "  "))
+    }
 }

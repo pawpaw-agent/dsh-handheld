@@ -41,3 +41,11 @@ internal fun autoReviewDenial(errorName: String, errorCode: String, errorReason:
     val reason = normalized.ifBlank { "Auto review 未授权此次操作" }
     return AutoReviewDenial("Auto review 已拒绝", "工具未执行。原因：" + reason)
 }
+
+/** 折叠工具行的错误摘要（对齐 Web errorSummary）：Auto review / web_fetch / 提问取消中断优先，否则回退结果首行或「失败」。 */
+internal fun toolErrorSummary(errorName: String, errorCode: String, errorReason: String, result: String): String {
+    autoReviewDenial(errorName, errorCode, errorReason)?.let { return it.summary }
+    webFetchFailureLabel(errorCode)?.let { return it }
+    askQuestionErrorState(errorCode)?.let { return it.summary }
+    return toolFirstLine(result).ifBlank { "失败" }
+}
