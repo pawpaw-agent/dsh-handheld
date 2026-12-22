@@ -2546,6 +2546,7 @@ internal fun ChatToolRootRow(
                     isError = row.toolError,
                     cwd = cwd,
                     home = home,
+                    onOpenFile = onOpenFile,
                     errorCode = row.toolErrorCode,
                     errorName = row.toolErrorName,
                     errorReason = row.toolErrorReason,
@@ -2702,6 +2703,7 @@ internal fun ToolSubCallRow(
                 isError = sub.isError,
                 cwd = cwd,
                 home = home,
+                onOpenFile = onOpenFile,
             )
         }
     }
@@ -2719,6 +2721,7 @@ private fun ToolDetailBody(
     isError: Boolean,
     cwd: String,
     home: String,
+    onOpenFile: (String) -> Unit = {},
     errorCode: String = "",
     errorName: String = "",
     errorReason: String = "",
@@ -2794,6 +2797,18 @@ private fun ToolDetailBody(
                 argsJson.isNotBlank() -> ToolIoCard(input = prettyJson(argsJson))
             }
         }
+        toolName == "grep" -> {
+            val card = if (!isError) parseGrepMeta(toolMeta) else null
+            if (card != null) ToolGrepCard(card, onOpenFile)
+            else if (result.isNotBlank()) ToolIoCard(output = result.take(12000), errorOutput = isError)
+            else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
+        }
+        toolName == "glob" -> {
+            val card = if (!isError) parseGlobMeta(toolMeta) else null
+            if (card != null) ToolGlobCard(card, onOpenFile)
+            else if (result.isNotBlank()) ToolIoCard(output = result.take(12000), errorOutput = isError)
+            else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
+        }
         toolRowVariant(toolName) == ToolRowVariant.Search -> {
             if (result.isNotBlank()) ToolIoCard(output = result.take(12000), errorOutput = isError)
             else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
@@ -2855,6 +2870,88 @@ private fun ToolAskQuestionCard(
         if (isError && result.isNotBlank() && errorState == null) {
             Spacer(Modifier.height(6.dp))
             Text(result.take(2000), color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+@Composable
+private fun ToolGrepCard(card: GrepCard, onOpenFile: (String) -> Unit) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(grepSearchSummary(card), color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        if (card.files.isEmpty()) {
+            Text("无结果", color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp)
+        } else {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(10.dp)).background(p.selector)
+                    .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(vertical = 4.dp),
+            ) {
+                card.files.forEachIndexed { fileIndex, file ->
+                    Text(
+                        file.path,
+                        color = p.link,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = DshCodeFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenFile(file.path) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    file.matches.forEach { match ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp), verticalAlignment = Alignment.Top) {
+                            Text(match.lineNumber.toString(), color = p.textTertiary, fontSize = 11.sp, lineHeight = 18.sp, modifier = Modifier.width(36.dp))
+                            Text(
+                                match.line,
+                                color = p.textPrimary,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                fontFamily = DshCodeFontFamily,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (fileIndex != card.files.lastIndex) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).height(1.dp).background(p.borderL1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolGlobCard(card: GlobCard, onOpenFile: (String) -> Unit) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(globSearchSummary(card), color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        if (card.paths.isEmpty()) {
+            Text("无结果", color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp)
+        } else {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(10.dp)).background(p.selector)
+                    .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(vertical = 4.dp),
+            ) {
+                card.paths.forEachIndexed { index, path ->
+                    Text(
+                        path,
+                        color = p.link,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = DshCodeFontFamily,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenFile(path) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    if (index != card.paths.lastIndex) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(p.borderL1))
+                    }
+                }
+            }
         }
     }
 }

@@ -33,7 +33,7 @@ internal fun toolMetaFromResult(data: JSONObject?): String {
     return if (meta is JSONObject || meta is JSONArray) meta.toString() else ""
 }
 
-private fun parseJsonObject(raw: String?): JSONObject? {
+internal fun parseJsonObject(raw: String?): JSONObject? {
     val text = raw?.trim().orEmpty()
     if (text.isEmpty()) return null
     return runCatching { JSONObject(text) }.getOrNull()
