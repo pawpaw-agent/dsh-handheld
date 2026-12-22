@@ -76,4 +76,18 @@ class NativeTerminalInputTest {
         assertEquals(64, terminalMouseWheelButton(true))
         assertEquals(65, terminalMouseWheelButton(false))
     }
+
+    @Test fun plansTerminalReconnectAndWatchBackoff() {
+        assertEquals(5, TERMINAL_MAX_AUTO_RECONNECT)
+        assertEquals(1_000L, terminalReconnectDelayMs(1))
+        assertEquals(2_500L, terminalReconnectDelayMs(2))
+        assertEquals(5_000L, terminalReconnectDelayMs(3))
+        assertEquals(5_000L, terminalReconnectDelayMs(5))
+        assertEquals(12, TERMINAL_WATCH_MAX_RETRIES)
+        assertEquals(2_000L, terminalWatchRetryDelayMs(1))
+        assertEquals(4_000L, terminalWatchRetryDelayMs(2))
+        assertEquals(8_000L, terminalWatchRetryDelayMs(3))
+        assertEquals(15_000L, terminalWatchRetryDelayMs(4))
+        assertEquals(15_000L, terminalWatchRetryDelayMs(12))
+    }
 }

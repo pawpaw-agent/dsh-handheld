@@ -65,6 +65,21 @@ internal const val TERMINAL_BRACKETED_PASTE_END = "\u001b[201~"
  * 将（经 emulator.paste 处理的）待发送文本切成符合 Host 输入帧大小的分片。
  * 括号粘贴模式用 ESC[200~ / ESC[201~ 包裹；分片时首片保留开始标记、末片保留结束标记，避免标记被截断。
  */
+/** 终端 attach 自动重连上限（首轮失败后最多再试 5 次，之后进入需手动重连状态）。 */
+internal const val TERMINAL_MAX_AUTO_RECONNECT = 5
+
+internal fun terminalReconnectDelayMs(attempt: Int): Long = when (attempt) {
+    1 -> 1_000L
+    2 -> 2_500L
+    else -> 5_000L
+}
+
+/** 终端 watch（目录同步）失败后的静默重试上限与退避：2s/4s/8s/15s... 最多 12 次。 */
+internal const val TERMINAL_WATCH_MAX_RETRIES = 12
+
+internal fun terminalWatchRetryDelayMs(attempt: Int): Long =
+    minOf(1_000L shl minOf(attempt, 4), 15_000L)
+
 /** 滚轮方向对应的 Termux 鼠标按钮编号（64 上滚 / 65 下滚）。 */
 internal fun terminalMouseWheelButton(up: Boolean): Int = if (up) 64 else 65
 
