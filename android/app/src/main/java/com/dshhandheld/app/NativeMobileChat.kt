@@ -428,7 +428,12 @@ internal fun NativeMobileChatScreen(
     val programmaticScroll = remember(session.sessionId) { booleanArrayOf(false) }
     // 用户手指拖动中：即使恰逢程序化跟随窗口，也必须让上翻意图生效。
     val userDragging = remember(session.sessionId) { booleanArrayOf(false) }
-    var input by remember(session.sessionId) { mutableStateOf("") }
+    val composerDrafts = remember(activity) { NativeComposerDraftStore(activity.applicationContext) }
+    var input by remember(session.sessionId) { mutableStateOf(composerDrafts.load(session.sessionId)) }
+    fun updateInput(value: String) {
+        input = value
+        composerDrafts.save(session.sessionId, value)
+    }
     var pickedImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
     var pickedFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
     var sending by remember(session.sessionId) { mutableStateOf(false) }
@@ -955,7 +960,7 @@ internal fun NativeMobileChatScreen(
         val face = chatCommandFace(cmd.name, cmd.definitionId, cmd.description)
         if (cmd.inputHint != null) {
             val trimmed = input.trimStart()
-            input = when {
+            val nextInput = when {
                 trimmed.isEmpty() -> "/${face.token} "
                 trimmed.startsWith("/") && trimmed.none { it.isWhitespace() } -> "/${face.token} "
                 trimmed.startsWith("/") -> {
@@ -965,6 +970,7 @@ internal fun NativeMobileChatScreen(
                 }
                 else -> "/${face.token} $trimmed"
             }
+            updateInput(nextInput)
             return
         }
         val hasAttachments = pickedImage != null || pickedFile != null
@@ -984,7 +990,7 @@ internal fun NativeMobileChatScreen(
                     else -> {
                         pickedImage = null
                         pickedFile = null
-                        if (clearDraft) input = ""
+                        if (clearDraft) updateInput("")
                         if (cmd.name == "goal") goalReloadKey++
                     }
                 }
@@ -1094,7 +1100,7 @@ internal fun NativeMobileChatScreen(
                             onToast("/feedback 不接受附件，请先移除附件")
                             return@launch
                         }
-                        input = ""
+                        updateInput("")
                         feedbackTarget = NativeFeedbackTarget(sessionWide = true)
                         return@launch
                     }
@@ -1109,7 +1115,7 @@ internal fun NativeMobileChatScreen(
                         result == null -> onToast("未知或格式不正确的指令：${invocation.canonicalLine}")
                         !result.ok -> onToast(result.text.ifBlank { "/${invocation.descriptor.name} 执行失败" })
                         else -> {
-                            input = ""
+                            updateInput("")
                             pickedImage = null
                             pickedFile = null
                             if (commandName == "goal") goalReloadKey++
@@ -1126,7 +1132,7 @@ internal fun NativeMobileChatScreen(
                             activity.sendPromptContent(session.sessionId, buildPromptContentJson(text, image, receipt), mode)
                         }
                     }
-                    input = ""
+                    updateInput("")
                     pickedImage = null
                     pickedFile = null
                     running = true
@@ -1508,7 +1514,7 @@ internal fun NativeMobileChatScreen(
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 0.dp)) {
                 MobileComposer(
                     text = input,
-                    onTextChange = { input = it },
+                    onTextChange = { updateInput(it) },
                     pickedImage = pickedImage,
                     pickedFile = pickedFile,
                     onPickImage = pickImage,
