@@ -70,6 +70,33 @@ internal fun parseOptionalBoundedInt(raw: String, min: Int, max: Int? = null): O
     return OptionalBoundedInt(value, true)
 }
 
+/** 提供方类型（对齐 Web searchKind/fetchKind）：决定是否显示 DeepSeek 计费方式与插件提示。 */
+internal enum class WebSearchProviderKind { None, DeepSeek, Legacy, Local, Plugin }
+
+internal fun webSearchProviderKind(
+    capability: String,
+    id: String,
+    providers: List<WebSearchProviderUi>,
+    providersKnown: Boolean,
+): WebSearchProviderKind {
+    if (id.isBlank()) return WebSearchProviderKind.None
+    val registered = !providersKnown || providers.any { it.id == id }
+    if (!registered) return WebSearchProviderKind.None
+    return when (capability) {
+        "search" -> when (id) {
+            "deepseek-search-api" -> WebSearchProviderKind.DeepSeek
+            "deepseek-official" -> WebSearchProviderKind.Legacy
+            else -> if (providersKnown) WebSearchProviderKind.Plugin else WebSearchProviderKind.None
+        }
+        "fetch" -> when (id) {
+            "http" -> WebSearchProviderKind.Local
+            "deepseek-fetch-api" -> WebSearchProviderKind.DeepSeek
+            else -> if (providersKnown) WebSearchProviderKind.Plugin else WebSearchProviderKind.None
+        }
+        else -> WebSearchProviderKind.None
+    }
+}
+
 internal fun webSearchBillingValue(raw: String?): String =
     raw?.trim()?.takeIf { it == "auto" || it == "account" || it == "api-key" } ?: "auto"
 
