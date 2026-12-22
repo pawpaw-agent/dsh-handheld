@@ -28,6 +28,34 @@ internal fun stripMarkdownForSpeech(markdown: String, maxChars: Int = 4000): Str
     return lines.joinToString("\n").take(maxChars)
 }
 
+/**
+ * 把朗读文本切成不超过 maxChars 的块（优先在句子标点/换行/空白处切分），
+ * 避免超过系统 TextToSpeech 单次输入上限导致长回复被截断或启动失败。
+ */
+internal fun splitSpeechChunks(text: String, maxChars: Int = 3500): List<String> {
+    if (maxChars <= 0) return emptyList()
+    val normalized = text.trim()
+    if (normalized.isEmpty()) return emptyList()
+    val chunks = ArrayList<String>()
+    var start = 0
+    while (start < normalized.length) {
+        var end = minOf(start + maxChars, normalized.length)
+        if (end < normalized.length) {
+            val window = normalized.substring(start, end)
+            val sentenceBreak = window.lastIndexOfAny(charArrayOf('。', '！', '？', '；', '.', '!', '?', ';'))
+            val lineBreak = window.lastIndexOf('\n')
+            val spaceBreak = window.lastIndexOf(' ')
+            val breakAt = maxOf(sentenceBreak, lineBreak, spaceBreak)
+            if (breakAt > 0) end = start + breakAt + 1
+        }
+        val chunk = normalized.substring(start, end).trim()
+        if (chunk.isNotEmpty()) chunks += chunk
+        start = end
+        while (start < normalized.length && normalized[start].isWhitespace()) start++
+    }
+    return chunks
+}
+
 /** 朗读 utteranceId：同一会话轮次锚点唯一，切换/停止时用于避免旧 onDone 清掉新朗读状态。 */
 internal fun readAloudUtteranceId(sessionId: String, turn: Int, anchorRowKey: String): String =
     "read:" + sessionId + ":" + turn + ":" + anchorRowKey

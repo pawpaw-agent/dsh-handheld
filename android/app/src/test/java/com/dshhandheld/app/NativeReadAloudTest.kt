@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeReadAloudTest {
@@ -30,5 +31,23 @@ class NativeReadAloudTest {
         assertEquals("", stripMarkdownForSpeech("abc", maxChars = -1))
         assertEquals("read:s1:2:anchor", readAloudUtteranceId("s1", 2, "anchor"))
         assertEquals("read:s1:2:other", readAloudUtteranceId("s1", 2, "other"))
+    }
+
+    @Test
+    fun splitsLongSpeechAtNaturalBoundaries() {
+        assertEquals(
+            listOf("First sentence.", "Second sentence.", "Third."),
+            splitSpeechChunks("First sentence. Second sentence. Third.", maxChars = 20),
+        )
+        assertEquals(emptyList<String>(), splitSpeechChunks("   ", maxChars = 10))
+        assertEquals(emptyList<String>(), splitSpeechChunks("hello", maxChars = 0))
+        assertEquals(listOf("hello"), splitSpeechChunks("hello", maxChars = 10))
+        val longText = "a".repeat(9000)
+        val chunks = splitSpeechChunks(longText, maxChars = 3900)
+        assertEquals(3, chunks.size)
+        assertTrue(chunks.all { it.length <= 3900 })
+        assertEquals(9000, chunks.sumOf { it.length })
+        val lineText = "line one\nline two\nline three"
+        assertEquals(listOf("line one", "line two", "line three"), splitSpeechChunks(lineText, maxChars = 12))
     }
 }
