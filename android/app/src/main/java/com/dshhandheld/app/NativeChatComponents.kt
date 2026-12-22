@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -425,15 +426,34 @@ internal fun ChatImageLightbox(
     LaunchedEffect(sessionId, ref.attachmentJson) {
         bitmap = runCatching { activity.loadImage(sessionId, ref.attachmentJson) }.getOrNull()
     }
+    ShareableImageLightboxDialog(
+        bitmap = bitmap?.asImageBitmap(),
+        alt = ref.name.ifBlank { "图片预览" },
+        loading = bitmap == null,
+        onDismiss = onDismiss,
+    )
+}
+
+/**
+ * 带复制/分享动作的图片灯箱包装：聊天图片、Markdown 图片（会话/文件预览）共用。
+ * 把当前 ImageBitmap 以 PNG 写入 cache/shared，再走 FileProvider 复制到剪贴板或系统分享。
+ */
+@Composable
+internal fun ShareableImageLightboxDialog(
+    bitmap: ImageBitmap?,
+    alt: String,
+    loading: Boolean = false,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     fun shortToast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
     fun preparePng(onReady: (java.io.File) -> Unit) {
-        val image = bitmap ?: return
+        val image = bitmap?.asAndroidBitmap() ?: return
         scope.launch {
-            val file = withContext(Dispatchers.IO) { NativeFileStore.writeImageToSharedCache(context, image, ref.name.ifBlank { "image" }) }
+            val file = withContext(Dispatchers.IO) { NativeFileStore.writeImageToSharedCache(context, image, alt.ifBlank { "image" }) }
             if (file == null) {
                 shortToast("无法准备图片文件")
             } else {
@@ -442,9 +462,9 @@ internal fun ChatImageLightbox(
         }
     }
     ImageLightboxDialog(
-        bitmap = bitmap?.asImageBitmap(),
-        alt = ref.name.ifBlank { "图片预览" },
-        loading = bitmap == null,
+        bitmap = bitmap,
+        alt = alt,
+        loading = loading,
         onDismiss = onDismiss,
         onCopy = {
             preparePng { file ->

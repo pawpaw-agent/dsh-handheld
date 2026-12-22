@@ -1885,7 +1885,7 @@ internal fun NativeMobileChatScreen(
         }
     }
     markdownLightbox?.let { image ->
-        ImageLightboxDialog(
+        ShareableImageLightboxDialog(
             bitmap = image.bitmap,
             alt = image.alt,
             loading = false,
