@@ -53,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -902,7 +903,37 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
     }
 }
 
-// ── 图片 / SVG：捏合缩放、双击、适应宽度/100%、百分比 HUD ───────────────
+// ── 图片 / SVG：捏合缩放、旋转、双击、适应宽度/100%、百分比 HUD ───────────
+
+/** 顺时针旋转 90° 并归一化到 0..359。 */
+internal fun nextImageRotation(current: Int): Int = (((current % 360) + 360) % 360 + 90) % 360
+
+/**
+ * 图片预览在当前旋转下的缩放基准：
+ * fit = 旋转后图片适应视口所需的像素/源像素比例；baseScale = fit / 原始（未旋转）Fit 比例，
+ * 用于把按原始比例绘制的 Image 旋转并放大到旋转后的适应尺寸。
+ */
+internal data class ImagePreviewFit(val fit: Float, val baseScale: Float)
+
+internal fun imagePreviewFit(
+    viewportW: Float,
+    viewportH: Float,
+    imageW: Float,
+    imageH: Float,
+    rotation: Int,
+): ImagePreviewFit {
+    val safeViewportW = viewportW.coerceAtLeast(1f)
+    val safeViewportH = viewportH.coerceAtLeast(1f)
+    val safeW = imageW.coerceAtLeast(1f)
+    val safeH = imageH.coerceAtLeast(1f)
+    val normalized = ((rotation % 360) + 360) % 360
+    val swapped = normalized == 90 || normalized == 270
+    val effectiveW = if (swapped) safeH else safeW
+    val effectiveH = if (swapped) safeW else safeH
+    val fit = minOf(safeViewportW / effectiveW, safeViewportH / effectiveH).takeIf { it.isFinite() && it > 0f } ?: 1f
+    val originalFit = minOf(safeViewportW / safeW, safeViewportH / safeH).takeIf { it.isFinite() && it > 0f } ?: 1f
+    return ImagePreviewFit(fit = fit, baseScale = fit / originalFit)
+}
 
 @Composable
 private fun ZoomableBitmapPreview(
@@ -917,8 +948,11 @@ private fun ZoomableBitmapPreview(
         val hPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val imgW = bitmap.width.coerceAtLeast(1).toFloat()
         val imgH = bitmap.height.coerceAtLeast(1).toFloat()
-        val fit = (minOf(wPx / imgW, hPx / imgH)).takeIf { it.isFinite() && it > 0f } ?: 1f
-        val widthFitZoom = (wPx / (imgW * fit)).coerceIn(0.1f, 20f)
+        var rotation by remember(bitmap) { mutableIntStateOf(0) }
+        val metricsFit = remember(bitmap, wPx, hPx, rotation) { imagePreviewFit(wPx, hPx, imgW, imgH, rotation) }
+        val fit = metricsFit.fit
+        val effectiveW = if (rotation % 180 == 0) imgW else imgH
+        val widthFitZoom = (wPx / (effectiveW * fit)).coerceIn(0.1f, 20f)
         val naturalZoom = (1f / fit).coerceIn(0.1f, 20f)
         var zoom by remember(bitmap) { mutableFloatStateOf(1f) }
         var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
@@ -956,8 +990,10 @@ private fun ZoomableBitmapPreview(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoom
-                    scaleY = zoom
+                    val layerScale = zoom * metricsFit.baseScale
+                    scaleX = layerScale
+                    scaleY = layerScale
+                    rotationZ = rotation.toFloat()
                     translationX = offset.x
                     translationY = offset.y
                 },
@@ -975,6 +1011,10 @@ private fun ZoomableBitmapPreview(
                 }.padding(horizontal = 8.dp, vertical = 8.dp))
                 Text("100%", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                     zoom = naturalZoom
+                    offset = Offset.Zero
+                }.padding(horizontal = 8.dp, vertical = 8.dp))
+                Text("旋转", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                    rotation = nextImageRotation(rotation)
                     offset = Offset.Zero
                 }.padding(horizontal = 8.dp, vertical = 8.dp))
             }
