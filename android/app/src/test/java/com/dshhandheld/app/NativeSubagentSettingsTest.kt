@@ -85,4 +85,20 @@ class NativeSubagentSettingsTest {
             ),
         )
     }
+
+    @Test
+    fun filtersSubagentModelOptionsByQuery() {
+        val options = listOf(
+            SubagentModelOption(SubagentModelRoute("deepseek", "v4-flash"), "DeepSeek V4.1 Flash", "DeepSeek"),
+            SubagentModelOption(SubagentModelRoute("anthropic", "claude-4"), "Claude 4", "Anthropic"),
+            SubagentModelOption(SubagentModelRoute("saved", "old-model"), "old-model", "saved · 已保存但当前不可用"),
+        )
+        assertEquals(options, filterSubagentModelOptions("", options))
+        assertEquals(options, filterSubagentModelOptions("   ", options))
+        assertEquals(listOf(options[0]), filterSubagentModelOptions("FLASH", options))
+        assertEquals(listOf(options[1]), filterSubagentModelOptions("anthropic", options))
+        assertEquals(listOf(options[1]), filterSubagentModelOptions("claude-4", options))
+        assertEquals(listOf(options[2]), filterSubagentModelOptions("不可用", options))
+        assertTrue(filterSubagentModelOptions("missing-model", options).isEmpty())
+    }
 }

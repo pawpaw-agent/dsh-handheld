@@ -52,6 +52,25 @@ internal fun parseSubagentModelSelection(value: JSONObject?): SubagentModelSelec
 
 internal fun subagentModelRouteKey(route: SubagentModelRoute): String = route.provider + "|" + route.model
 
+/** 子智能体模型列表的一行展示项（目录模型或已保存但当前不可用的路由）。 */
+internal data class SubagentModelOption(
+    val route: SubagentModelRoute,
+    val title: String,
+    val subtitle: String,
+)
+
+/** 按模型名/提供方名/路由搜索（忽略大小写与首尾空白）；空查询返回全部选项。 */
+internal fun filterSubagentModelOptions(query: String, options: List<SubagentModelOption>): List<SubagentModelOption> {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return options
+    return options.filter { option ->
+        option.title.lowercase().contains(q) ||
+            option.subtitle.lowercase().contains(q) ||
+            option.route.provider.lowercase().contains(q) ||
+            option.route.model.lowercase().contains(q)
+    }
+}
+
 internal fun sortedSubagentRoutes(routes: Collection<SubagentModelRoute>): List<SubagentModelRoute> =
     routes.distinct().sortedWith(compareBy({ it.provider }, { it.model }))
 
