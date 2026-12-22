@@ -1673,7 +1673,7 @@ private fun TerminalSurface(
                     onDragStart = { dragState[0] = 0f; lastDragTime = 0L; smoothVelocity = 0f },
                     onDragEnd = {
                         dragState[0] = 0f
-                        if (abs(smoothVelocity) > 450f) onFling(smoothVelocity)
+                        if (abs(smoothVelocity) > 450f && !engine.mouseTrackingActive()) onFling(smoothVelocity)
                         smoothVelocity = 0f
                     },
                     onDragCancel = { dragState[0] = 0f; smoothVelocity = 0f },
@@ -1685,6 +1685,19 @@ private fun TerminalSurface(
                         smoothVelocity = if (smoothVelocity == 0f) instant else smoothVelocity * 0.25f + instant * 0.75f
                     }
                     lastDragTime = now
+                    if (engine.mouseTrackingActive()) {
+                        dragState[0] += dragAmount
+                        val steps = (dragState[0] / metrics.lineHeightPx).toInt()
+                        if (steps != 0) {
+                            dragState[0] -= steps * metrics.lineHeightPx
+                            val (row, col) = cellAt(change.position) ?: (0 to 0)
+                            val up = steps > 0
+                            repeat(abs(steps).coerceAtMost(8)) {
+                                engine.sendMouseWheel(up, col + 1, row + 1)
+                            }
+                        }
+                        return@detectVerticalDragGestures
+                    }
                     val maxScroll = engine.maxScroll()
                     if (maxScroll <= 0) {
                         onScrollByLines(0)

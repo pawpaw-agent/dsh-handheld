@@ -65,6 +65,9 @@ internal const val TERMINAL_BRACKETED_PASTE_END = "\u001b[201~"
  * 将（经 emulator.paste 处理的）待发送文本切成符合 Host 输入帧大小的分片。
  * 括号粘贴模式用 ESC[200~ / ESC[201~ 包裹；分片时首片保留开始标记、末片保留结束标记，避免标记被截断。
  */
+/** 滚轮方向对应的 Termux 鼠标按钮编号（64 上滚 / 65 下滚）。 */
+internal fun terminalMouseWheelButton(up: Boolean): Int = if (up) 64 else 65
+
 internal fun terminalPasteFrames(encoded: String, maxChunkChars: Int = 2048): List<String> {
     if (encoded.isEmpty()) return emptyList()
     val limit = maxChunkChars.coerceAtLeast(1)

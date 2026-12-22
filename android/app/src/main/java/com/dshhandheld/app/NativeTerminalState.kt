@@ -383,7 +383,7 @@ private class ResolvedStyle(val fg: Int, val bg: Int, val flags: Int)
 private class TerminalEmulatorCore {
     private val lock = Any()
     private var emulator: TerminalEmulator? = null
-    private var pasteCapture: StringBuilder? = null
+    private var outputCapture: StringBuilder? = null
     private var cols: Int = 80
     private var rows: Int = 24
     private var scrollback: Int = TerminalEnvironment.DEFAULT.scrollback
@@ -392,7 +392,7 @@ private class TerminalEmulatorCore {
     private fun createEngine(columns: Int, lineRows: Int): TerminalEmulator {
         val transcript = scrollback.coerceIn(TerminalEmulator.TERMINAL_TRANSCRIPT_ROWS_MIN, TerminalEmulator.TERMINAL_TRANSCRIPT_ROWS_MAX)
         val output = TerminalEmulatorOutput { bytes ->
-            val capture = pasteCapture
+            val capture = outputCapture
             if (capture != null) {
                 capture.append(String(bytes, StandardCharsets.UTF_8))
             } else {
@@ -433,13 +433,31 @@ private class TerminalEmulatorCore {
     fun pasteText(text: String): String? = synchronized(lock) {
         val emulator = emulator ?: return null
         val capture = StringBuilder()
-        pasteCapture = capture
+        outputCapture = capture
         try {
             emulator.paste(text)
             return capture.toString()
         } finally {
-            pasteCapture = null
+            outputCapture = null
         }
+    }
+
+    /** 鼠标跟踪开启时生成一次滚轮事件（Termux button 64/65）；输出经 capture 捕获为应发 PTY 的序列。 */
+    fun mouseWheelSequence(up: Boolean, col: Int, row: Int): String? = synchronized(lock) {
+        val emulator = emulator ?: return null
+        if (!emulator.isMouseTrackingActive()) return null
+        val capture = StringBuilder()
+        outputCapture = capture
+        try {
+            emulator.sendMouseEvent(terminalMouseWheelButton(up), col, row, true)
+            return capture.toString()
+        } finally {
+            outputCapture = null
+        }
+    }
+
+    fun mouseTrackingActive(): Boolean = synchronized(lock) {
+        emulator?.isMouseTrackingActive() ?: false
     }
 
     fun append(bytes: ByteArray) {
@@ -942,6 +960,25 @@ internal class TerminalEngine(
         synchronized(inputLock) {
             if (!canSendLocked()) return
             sendCommandLocked("write", data, typed, 0, 0)
+        }
+    }
+
+    /** 是否处于鼠标跟踪模式（镜像终端已接收 DECSET 1000/1002/1003）。 */
+    fun mouseTrackingActive(): Boolean = core.mouseTrackingActive()
+
+    /** 发送一次滚轮事件（仅鼠标跟踪激活时有效）；不绕过输入预算。 */
+    fun sendMouseWheel(up: Boolean, col: Int, row: Int) {
+        synchronized(inputLock) {
+            if (!canSendLocked()) return
+            val encoded = core.mouseWheelSequence(up, col, row) ?: return
+            if (encoded.isEmpty()) return
+            val bytes = encoded.toByteArray(StandardCharsets.UTF_8).size
+            val env = _ui.value.environment ?: TerminalEnvironment.DEFAULT
+            if (inputBytes + bytes > env.maxInputBytes) {
+                failInputLocked("输入缓冲区已满")
+                return
+            }
+            sendCommandLocked("write", encoded, true, 0, 0)
         }
     }
 
