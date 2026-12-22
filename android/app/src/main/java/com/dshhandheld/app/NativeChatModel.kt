@@ -354,6 +354,7 @@ internal fun toolTitleLabel(toolName: String): String = when (toolName) {
     "run_code", "cua_run_code" -> "源代码"
     "todo_write" -> "更新任务清单"
     "exit_plan_mode" -> "提交计划"
+    "skill" -> "加载技能"
     "ask_user_question" -> "提问"
     "create_goal" -> "创建目标"
     "get_goal" -> "查看目标"
@@ -484,6 +485,8 @@ internal fun toolSummaryBase(toolName: String, argsJson: String): String {
         ToolRowVariant.Code -> description
         ToolRowVariant.Others -> if (toolName == "exit_plan_mode") {
             firstNonBlank(planMarkdownTitle(jsonText(obj, "plan")), description)
+        } else if (toolName == "skill") {
+            firstNonBlank(jsonText(obj, "name"), description)
         } else if (description.isNotBlank()) {
             description
         } else {

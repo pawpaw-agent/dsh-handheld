@@ -374,6 +374,14 @@ class NativeChatModelTest {
     }
 
     @Test
+    fun buildsSkillToolTitleSummary() {
+        assertEquals("加载技能", toolTitleLabel("skill"))
+        assertEquals("dsh-doc", toolSummaryBase("skill", org.json.JSONObject().put("name", "dsh-doc").put("extra", "x").toString()))
+        assertEquals("fallback", toolSummaryBase("skill", org.json.JSONObject().put("description", "fallback").toString()))
+        assertEquals("", toolSummaryBase("skill", org.json.JSONObject().toString()))
+    }
+
+    @Test
     fun buildsPlanToolTitleSummaryAndHeading() {
         assertEquals("提交计划", toolTitleLabel("exit_plan_mode"))
         val args = org.json.JSONObject().put("plan", "# 对齐 Web 计划\n\n- 步骤一").toString()
