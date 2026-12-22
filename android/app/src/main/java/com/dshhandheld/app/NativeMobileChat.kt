@@ -213,6 +213,26 @@ internal fun NativeMobileChatScreen(
         }
     }
 
+    LaunchedEffect(session.sessionId, activity.clientGeneration) {
+        while (isActive) {
+            delay(5_000)
+            if (goalActionBusy) continue
+            val startedReloadKey = goalReloadKey
+            val startedGoal = goal
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { activity.goalGet(session.sessionId) }.getOrNull()
+            } ?: continue
+            val outcome = parseGoalGetEnvelope(raw)
+            if (!outcome.ok) continue
+            if (goalActionBusy || goalReloadKey != startedReloadKey || goal != startedGoal) continue
+            val remote = outcome.goal
+            if (remote != goal) {
+                goal = remote
+                if (remote == null) goalError = null
+            }
+        }
+    }
+
     LaunchedEffect(goal?.id) {
         goalEditOpen = false
         goalEditError = null
