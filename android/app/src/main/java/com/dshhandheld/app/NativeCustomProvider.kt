@@ -156,6 +156,54 @@ internal fun catalogProviderProfile(
     return profile
 }
 
+/** 目录 Provider 现有显式 models 列表的 ID（每行一个）；缺省返回空串表示沿用内置目录。 */
+internal fun catalogProviderModelsText(profile: JSONObject?): String {
+    val out = ArrayList<String>()
+    profile?.optJSONArray("models")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val id = arr.optJSONObject(i)?.optString("id").orEmpty().trim()
+            if (id.isNotEmpty()) out += id
+        }
+    }
+    return out.joinToString("\n")
+}
+
+internal fun catalogProviderModelsError(modelsText: String): String? {
+    val ids = parseCustomProviderModelIds(modelsText)
+    if (ids.isEmpty()) return null
+    val duplicate = ids.groupingBy { it }.eachCount().entries.firstOrNull { it.value > 1 }?.key
+    return if (duplicate != null) "模型 ID 重复：" + duplicate else null
+}
+
+/**
+ * 把目录 Provider 的显式模型列表写入 profile：
+ * - 留空：移除 models（沿用内置目录），保留 modelOverrides 等其它字段；
+ * - 非空：按输入顺序重建 models（旧条目保留其高级参数，新条目仅含 id），并移除 modelOverrides（Host 不允许两者并存）。
+ */
+internal fun applyCatalogProviderModels(profile: JSONObject, modelsText: String) {
+    val ids = parseCustomProviderModelIds(modelsText)
+    if (ids.isEmpty()) {
+        profile.remove("models")
+        return
+    }
+    val oldById = HashMap<String, JSONObject>()
+    profile.optJSONArray("models")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val id = item.optString("id").orEmpty().trim()
+            if (id.isNotEmpty()) oldById[id] = item
+        }
+    }
+    val models = JSONArray()
+    ids.forEach { id ->
+        val item = oldById[id]?.let { JSONObject(it.toString()) } ?: JSONObject().put("id", id)
+        item.put("id", id)
+        models.put(item)
+    }
+    profile.put("models", models)
+    profile.remove("modelOverrides")
+}
+
 /** 可选 Base URL 校验：留空合法（使用内置端点），填写需为 http(s) 地址。 */
 internal fun catalogProviderBaseUrlError(value: String): String? {
     val url = value.trim()
