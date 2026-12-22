@@ -108,18 +108,59 @@ internal fun validateCustomProvider(
 
 
 /** 清除目录 Provider 的存储密钥引用：移除 apiKeyEnv，保留其它 profile 字段（含高级字段）。 */
-internal fun catalogProviderProfileClearingKey(existing: JSONObject?): JSONObject {
+/** 内置目录 Provider 可编辑的基础覆盖字段（profile 中其余高级字段保持不动）。 */
+internal data class CatalogProviderInput(
+    val displayName: String = "",
+    val baseUrl: String = "",
+)
+
+internal fun catalogProviderInputFromProfile(profile: JSONObject?): CatalogProviderInput = CatalogProviderInput(
+    displayName = profile?.optString("displayName").orEmpty().trim(),
+    baseUrl = profile?.optString("baseURL").orEmpty().trim(),
+)
+
+private fun applyCatalogProviderBasics(profile: JSONObject, displayName: String?, baseUrl: String?) {
+    if (displayName != null) {
+        val name = displayName.trim()
+        if (name.isEmpty()) profile.remove("displayName") else profile.put("displayName", name)
+    }
+    if (baseUrl != null) {
+        val url = baseUrl.trim()
+        if (url.isEmpty()) profile.remove("baseURL") else profile.put("baseURL", url)
+    }
+}
+
+internal fun catalogProviderProfileClearingKey(
+    existing: JSONObject?,
+    displayName: String? = null,
+    baseUrl: String? = null,
+): JSONObject {
     val profile = existing?.let { JSONObject(it.toString()) } ?: JSONObject()
     profile.remove("apiKeyEnv")
+    applyCatalogProviderBasics(profile, displayName, baseUrl)
     return profile
 }
 
-/** 内置目录 Provider 的最小 profile：保留已有高级字段；填写密钥时设置 apiKeyEnv，留空则仅物化空 profile。 */
-internal fun catalogProviderProfile(existing: JSONObject?, keyValue: String, keyRef: String): JSONObject {
+/** 内置目录 Provider 的最小 profile：保留已有高级字段；可更新 displayName/baseURL；填写密钥时设置 apiKeyEnv，留空则保留原值。 */
+internal fun catalogProviderProfile(
+    existing: JSONObject?,
+    keyValue: String,
+    keyRef: String,
+    displayName: String? = null,
+    baseUrl: String? = null,
+): JSONObject {
     val profile = existing?.let { JSONObject(it.toString()) } ?: JSONObject()
     val key = keyValue.trim()
     if (key.isNotEmpty()) profile.put("apiKeyEnv", keyRef.trim())
+    applyCatalogProviderBasics(profile, displayName, baseUrl)
     return profile
+}
+
+/** 可选 Base URL 校验：留空合法（使用内置端点），填写需为 http(s) 地址。 */
+internal fun catalogProviderBaseUrlError(value: String): String? {
+    val url = value.trim()
+    if (url.isEmpty()) return null
+    return if (isHttpUrl(url)) null else "Base URL 需为 http:// 或 https:// 地址"
 }
 
 /** 目录 Provider 密钥校验（可留空使用环境认证）；返回可展示错误或 null。 */

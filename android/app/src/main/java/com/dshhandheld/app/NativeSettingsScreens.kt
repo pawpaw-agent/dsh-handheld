@@ -5406,6 +5406,12 @@ private fun CatalogProviderAddOverlay(
     }
     var selectedId by remember(available) { mutableStateOf(editingRow?.provider ?: available.firstOrNull()?.provider) }
     val selected = available.firstOrNull { it.provider == selectedId }
+    val initialBasics = remember(selectedId, selected?.provider) {
+        selected?.let { catalogProviderInputFromProfile(profileOf(it)) } ?: CatalogProviderInput()
+    }
+    var displayName by remember(selectedId) { mutableStateOf(initialBasics.displayName) }
+    var baseUrl by remember(selectedId) { mutableStateOf(initialBasics.baseUrl) }
+    var baseUrlError by remember(selectedId) { mutableStateOf<String?>(null) }
     var apiKey by remember { mutableStateOf("") }
     var revealKey by remember { mutableStateOf(false) }
     var clearKey by remember { mutableStateOf(false) }
@@ -5420,16 +5426,19 @@ private fun CatalogProviderAddOverlay(
         if (busy) return
         val checkedKey = catalogProviderKeyError(apiKey)
         keyError = checkedKey
+        val checkedBaseUrl = catalogProviderBaseUrlError(baseUrl)
+        baseUrlError = checkedBaseUrl
         failure = null
-        if (checkedKey != null) return
+        if (checkedKey != null || checkedBaseUrl != null) return
         busy = true
         scope.launch {
             try {
                 val key = apiKey.trim()
                 val keyRef = row.apiKeyEnv?.takeIf { it.isNotBlank() } ?: row.derivedKeyRef
+                val label = displayName.trim().ifBlank { row.displayName }
                 if (editing && clearKey) {
                     val existing = profileOf(row)
-                    val profile = catalogProviderProfileClearingKey(existing)
+                    val profile = catalogProviderProfileClearingKey(existing, displayName, baseUrl)
                     val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                     if (written != null) {
                         failure = "保存失败：" + written
@@ -5444,17 +5453,24 @@ private fun CatalogProviderAddOverlay(
                             "提供商配置已保存，但删除 API 密钥失败：" + errorText(removed.exceptionOrNull()) + "；请稍后重试。",
                         )
                     } else {
-                        onSaved(keyRef, "已清除 API 密钥并切回环境认证：" + row.displayName)
+                        onSaved(keyRef, "已清除 API 密钥并切回环境认证：" + label)
                     }
                     return@launch
                 }
                 if (editing && key.isEmpty()) {
+                    val existing = profileOf(row)
+                    val profile = catalogProviderProfile(existing, "", keyRef, displayName, baseUrl)
+                    val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                     busy = false
-                    onSaved(keyRef, "未填写新的 API 密钥，配置未修改")
+                    if (written != null) {
+                        failure = "保存失败：" + written
+                    } else {
+                        onSaved(keyRef, "已更新模型提供商：" + label)
+                    }
                     return@launch
                 }
                 val existing = profileOf(row)
-                val profile = catalogProviderProfile(existing, key, keyRef)
+                val profile = catalogProviderProfile(existing, key, keyRef, displayName, baseUrl)
                 val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                 if (written != null) {
                     failure = (if (editing) "保存失败：" else "添加失败：") + written
@@ -5471,11 +5487,11 @@ private fun CatalogProviderAddOverlay(
                                 errorText(stored.exceptionOrNull()) + "；请在提供商列表点「编辑」重新填写密钥。",
                         )
                     } else {
-                        onSaved(keyRef, (if (editing) "已更新模型提供商：" else "已添加模型提供商：") + row.displayName)
+                        onSaved(keyRef, (if (editing) "已更新模型提供商：" else "已添加模型提供商：") + label)
                     }
                 } else {
                     busy = false
-                    onSaved(keyRef, "已添加模型提供商：" + row.displayName)
+                    onSaved(keyRef, "已添加模型提供商：" + label)
                 }
             } catch (ce: CancellationException) {
                 busy = false
@@ -5512,7 +5528,7 @@ private fun CatalogProviderAddOverlay(
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        if (editing) "更新 API 密钥并保留已有配置" else "选择已安装目录中的提供商并填写 API 密钥",
+                        if (editing) "更新显示名 / Base URL / API 密钥，保留其他高级配置" else "选择已安装目录中的提供商并配置显示名、端点与密钥",
                         color = p.textTertiary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
@@ -5550,6 +5566,9 @@ private fun CatalogProviderAddOverlay(
                                         .border(1.dp, if (active) p.accent else p.borderL2, RoundedCornerShape(10.dp))
                                         .clickable(enabled = !busy) {
                                             selectedId = row.provider
+                                            apiKey = ""
+                                            revealKey = false
+                                            clearKey = false
                                             keyError = null
                                             failure = null
                                         }
@@ -5579,6 +5598,30 @@ private fun CatalogProviderAddOverlay(
                             }
                         }
                         selected?.let { row ->
+                            Spacer(Modifier.height(12.dp))
+                            Text("显示名称（可选）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            ProviderFormInput(
+                                value = displayName,
+                                onValueChange = { displayName = it; failure = null },
+                                placeholder = row.displayName,
+                                enabled = !busy,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text("留空使用内置显示名称；仅影响界面展示。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Text("Base URL（可选）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            ProviderFormInput(
+                                value = baseUrl,
+                                onValueChange = { baseUrl = it; baseUrlError = null; failure = null },
+                                placeholder = "https://api.example.com/v1",
+                                enabled = !busy,
+                                hasError = baseUrlError != null,
+                            )
+                            baseUrlError?.let { FieldErrorText(it) }
+                            Spacer(Modifier.height(3.dp))
+                            Text("留空使用内置目录端点；代理或兼容网关时填写，保留其它高级配置。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 if (editing) "API 密钥（留空保持现有）" else "API 密钥（可选）",
