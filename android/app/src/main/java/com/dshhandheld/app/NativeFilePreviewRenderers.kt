@@ -941,51 +941,76 @@ private fun HtmlHeading(
 @Composable
 private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: MarkdownImageContext?) {
     val p = LocalDshPalette.current
-    val rows = el.select("tr")
-    val maxCols = rows.maxOfOrNull { it.children().size } ?: 0
-    if (rows.isEmpty() || maxCols == 0) return
+    val caption = el.children().firstOrNull { it.tagName().equals("caption", ignoreCase = true) }
+        ?.takeIf { !it.hasAttr("hidden") && !parseHtmlStyleAttribute(it.attr("style")).hidden }
+    val rows = el.select("tr").filterNot { it.hasAttr("hidden") || parseHtmlStyleAttribute(it.attr("style")).hidden }
+    if (rows.isEmpty()) return
+    val specs = rows.map { tr ->
+        tr.children().map { cell ->
+            HtmlTableCellSpan(colSpan = htmlTableSpan(cell.attr("colspan")), rowSpan = htmlTableSpan(cell.attr("rowspan")))
+        }
+    }
+    val layout = layoutHtmlTable(specs)
+    if (layout.colCount == 0) return
+    val placementsByRow = remember(layout) { layout.placements.groupBy { it.row } }
     val horizontal = rememberScrollState()
-    Box(Modifier.fillMaxWidth().horizontalScroll(horizontal)) {
-        Column(Modifier.clip(RoundedCornerShape(10.dp)).border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp))) {
-            rows.forEach { tr ->
-                if (tr.hasAttr("hidden") || parseHtmlStyleAttribute(tr.attr("style")).hidden) return@forEach
-                val header = tr.children().any { it.tagName().equals("th", ignoreCase = true) }
-                Row(Modifier.background(if (header) p.bgSidebar else Color.Transparent)) {
-                    val cells = tr.children()
-                    for (index in 0 until maxCols) {
-                        val cell = cells.getOrNull(index)
-                        Box(Modifier.width(150.dp).border(0.5.dp, p.borderL1).padding(horizontal = 8.dp, vertical = 6.dp)) {
-                            if (cell != null && !cell.hasAttr("hidden") && !parseHtmlStyleAttribute(cell.attr("style")).hidden) {
-                                val images = cell.select("img")
-                                val cellAlign = htmlTextAlign(cell) ?: TextAlign.Start
-                                if (images.isEmpty()) {
-                                    Text(
-                                        text = htmlInlineAnnotated(cell, p, onOpenUrl),
-                                        color = if (header) p.textPrimary else p.textSecondary,
-                                        fontSize = 13.sp,
-                                        lineHeight = 19.sp,
-                                        fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-                                        textAlign = cellAlign,
-                                    )
-                                } else {
-                                    val withoutImages = cell.clone().also { clone -> clone.select("img").remove() }
-                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (withoutImages.text().isNotBlank()) {
-                                            Text(
-                                                text = htmlInlineAnnotated(withoutImages, p, onOpenUrl),
-                                                color = if (header) p.textPrimary else p.textSecondary,
-                                                fontSize = 13.sp,
-                                                lineHeight = 19.sp,
-                                                fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-                                                textAlign = cellAlign,
-                                            )
-                                        }
-                                        images.forEach { image ->
-                                            HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
+    Column(Modifier.fillMaxWidth()) {
+        if (caption != null && caption.text().isNotBlank()) {
+            Text(
+                text = htmlInlineAnnotated(caption, p, onOpenUrl),
+                color = p.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
+            )
+        }
+        Box(Modifier.fillMaxWidth().horizontalScroll(horizontal)) {
+            Column(Modifier.clip(RoundedCornerShape(10.dp)).border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp))) {
+                rows.forEachIndexed { rowIndex, tr ->
+                    val header = tr.children().any { it.tagName().equals("th", ignoreCase = true) }
+                    Row(Modifier.background(if (header) p.bgSidebar else Color.Transparent)) {
+                        val cells = tr.children()
+                        var cursor = 0
+                        placementsByRow[rowIndex].orEmpty().forEach { place ->
+                            if (place.col > cursor) Spacer(Modifier.width(150.dp * (place.col - cursor)))
+                            val cell = cells.getOrNull(place.cellIndex)
+                            Box(
+                                Modifier.width(150.dp * place.colSpan).border(0.5.dp, p.borderL1)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                if (cell != null && !cell.hasAttr("hidden") && !parseHtmlStyleAttribute(cell.attr("style")).hidden) {
+                                    val images = cell.select("img")
+                                    val cellAlign = htmlTextAlign(cell) ?: TextAlign.Start
+                                    if (images.isEmpty()) {
+                                        Text(
+                                            text = htmlInlineAnnotated(cell, p, onOpenUrl),
+                                            color = if (header) p.textPrimary else p.textSecondary,
+                                            fontSize = 13.sp,
+                                            lineHeight = 19.sp,
+                                            fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                                            textAlign = cellAlign,
+                                        )
+                                    } else {
+                                        val withoutImages = cell.clone().also { clone -> clone.select("img").remove() }
+                                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (withoutImages.text().isNotBlank()) {
+                                                Text(
+                                                    text = htmlInlineAnnotated(withoutImages, p, onOpenUrl),
+                                                    color = if (header) p.textPrimary else p.textSecondary,
+                                                    fontSize = 13.sp,
+                                                    lineHeight = 19.sp,
+                                                    fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                                                    textAlign = cellAlign,
+                                                )
+                                            }
+                                            images.forEach { image ->
+                                                HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
+                                            }
                                         }
                                     }
                                 }
                             }
+                            cursor = place.col + place.colSpan
                         }
                     }
                 }
