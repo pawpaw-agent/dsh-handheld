@@ -1,5 +1,7 @@
 package com.dshhandheld.app
 
+import android.widget.Toast
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -98,6 +100,7 @@ import com.caverock.androidsvg.SVG
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -1086,10 +1089,24 @@ private fun ZoomableBitmapPreview(
                     translationY = offset.y
                 },
             )
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            fun shortToast(message: String) {
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+            fun preparePng(onReady: (java.io.File) -> Unit) {
+                scope.launch {
+                    val file = withContext(Dispatchers.IO) {
+                        NativeFileStore.writeImageToSharedCache(context, bitmap, contentDescription.ifBlank { "image" })
+                    }
+                    if (file == null) shortToast("无法准备图片文件") else onReady(file)
+                }
+            }
             Row(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
                     .clip(RoundedCornerShape(20.dp)).background(p.bgBase.copy(alpha = 0.93f))
-                    .border(0.5.dp, p.borderL3, RoundedCornerShape(20.dp)).padding(horizontal = 10.dp, vertical = 2.dp),
+                    .border(0.5.dp, p.borderL3, RoundedCornerShape(20.dp))
+                    .horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(percent.toString() + "%", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 4.dp))
@@ -1104,6 +1121,17 @@ private fun ZoomableBitmapPreview(
                 Text("旋转", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                     rotation = nextImageRotation(rotation)
                     offset = Offset.Zero
+                }.padding(horizontal = 8.dp, vertical = 8.dp))
+                Text("复制", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                    preparePng { file ->
+                        val ok = NativeFileStore.copyImageToClipboard(context, file, file.name)
+                        shortToast(if (ok) "已复制图片" else "复制图片失败")
+                    }
+                }.padding(horizontal = 8.dp, vertical = 8.dp))
+                Text("分享", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                    preparePng { file ->
+                        if (!NativeFileStore.share(context, file, file.name, "image/png")) shortToast("没有可用的分享目标")
+                    }
                 }.padding(horizontal = 8.dp, vertical = 8.dp))
             }
         }
