@@ -2541,6 +2541,7 @@ internal fun ChatToolRootRow(
                     toolName = row.toolName,
                     argsJson = row.toolArgs,
                     result = row.toolResult,
+                    toolMeta = row.toolMeta,
                     images = row.toolImages,
                     isError = row.toolError,
                     cwd = cwd,
@@ -2713,6 +2714,7 @@ private fun ToolDetailBody(
     toolName: String,
     argsJson: String,
     result: String,
+    toolMeta: String = "",
     images: List<NativeImageRef>,
     isError: Boolean,
     cwd: String,
@@ -2768,21 +2770,33 @@ private fun ToolDetailBody(
         toolRowVariant(toolName) == ToolRowVariant.Write || toolRowVariant(toolName) == ToolRowVariant.Edit -> {
             ToolIoCard(input = toolMutationInput(argsJson), output = result.ifBlank { null }, errorOutput = isError)
         }
-        toolRowVariant(toolName) == ToolRowVariant.Search || toolName == "web_fetch" -> {
+        toolName == "web_search" -> {
+            val card = if (!isError) parseWebSearchMeta(toolMeta) else null
+            if (card != null) ToolWebSearchCard(card)
+            else if (result.isNotBlank()) ToolIoCard(output = result.take(12000), errorOutput = isError)
+            else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
+        }
+        toolName == "web_fetch" -> {
             val friendly = if (isError) webFetchFailureLabel(errorCode) else null
-            if (friendly != null) {
-                Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
-                    Text(friendly, color = p.error, fontSize = 12.5.sp, lineHeight = 19.sp)
-                    if (result.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        ToolIoCard(output = result.take(12000), errorOutput = true)
+            val card = if (!isError) parseWebFetchMeta(toolMeta) else null
+            when {
+                friendly != null -> {
+                    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+                        Text(friendly, color = p.error, fontSize = 12.5.sp, lineHeight = 19.sp)
+                        if (result.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            ToolIoCard(output = result.take(12000), errorOutput = true)
+                        }
                     }
                 }
-            } else if (result.isNotBlank()) {
-                ToolIoCard(output = result.take(12000), errorOutput = isError)
-            } else if (argsJson.isNotBlank()) {
-                ToolIoCard(input = prettyJson(argsJson))
+                card != null -> ToolWebFetchCard(card, result)
+                result.isNotBlank() -> ToolIoCard(output = result.take(12000), errorOutput = isError)
+                argsJson.isNotBlank() -> ToolIoCard(input = prettyJson(argsJson))
             }
+        }
+        toolRowVariant(toolName) == ToolRowVariant.Search -> {
+            if (result.isNotBlank()) ToolIoCard(output = result.take(12000), errorOutput = isError)
+            else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
         }
         else -> {
             ToolIoCard(
@@ -2841,6 +2855,95 @@ private fun ToolAskQuestionCard(
         if (isError && result.isNotBlank() && errorState == null) {
             Spacer(Modifier.height(6.dp))
             Text(result.take(2000), color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+@Composable
+private fun ToolWebSearchCard(card: WebSearchCard) {
+    val p = LocalDshPalette.current
+    val uriHandler = LocalUriHandler.current
+    fun openUrl(url: String) {
+        runCatching { uriHandler.openUri(url) }
+    }
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val answer = card.answer?.takeIf { it.isNotBlank() }
+        if (answer != null) {
+            MobileMarkdown(answer)
+        }
+        if (card.truncated && card.sources.isNotEmpty()) {
+            Text("来源列表已截断", color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+        }
+        if (card.sources.isEmpty() && answer == null) {
+            Text("未找到结果", color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp)
+        }
+        if (card.sources.isNotEmpty()) {
+            Text("来源", color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.selector)
+                    .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)),
+            ) {
+                card.sources.forEachIndexed { index, source ->
+                    Column(
+                        Modifier.fillMaxWidth().clickable { openUrl(source.url) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            webSearchSourceTitle(source),
+                            color = p.link,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(source.url, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (source.snippet.isNotBlank()) {
+                            Text(source.snippet, color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (source.publishedAt.isNotBlank()) {
+                            Text(source.publishedAt, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+                        }
+                    }
+                    if (index != card.sources.lastIndex) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(p.borderL1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolWebFetchCard(card: WebFetchCard, result: String) {
+    val p = LocalDshPalette.current
+    val uriHandler = LocalUriHandler.current
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "HTTP " + card.statusCode,
+                color = if (card.statusCode in 200..299) p.success else p.error,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (card.truncated) {
+                Spacer(Modifier.width(8.dp))
+                Text("内容已截断", color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+        }
+        Text(
+            card.url,
+            color = p.link,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clickable { runCatching { uriHandler.openUri(card.url) } },
+        )
+        if (result.isNotBlank()) {
+            ToolIoCard(output = result.take(12000), errorOutput = false)
         }
     }
 }

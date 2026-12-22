@@ -53,6 +53,7 @@ internal data class ChatRow(
     val toolTitle: String = "",
     val toolSummary: String = "",
     val toolResult: String = "",
+    val toolMeta: String = "",
     val toolImages: List<NativeImageRef> = emptyList(),
     val toolError: Boolean = false,
     val toolErrorCode: String = "",
@@ -1477,10 +1478,12 @@ internal class ChatAccumulator {
         val parsed = parseContent(message)
         val isError = message?.optBoolean("isError") == true || data.optJSONObject("error") != null
         val errorDetails = toolErrorDetailsFromResult(data)
+        val meta = toolMetaFromResult(data)
         val idx = toolIndex[callId] ?: return
         val row = rows[idx]
         rows[idx] = row.copy(
             toolResult = parsed.text,
+            toolMeta = row.toolMeta.ifBlank { meta },
             toolImages = parsed.images,
             toolError = row.toolError || isError,
             toolErrorCode = row.toolErrorCode.ifBlank { errorDetails.code },
