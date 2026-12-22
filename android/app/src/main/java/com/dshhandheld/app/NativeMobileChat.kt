@@ -2744,6 +2744,11 @@ private fun ToolDetailBody(
             if (items != null) ToolTodoCard(items, result, isError)
             else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
         }
+        toolName == "ask_user_question" -> {
+            val questions = parseAskQuestionArgs(argsJson)
+            if (questions != null) ToolAskQuestionCard(questions, parseAskQuestionAnswers(result), result, isError)
+            else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
+        }
         toolRowVariant(toolName) == ToolRowVariant.Bash -> {
             val command = jsonText(toolArgsObject(argsJson), "command").ifBlank { toolSummaryBase(toolName, argsJson) }
             if (command.isNotBlank() || result.isNotBlank()) ToolTerminalCard(command, result)
@@ -2761,6 +2766,52 @@ private fun ToolDetailBody(
                 output = result.takeIf { it.isNotBlank() }?.take(12000),
                 errorOutput = isError,
             )
+        }
+    }
+}
+
+@Composable
+private fun ToolAskQuestionCard(
+    questions: List<AskQuestionToolQuestion>,
+    answers: List<AskQuestionToolAnswer>?,
+    result: String,
+    isError: Boolean,
+) {
+    val p = LocalDshPalette.current
+    val paired = answers?.let { pairAskQuestionAnswers(questions, it) }
+    val pending = !isError && answers == null && result.trim().contains("\"pending\"")
+    val header = when {
+        answers != null -> askQuestionSummary(questions, answers)
+        isError -> "提问失败"
+        pending -> "等待回答"
+        else -> "提问"
+    }
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+        Text(header, color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.selector)
+                .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            questions.forEach { question ->
+                val answer = answers?.firstOrNull { it.id == question.id }
+                val lines = paired?.get(question.id) ?: answer?.let { item ->
+                    buildList { addAll(item.selected); if (item.custom.isNotBlank()) add(item.custom) }
+                }.orEmpty()
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(question.question, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                    if (lines.isEmpty()) {
+                        Text("未回答", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                    } else {
+                        Text(lines.joinToString("\n"), color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
+                    }
+                }
+            }
+        }
+        if (isError && result.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(result.take(2000), color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
         }
     }
 }

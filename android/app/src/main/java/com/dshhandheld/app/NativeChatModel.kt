@@ -492,6 +492,8 @@ internal fun toolSummaryBase(toolName: String, argsJson: String): String {
             firstNonBlank(jsonText(obj, "name"), description)
         } else if (toolName == "todo_write") {
             parseTodoToolItems(argsJson)?.let(::todoToolSummary) ?: firstNonBlank(description)
+        } else if (toolName == "ask_user_question") {
+            parseAskQuestionArgs(argsJson)?.let { askQuestionSummary(it, null) } ?: firstNonBlank(description)
         } else if (description.isNotBlank()) {
             description
         } else {
