@@ -322,6 +322,39 @@ internal fun modelDiscoveryErrorMessage(code: String?, message: String?): String
 }
 
 
+/** 模型 compat 的便捷布尔字段（与 Web 模型兼容性面板常用开关对齐；其余字段仍可在 JSON 中编辑）。 */
+internal data class ModelCompatBooleanField(val key: String, val label: String)
+
+internal val MODEL_COMPAT_BOOLEAN_FIELDS: List<ModelCompatBooleanField> = listOf(
+    ModelCompatBooleanField("supportsStore", "支持 store"),
+    ModelCompatBooleanField("supportsDeveloperRole", "支持 developer 角色"),
+    ModelCompatBooleanField("supportsReasoningEffort", "支持 reasoning_effort"),
+    ModelCompatBooleanField("supportsUsageInStreaming", "流式返回 usage"),
+    ModelCompatBooleanField("supportsFinishReason", "流式返回 finish_reason"),
+    ModelCompatBooleanField("supportsStrictMode", "严格工具 schema"),
+    ModelCompatBooleanField("requiresToolResultName", "工具结果需 name"),
+    ModelCompatBooleanField("requiresThinkingAsText", "思考作为文本"),
+)
+
+/** 解析 compat JSON 文本：空白视为空对象；非法 JSON 返回 null（快捷开关应禁用）。 */
+internal fun parseModelCompatObject(raw: String?): JSONObject? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return JSONObject()
+    return runCatching { JSONObject(text) }.getOrNull()
+}
+
+/** 读取某个 compat 布尔字段：仅显式 true/false 返回布尔值，缺失/非布尔/JSON 非法返回 null（表示默认）。 */
+internal fun modelCompatBooleanValue(raw: String?, key: String): Boolean? =
+    parseModelCompatObject(raw)?.opt(key) as? Boolean
+
+/** 设置/清除一个 compat 布尔字段并返回新 JSON 文本；null 表示删除该键（回退默认）；JSON 非法返回 null。 */
+internal fun updateModelCompatBoolean(raw: String?, key: String, value: Boolean?): String? {
+    val obj = parseModelCompatObject(raw) ?: return null
+    if (key.isBlank()) return obj.toString()
+    if (value == null) obj.remove(key) else obj.put(key, value)
+    return obj.toString()
+}
+
 /** 将模型发现返回的元数据合并进 profile 条目；发现未提供的字段保留原高级配置。 */
 private fun applyDiscoveredModelMeta(item: JSONObject, meta: DiscoveredModel?) {
     if (meta == null) return

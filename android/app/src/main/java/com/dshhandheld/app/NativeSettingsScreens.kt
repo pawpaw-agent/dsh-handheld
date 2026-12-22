@@ -5212,6 +5212,40 @@ private fun ModelAdvancedEditorSheet(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text("字段与 Web 端模型兼容性一致；此处修改会整体写回该模型 compat 对象。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                val compatObject = remember(draft.compatText) { parseModelCompatObject(draft.compatText) }
+                Spacer(Modifier.height(8.dp))
+                Text("常用兼容项（默认 / 开 / 关）", color = p.textPrimary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+                if (compatObject == null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text("当前 compat JSON 无法解析；先修正上方 JSON 后可使用快捷开关。", color = p.error, fontSize = 11.sp, lineHeight = 16.sp)
+                } else {
+                    Spacer(Modifier.height(2.dp))
+                    MODEL_COMPAT_BOOLEAN_FIELDS.forEach { field ->
+                        val present = compatObject.has(field.key)
+                        val currentValue = compatObject.opt(field.key) as? Boolean
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(field.label, color = p.textSecondary, fontSize = 11.5.sp, lineHeight = 16.sp, maxLines = 2, modifier = Modifier.weight(1f).padding(end = 6.dp))
+                            listOf<Pair<Boolean?, String>>(null to "默认", true to "开", false to "关").forEach { (option, label) ->
+                                val checked = when (option) {
+                                    null -> !present
+                                    else -> currentValue == option
+                                }
+                                Row(
+                                    modifier = Modifier.heightIn(min = 28.dp).padding(start = 4.dp).clip(RoundedCornerShape(8.dp))
+                                        .background(if (checked) p.selector else Color.Transparent)
+                                        .border(1.dp, if (checked) p.accent else p.borderL2, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            val next = updateModelCompatBoolean(draft.compatText, field.key, option)
+                                            if (next != null) updateSelected { it.copy(compatText = next, compatTouched = true) }
+                                        }.padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(label, color = if (checked) p.textPrimary else p.textTertiary, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal)
+                                }
+                            }
+                        }
+                    }
+                }
                 error?.let { message ->
                     Spacer(Modifier.height(8.dp))
                     Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp)

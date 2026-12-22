@@ -572,4 +572,30 @@ class NativeCustomProviderTest {
         applyCatalogProviderModelOverrides(profile, mapOf("m1" to ModelAdvancedFields(name = "New")))
         assertTrue(profile.getJSONObject("modelOverrides").getJSONObject("m1").getJSONObject("compat").optBoolean("x"))
     }
+
+    @Test
+    fun editsModelCompatBooleanShortcuts() {
+        assertNull(parseModelCompatObject("not-json"))
+        assertTrue(parseModelCompatObject("   ")!!.length() == 0)
+        assertNull(modelCompatBooleanValue("", "supportsStore"))
+        assertNull(modelCompatBooleanValue("{\"supportsStore\":\"yes\"}", "supportsStore"))
+        assertNull(modelCompatBooleanValue("not-json", "supportsStore"))
+
+        val enabled = updateModelCompatBoolean("", "supportsStore", true)
+        assertEquals("""{"supportsStore":true}""", enabled)
+        assertEquals(true, modelCompatBooleanValue(enabled, "supportsStore"))
+        val withOther = updateModelCompatBoolean("""{"thinkingFormat":"deepseek","supportsStore":true}""", "supportsFinishReason", true)
+        assertTrue(withOther!!.contains("\"thinkingFormat\":\"deepseek\""))
+        assertTrue(withOther.contains("\"supportsStore\":true"))
+        assertTrue(withOther.contains("\"supportsFinishReason\":true"))
+        val disabled = updateModelCompatBoolean(withOther, "supportsStore", false)
+        assertEquals(false, modelCompatBooleanValue(disabled, "supportsStore"))
+        val cleared = updateModelCompatBoolean(disabled, "supportsStore", null)
+        assertFalse(cleared!!.contains("supportsStore"))
+        assertTrue(cleared.contains("supportsFinishReason"))
+        assertNull(updateModelCompatBoolean("not-json", "supportsStore", true))
+        assertNull(updateModelCompatBoolean("[]", "supportsStore", true))
+        assertEquals(8, MODEL_COMPAT_BOOLEAN_FIELDS.size)
+        assertEquals(MODEL_COMPAT_BOOLEAN_FIELDS.size, MODEL_COMPAT_BOOLEAN_FIELDS.map { it.key }.distinct().size)
+    }
 }
