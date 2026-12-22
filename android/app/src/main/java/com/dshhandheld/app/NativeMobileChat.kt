@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -156,6 +158,27 @@ internal fun NativeMobileChatScreen(
     var readingAloudKey by remember { mutableStateOf<String?>(null) }
     var readingAloudFinalId by remember { mutableStateOf<String?>(null) }
     val readAloudHandler = remember { Handler(Looper.getMainLooper()) }
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val readAloudFocusRequest = remember {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener { change ->
+                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                    readAloudHandler.post {
+                        runCatching { readAloudEngine?.stop() }
+                        readingAloudKey = null
+                        readingAloudFinalId = null
+                    }
+                }
+            }
+            .build()
+    }
     DisposableEffect(context) {
         var engineRef: TextToSpeech? = null
         val engine = TextToSpeech(context.applicationContext) { status ->
@@ -171,14 +194,18 @@ internal fun NativeMobileChatScreen(
                     if (readingAloudFinalId == utteranceId) {
                         readingAloudKey = null
                         readingAloudFinalId = null
+                        audioManager?.abandonAudioFocusRequest(readAloudFocusRequest)
                     }
                 }
             }
             override fun onError(utteranceId: String?) {
                 readAloudHandler.post {
-                    if (readingAloudFinalId == utteranceId) {
+                    val active = readingAloudKey
+                    if (active != null && utteranceId != null && utteranceId.startsWith(active + "#")) {
+                        runCatching { readAloudEngine?.stop() }
                         readingAloudKey = null
                         readingAloudFinalId = null
+                        audioManager?.abandonAudioFocusRequest(readAloudFocusRequest)
                     }
                 }
             }
@@ -193,6 +220,7 @@ internal fun NativeMobileChatScreen(
         }
         readAloudEngine = engine
         onDispose {
+            runCatching { audioManager?.abandonAudioFocusRequest(readAloudFocusRequest) }
             runCatching { engine.stop() }
             runCatching { engine.shutdown() }
             engineRef = null
@@ -1362,6 +1390,7 @@ internal fun NativeMobileChatScreen(
         val key = readAloudUtteranceId(session.sessionId, tail.turn, tail.anchorRowKey)
         if (readingAloudKey == key) {
             runCatching { readAloudEngine?.stop() }
+            runCatching { audioManager?.abandonAudioFocusRequest(readAloudFocusRequest) }
             readingAloudKey = null
             readingAloudFinalId = null
             return
@@ -1381,6 +1410,13 @@ internal fun NativeMobileChatScreen(
             onToast("这条消息没有可朗读的文本")
             return
         }
+        if (audioManager != null) {
+            val focusResult = runCatching { audioManager.requestAudioFocus(readAloudFocusRequest) }.getOrNull()
+            if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                onToast("无法获取音频焦点，暂不能朗读")
+                return
+            }
+        }
         runCatching { engine.stop() }
         var launched = 0
         var lastId: String? = null
@@ -1397,6 +1433,7 @@ internal fun NativeMobileChatScreen(
             readingAloudFinalId = lastId
         } else {
             runCatching { engine.stop() }
+            runCatching { audioManager?.abandonAudioFocusRequest(readAloudFocusRequest) }
             readingAloudKey = null
             readingAloudFinalId = null
             onToast("朗读启动失败")
