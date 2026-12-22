@@ -323,8 +323,8 @@ internal fun NativeTerminalPanel(
             }
             if (!isActive) break
             attempt++
-            if (attempt > 6) break
-            delay(minOf(1000L shl minOf(attempt, 3), 8_000L))
+            if (attempt > TERMINAL_WATCH_MAX_RETRIES) break
+            delay(terminalWatchRetryDelayMs(attempt))
         }
     }
 

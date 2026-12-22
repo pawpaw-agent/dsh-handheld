@@ -1344,13 +1344,8 @@ internal class TerminalEngine(
             return false
         }
         _ui.update { it.copy(phase = TerminalPhase.Disconnected, writable = false, error = null) }
-        val delayMs = when (attempt) {
-            1 -> 1_000L
-            2 -> 2_500L
-            else -> 5_000L
-        }
-        if (attempt > MAX_AUTO_RECONNECT) return false
-        delay(delayMs)
+        if (attempt > TERMINAL_MAX_AUTO_RECONNECT) return false
+        delay(terminalReconnectDelayMs(attempt))
         return current(token)
     }
 
@@ -1484,7 +1479,4 @@ internal class TerminalEngine(
         }
     }
 
-    private companion object {
-        const val MAX_AUTO_RECONNECT = 3
-    }
 }
