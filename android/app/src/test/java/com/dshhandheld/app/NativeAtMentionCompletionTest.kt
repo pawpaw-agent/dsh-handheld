@@ -204,4 +204,28 @@ class NativeAtMentionCompletionTest {
         assertEquals("plain", normalizeSessionReferencesForMarkdown("plain"))
         assertEquals("dsh-file:InMxIg", normalizeSessionReferencesForMarkdown("dsh-file:InMxIg"))
     }
+
+    @Test
+    fun normalizesSessionReferencesOutsideFencesAndInlineCode() {
+        assertEquals(
+            "```\ndsh-session:InMxIg\n@[A](dsh-session:InMxIg)\n```\nref [s1](dsh-session:InMxIg)",
+            normalizeSessionReferencesForMarkdown("```\ndsh-session:InMxIg\n@[A](dsh-session:InMxIg)\n```\nref dsh-session:InMxIg"),
+        )
+        assertEquals(
+            "~~~\ndsh-session:InMxIg\n~~~\n[s1](dsh-session:InMxIg)",
+            normalizeSessionReferencesForMarkdown("~~~\ndsh-session:InMxIg\n~~~\ndsh-session:InMxIg"),
+        )
+        assertEquals(
+            "`dsh-session:InMxIg` and [s1](dsh-session:InMxIg)",
+            normalizeSessionReferencesForMarkdown("`dsh-session:InMxIg` and dsh-session:InMxIg"),
+        )
+        assertEquals(
+            "``dsh-session:InMxIg`` and [session_abc-1](dsh-session:InNlc3Npb25fYWJjLTEi)",
+            normalizeSessionReferencesForMarkdown("``dsh-session:InMxIg`` and dsh-session:InNlc3Npb25fYWJjLTEi"),
+        )
+        assertEquals(
+            "before [s1](dsh-session:InMxIg) `code dsh-session:InMxIg` after",
+            normalizeSessionReferencesForMarkdown("before dsh-session:InMxIg `code dsh-session:InMxIg` after"),
+        )
+    }
 }

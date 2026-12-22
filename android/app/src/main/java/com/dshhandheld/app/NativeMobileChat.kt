@@ -86,6 +86,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
@@ -3327,7 +3328,9 @@ internal fun MobileQuestionTakeover(interaction: NativeInteraction, busy: Boolea
     val customText = custom[qid].orEmpty()
     val canSubmit = chosen.isNotEmpty() || customText.isNotBlank()
     val shape = RoundedCornerShape(20.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(p.inputMajor).border(1.dp, p.borderL3, shape).padding(16.dp)) {
+    val maxCardHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).coerceAtLeast(400f).dp
+    Column(Modifier.fillMaxWidth().heightIn(max = maxCardHeight).clip(shape).background(p.inputMajor).border(1.dp, p.borderL3, shape)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.lucide_ic_message_circle), null, tint = p.accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -3441,6 +3444,7 @@ internal fun MobileQuestionTakeover(interaction: NativeInteraction, busy: Boolea
                 primary = true,
                 enabled = !busy && (if (last) true else canSubmit),
             )
+        }
         }
     }
 }
