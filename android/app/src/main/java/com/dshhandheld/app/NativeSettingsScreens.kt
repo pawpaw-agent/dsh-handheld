@@ -3026,6 +3026,7 @@ private fun SubagentPage(
     var allowedRoutes by remember(hostSelection) { mutableStateOf(hostSelection.allowedModels) }
     var defaultRoute by remember(hostSelection) { mutableStateOf(hostSelection.defaultModel) }
     var modelsExpanded by remember { mutableStateOf(false) }
+    var modelQuery by remember { mutableStateOf("") }
     var modelSaving by remember { mutableStateOf(false) }
     var modelError by remember { mutableStateOf<String?>(null) }
     val draftSelection = SubagentModelSelection(selectionEnabled, allowedRoutes, defaultRoute)
@@ -3041,6 +3042,24 @@ private fun SubagentPage(
         (allowedRoutes + hostSelection.allowedModels + listOfNotNull(defaultRoute, hostSelection.defaultModel))
             .distinct().filterNot { it in catalogRoutes }
     }
+    val catalogOptions = remember(catalogEntries) {
+        catalogEntries.map { entry ->
+            SubagentModelOption(entry.route, entry.name, entry.providerName + " " + entry.route.provider + "/" + entry.route.model)
+        }
+    }
+    val extraOptions = remember(storedExtraRoutes) {
+        storedExtraRoutes.map { route ->
+            SubagentModelOption(route, route.model, route.provider + "/" + route.model + " 已保存但当前不可用")
+        }
+    }
+    val filteredCatalogRoutes = remember(modelQuery, catalogOptions) {
+        filterSubagentModelOptions(modelQuery, catalogOptions).map { it.route }.toSet()
+    }
+    val filteredExtraRoutes = remember(modelQuery, extraOptions) {
+        filterSubagentModelOptions(modelQuery, extraOptions).map { it.route }.toSet()
+    }
+    val visibleCatalogEntries = catalogEntries.filter { it.route in filteredCatalogRoutes }
+    val visibleExtraRoutes = storedExtraRoutes.filter { it in filteredExtraRoutes }
 
     fun routeDisplayName(route: SubagentModelRoute): String {
         val entry = catalogEntries.firstOrNull { it.route == route }
@@ -3251,7 +3270,10 @@ private fun SubagentPage(
                     if (selectionEnabled) {
                         SettingsDivider()
                         Row(
-                            Modifier.fillMaxWidth().clickable(enabled = !modelSaving) { modelsExpanded = !modelsExpanded }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            Modifier.fillMaxWidth().clickable(enabled = !modelSaving) {
+                                modelsExpanded = !modelsExpanded
+                                if (!modelsExpanded) modelQuery = ""
+                            }.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -3266,12 +3288,22 @@ private fun SubagentPage(
                             Text(if (modelsExpanded) "收起" else "展开", color = p.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                         if (modelsExpanded) {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                ProviderFormInput(
+                                    value = modelQuery,
+                                    onValueChange = { modelQuery = it },
+                                    placeholder = "搜索模型或提供方",
+                                    enabled = true,
+                                )
+                            }
                             Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
                                 if (catalogEntries.isEmpty() && storedExtraRoutes.isEmpty()) {
                                     Text("当前没有模型提供方公布模型。", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                                } else if (visibleCatalogEntries.isEmpty() && visibleExtraRoutes.isEmpty()) {
+                                    Text("没有匹配的模型。", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
                                 } else {
-                                    if (catalogEntries.isNotEmpty()) {
-                                        catalogEntries.groupBy { it.providerName }.forEach { (providerName, entries) ->
+                                    if (visibleCatalogEntries.isNotEmpty()) {
+                                        visibleCatalogEntries.groupBy { it.providerName }.forEach { (providerName, entries) ->
                                             Text(providerName, color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
                                             entries.forEach { entry ->
                                                 SubagentModelCheckRow(
@@ -3287,9 +3319,9 @@ private fun SubagentPage(
                                             }
                                         }
                                     }
-                                    if (storedExtraRoutes.isNotEmpty()) {
+                                    if (visibleExtraRoutes.isNotEmpty()) {
                                         Text("已保存但当前不可用", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
-                                        storedExtraRoutes.forEach { route ->
+                                        visibleExtraRoutes.forEach { route ->
                                             SubagentModelCheckRow(
                                                 title = route.model,
                                                 route = route.provider + "/" + route.model,
