@@ -1,5 +1,7 @@
 package com.dshhandheld.app
 
+import kotlin.math.roundToInt
+
 /*
  * HTML 预览的安全内联样式解析：
  * 只支持会话语义里的颜色/背景色/粗体/斜体/下划线/删除线/文本对齐；
@@ -68,12 +70,60 @@ private val HTML_NAMED_COLORS = mapOf(
     "lime" to 0xFF00FF00.toInt(),
     "aqua" to 0xFF00FFFF.toInt(),
     "fuchsia" to 0xFFFF00FF.toInt(),
+    "cyan" to 0xFF00FFFF.toInt(),
+    "magenta" to 0xFFFF00FF.toInt(),
+    "darkgreen" to 0xFF006400.toInt(),
+    "darkblue" to 0xFF00008B.toInt(),
+    "darkred" to 0xFF8B0000.toInt(),
+    "lightblue" to 0xFFADD8E6.toInt(),
+    "pink" to 0xFFFFC0CB.toInt(),
+    "hotpink" to 0xFFFF69B4.toInt(),
+    "lightpink" to 0xFFFFB6C1.toInt(),
+    "gold" to 0xFFFFD700.toInt(),
+    "brown" to 0xFFA52A2A.toInt(),
+    "darkorange" to 0xFFFF8C00.toInt(),
+    "coral" to 0xFFFF7F50.toInt(),
+    "crimson" to 0xFFDC143C.toInt(),
+    "tomato" to 0xFFFF6347.toInt(),
+    "salmon" to 0xFFFA8072.toInt(),
+    "skyblue" to 0xFF87CEEB.toInt(),
+    "steelblue" to 0xFF4682B4.toInt(),
+    "royalblue" to 0xFF4169E1.toInt(),
+    "dodgerblue" to 0xFF1E90FF.toInt(),
+    "turquoise" to 0xFF40E0D0.toInt(),
+    "mediumseagreen" to 0xFF3CB371.toInt(),
+    "seagreen" to 0xFF2E8B57.toInt(),
+    "forestgreen" to 0xFF228B22.toInt(),
+    "lightgreen" to 0xFF90EE90.toInt(),
+    "yellowgreen" to 0xFF9ACD32.toInt(),
+    "khaki" to 0xFFF0E68C.toInt(),
+    "plum" to 0xFFDDA0DD.toInt(),
+    "orchid" to 0xFFDA70D6.toInt(),
+    "violet" to 0xFFEE82EE.toInt(),
+    "indigo" to 0xFF4B0082.toInt(),
+    "beige" to 0xFFF5F5DC.toInt(),
+    "ivory" to 0xFFFFFFF0.toInt(),
+    "wheat" to 0xFFF5DEB3.toInt(),
+    "tan" to 0xFFD2B48C.toInt(),
+    "chocolate" to 0xFFD2691E.toInt(),
+    "sienna" to 0xFFA0522D.toInt(),
+    "peru" to 0xFFCD853F.toInt(),
+    "lavender" to 0xFFE6E6FA.toInt(),
+    "lightyellow" to 0xFFFFFFE0.toInt(),
+    "lightcyan" to 0xFFE0FFFF.toInt(),
+    "dimgray" to 0xFF696969.toInt(),
+    "dimgrey" to 0xFF696969.toInt(),
+    "slategray" to 0xFF708090.toInt(),
+    "slategrey" to 0xFF708090.toInt(),
+    "darkslategray" to 0xFF2F4F4F.toInt(),
+    "darkslategrey" to 0xFF2F4F4F.toInt(),
 )
 
 internal fun parseCssColorValue(raw: String?): Int? {
     val value = raw?.trim()?.lowercase().orEmpty()
     if (value.isEmpty()) return null
     HTML_NAMED_COLORS[value]?.let { return it }
+    if (value == "transparent") return 0x00000000
     if (value.startsWith("#")) {
         val hex = value.substring(1)
         if (!hex.all { it in '0'..'9' || it in 'a'..'f' }) return null
@@ -94,12 +144,115 @@ internal fun parseCssColorValue(raw: String?): Int? {
             else -> null
         }
     }
-    val rgb = Regex("^rgba?\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})(?:\\s*,\\s*([0-9]*\\.?[0-9]+))?\\s*\\)$").matchEntire(value) ?: return null
-    val r = rgb.groupValues[1].toIntOrNull()?.takeIf { it in 0..255 } ?: return null
-    val g = rgb.groupValues[2].toIntOrNull()?.takeIf { it in 0..255 } ?: return null
-    val b = rgb.groupValues[3].toIntOrNull()?.takeIf { it in 0..255 } ?: return null
-    val alpha = rgb.groupValues[4].toDoubleOrNull()?.takeIf { it in 0.0..1.0 }?.let { (it * 255).toInt().coerceIn(0, 255) } ?: 255
-    return (alpha shl 24) or (r shl 16) or (g shl 8) or b
+    val open = value.indexOf('(')
+    if (open <= 0 || !value.endsWith(")")) return null
+    val function = value.substring(0, open).trim()
+    val inner = value.substring(open + 1, value.length - 1).trim()
+    if (inner.isEmpty() || '(' in inner || ')' in inner) return null
+    val slashParts = inner.split('/')
+    if (slashParts.size > 2) return null
+    val channelText = slashParts[0].trim()
+    val slashAlpha = slashParts.getOrNull(1)?.trim()
+    val commaStyle = channelText.contains(',')
+    val tokens = if (commaStyle) channelText.split(',').map { it.trim() } else channelText.split(Regex("\\s+"))
+    if (tokens.any { it.isEmpty() }) return null
+    val channels = tokens.take(3)
+    if (channels.size != 3) return null
+    val alphaText = when {
+        tokens.size == 4 -> tokens[3]
+        tokens.size > 4 -> return null
+        else -> slashAlpha
+    }
+    val alpha = if (alphaText == null) 255 else parseCssAlphaValue(alphaText) ?: return null
+    return when (function) {
+        "rgb", "rgba" -> {
+            val r = parseCssRgbChannel(channels[0]) ?: return null
+            val g = parseCssRgbChannel(channels[1]) ?: return null
+            val b = parseCssRgbChannel(channels[2]) ?: return null
+            (alpha shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        "hsl", "hsla" -> {
+            val hue = parseCssHue(channels[0]) ?: return null
+            val saturation = parseCssPercent(channels[1]) ?: return null
+            val lightness = parseCssPercent(channels[2]) ?: return null
+            val rgb = cssHslToRgb(hue, saturation, lightness) ?: return null
+            (alpha shl 24) or (rgb.first shl 16) or (rgb.second shl 8) or rgb.third
+        }
+        else -> null
+    }
+}
+
+private fun parseCssAlphaValue(raw: String): Int? {
+    val text = raw.trim()
+    if (text.endsWith("%")) {
+        val percent = text.dropLast(1).trim().toDoubleOrNull() ?: return null
+        if (percent !in 0.0..100.0) return null
+        return (percent / 100.0 * 255.0).toInt().coerceIn(0, 255)
+    }
+    val number = text.toDoubleOrNull() ?: return null
+    if (number !in 0.0..1.0) return null
+    return (number * 255.0).toInt().coerceIn(0, 255)
+}
+
+private fun parseCssRgbChannel(raw: String): Int? {
+    val text = raw.trim()
+    if (text.endsWith("%")) {
+        val percent = text.dropLast(1).trim().toDoubleOrNull() ?: return null
+        if (percent !in 0.0..100.0) return null
+        return (percent / 100.0 * 255.0).toInt().coerceIn(0, 255)
+    }
+    val number = text.toDoubleOrNull() ?: return null
+    if (number !in 0.0..255.0) return null
+    return number.roundToInt().coerceIn(0, 255)
+}
+
+private fun parseCssPercent(raw: String): Double? {
+    val text = raw.trim()
+    if (!text.endsWith("%")) return null
+    val percent = text.dropLast(1).trim().toDoubleOrNull() ?: return null
+    if (percent !in 0.0..100.0) return null
+    return percent / 100.0
+}
+
+private fun parseCssHue(raw: String): Double? {
+    val text = raw.trim()
+    val match = Regex("^([+-]?\\d+(?:\\.\\d+)?)(deg|grad|rad|turn)?$").matchEntire(text) ?: return null
+    val number = match.groupValues[1].toDoubleOrNull() ?: return null
+    val degrees = when (match.groupValues[2]) {
+        "", "deg" -> number
+        "grad" -> number * 0.9
+        "rad" -> number * 180.0 / Math.PI
+        "turn" -> number * 360.0
+        else -> return null
+    }
+    if (!degrees.isFinite()) return null
+    return ((degrees % 360.0) + 360.0) % 360.0
+}
+
+private fun cssHslToRgb(hue: Double, saturation: Double, lightness: Double): Triple<Int, Int, Int>? {
+    if (saturation !in 0.0..1.0 || lightness !in 0.0..1.0 || hue !in 0.0..360.0) return null
+    if (saturation == 0.0) {
+        val value = (lightness * 255.0).roundToInt().coerceIn(0, 255)
+        return Triple(value, value, value)
+    }
+    val h = hue / 360.0
+    val q = if (lightness < 0.5) lightness * (1.0 + saturation) else lightness + saturation - lightness * saturation
+    val p = 2.0 * lightness - q
+    fun channel(t0: Double): Double {
+        var t = t0
+        if (t < 0.0) t += 1.0
+        if (t > 1.0) t -= 1.0
+        return when {
+            t < 1.0 / 6.0 -> p + (q - p) * 6.0 * t
+            t < 0.5 -> q
+            t < 2.0 / 3.0 -> p + (q - p) * (2.0 / 3.0 - t) * 6.0
+            else -> p
+        }
+    }
+    val r = (channel(h + 1.0 / 3.0) * 255.0).roundToInt().coerceIn(0, 255)
+    val g = (channel(h) * 255.0).roundToInt().coerceIn(0, 255)
+    val b = (channel(h - 1.0 / 3.0) * 255.0).roundToInt().coerceIn(0, 255)
+    return Triple(r, g, b)
 }
 
 internal fun parseCssFontSizeSp(raw: String?): Float? {
