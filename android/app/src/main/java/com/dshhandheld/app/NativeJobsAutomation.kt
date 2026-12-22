@@ -2678,6 +2678,7 @@ private fun AutoTaskDetail(
     var formError by remember(taskKey) { mutableStateOf<String?>(null) }
     var conflict by remember(taskKey) { mutableStateOf(false) }
     var missing by remember(taskKey) { mutableStateOf(false) }
+    var remoteChanged by remember(taskKey) { mutableStateOf(false) }
     var showDeleteConfirm by remember(taskKey) { mutableStateOf(false) }
     var showMoreMenu by remember(taskKey) { mutableStateOf(false) }
     var picker by remember(taskKey) { mutableStateOf<AutoPicker?>(null) }
@@ -2686,7 +2687,8 @@ private fun AutoTaskDetail(
     var deliveryLimits by remember(taskKey) { mutableStateOf<ScheduleDeliveryLimits?>(null) }
     var deliveryLimitsLoading by remember(taskKey) { mutableStateOf(true) }
     var deliveryLimitsError by remember(taskKey) { mutableStateOf<String?>(null) }
-    LaunchedEffect(taskKey) {
+    var deliveryLimitsReload by remember(taskKey) { mutableIntStateOf(0) }
+    LaunchedEffect(taskKey, deliveryLimitsReload) {
         deliveryLimitsLoading = true
         deliveryLimitsError = null
         val call = withContext(Dispatchers.IO) {
@@ -2839,28 +2841,35 @@ private fun AutoTaskDetail(
             delay(5_000)
             if (busy) continue
             val checkedBase = base ?: continue
-            if (draftDirty(draft, draftFromEntry(checkedBase))) continue
             val list = withContext(Dispatchers.IO) {
                 runCatching { loadScheduleCatalog(activity) }.getOrNull()
             } ?: continue
             if (busy) continue
             val latestBase = base ?: continue
             if (latestBase.id != checkedBase.id || latestBase.updatedAt != checkedBase.updatedAt) continue
-            if (draftDirty(draft, draftFromEntry(latestBase))) continue
+            val dirtyNow = draftDirty(draft, draftFromEntry(latestBase))
             val remote = list.firstOrNull { it.id == latestBase.id }
             when (automationLivePollOutcome(latestBase.updatedAt, remote != null, remote?.updatedAt)) {
                 AutomationLivePollOutcome.UNCHANGED -> Unit
                 AutomationLivePollOutcome.MISSING -> {
-                    missing = true
-                    conflict = false
-                    formError = "任务已不存在（可能在其他端被删除）"
+                    if (dirtyNow) {
+                        remoteChanged = true
+                    } else {
+                        missing = true
+                        conflict = false
+                        remoteChanged = false
+                        formError = "任务已不存在（可能在其他端被删除）"
+                    }
                 }
                 AutomationLivePollOutcome.REFRESH -> {
-                    if (remote != null) {
+                    if (dirtyNow) {
+                        remoteChanged = true
+                    } else if (remote != null) {
                         base = remote
                         draft = draftFromEntry(remote)
                         missing = false
                         conflict = false
+                        remoteChanged = false
                         formError = null
                         onUpdated(remote)
                         onToast("已同步其他端的任务更新")
@@ -2874,6 +2883,7 @@ private fun AutoTaskDetail(
         formError = null
         conflict = false
         missing = false
+        remoteChanged = false
     }
 
     fun applyEditOutcome(call: AutoCall, successToast: String) {
@@ -3358,13 +3368,37 @@ private fun AutoTaskDetail(
                             deliveryLimitsError != null -> deliveryLimitsError.orEmpty()
                             else -> "正在读取运行间隔限制…"
                         }
-                        Text(
-                            limitText,
-                            color = if (deliveryLimitsError != null) p.error else p.textTertiary,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
-                        )
+                        if (deliveryLimitsError != null && !deliveryLimitsLoading) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 2.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    limitText,
+                                    color = p.error,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "重试",
+                                    color = p.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !busy) { deliveryLimitsReload++ }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
+                        } else {
+                            Text(
+                                limitText,
+                                color = p.textTertiary,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
+                            )
+                        }
                     }
                     if (draft.targetKind != "session") {
                         Row(
@@ -3664,6 +3698,13 @@ private fun AutoTaskDetail(
                             missing -> ({ focusManager.clearFocus(); onBack() })
                             else -> null
                         },
+                    )
+                } else if (remoteChanged) {
+                    AutoInlineNotice(
+                        text = "任务已在其他端更新；你的修改尚未保存。",
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                        actionText = "刷新最新",
+                        onAction = { reloadLatest() },
                     )
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL2))
