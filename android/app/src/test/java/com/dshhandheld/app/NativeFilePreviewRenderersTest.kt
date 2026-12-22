@@ -246,4 +246,32 @@ class NativeFilePreviewRenderersTest {
         assertTrue(style.hidden)
         assertEquals(0xFFFF0000.toInt(), style.color)
     }
+
+    @Test
+    fun htmlHiddenTableRowAndDetailsSummaryAreSkipped() {
+        show {
+            HtmlPreviewBody(
+                html = "<table><tr hidden><td>HiddenRow</td></tr><tr><td>VisibleRow</td></tr></table><details><summary hidden>HiddenSummary</summary><p>DetailsBody</p></details><details><summary style=\"visibility:hidden\">HiddenSummaryTyped</summary><p>DetailsBody2</p></details>",
+                eof = true, loadingMore = false, moreError = null, onLoadMore = {},
+            )
+        }
+        composeRule.waitUntil(5_000) { hasText("VisibleRow") }
+        assertFalse(hasText("HiddenRow"))
+        assertFalse(hasText("HiddenSummary"))
+        assertFalse(hasText("HiddenSummaryTyped"))
+        assertTrue(hasText("DetailsBody"))
+        assertTrue(hasText("DetailsBody2"))
+    }
+
+    @Test
+    fun htmlBodyDisplayNoneShowsEmptyPage() {
+        show {
+            HtmlPreviewBody(
+                html = "<style>body { display: none; }</style><p>BodyHidden</p>",
+                eof = true, loadingMore = false, moreError = null, onLoadMore = {},
+            )
+        }
+        composeRule.waitUntil(5_000) { hasText("空页面") }
+        assertFalse(hasText("BodyHidden"))
+    }
 }

@@ -470,11 +470,12 @@ internal fun HtmlPreviewBody(
     val viewportWidthPx = (LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(1)
     val darkTheme = p.dark
     val body = remember(html, viewportWidthPx, darkTheme) { sanitizeHtmlPreview(html, viewportWidthPx, darkTheme) }
+    val bodyHidden = body?.let { it.hasAttr("hidden") || parseHtmlStyleAttribute(it.attr("style")).hidden } == true
     val vertical = rememberScrollState()
     Column(modifier.fillMaxSize().verticalScroll(vertical).padding(horizontal = 16.dp, vertical = 12.dp)) {
         if (body == null) {
             Text("HTML 解析失败。", color = p.error, fontSize = 13.sp)
-        } else if (body.children().isEmpty() && body.text().isBlank()) {
+        } else if (bodyHidden || (body.children().isEmpty() && body.text().isBlank())) {
             Text("空页面", color = p.textTertiary, fontSize = 13.sp)
         } else {
             HtmlBlockChildren(
@@ -756,7 +757,9 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
 @Composable
 private fun HtmlDetailsBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: MarkdownImageContext?) {
     val p = LocalDshPalette.current
-    val summary = el.children().firstOrNull { it.tagName().equals("summary", ignoreCase = true) }
+    val summary = el.children().firstOrNull {
+        it.tagName().equals("summary", ignoreCase = true) && !it.hasAttr("hidden") && !parseHtmlStyleAttribute(it.attr("style")).hidden
+    }
     val bodyNodes = el.childNodes().filter { node ->
         !(node is Element && node.tagName().equals("summary", ignoreCase = true))
     }
@@ -942,6 +945,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
     Box(Modifier.fillMaxWidth().horizontalScroll(horizontal)) {
         Column(Modifier.clip(RoundedCornerShape(10.dp)).border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp))) {
             rows.forEach { tr ->
+                if (tr.hasAttr("hidden") || parseHtmlStyleAttribute(tr.attr("style")).hidden) return@forEach
                 val header = tr.children().any { it.tagName().equals("th", ignoreCase = true) }
                 Row(Modifier.background(if (header) p.bgSidebar else Color.Transparent)) {
                     val cells = tr.children()

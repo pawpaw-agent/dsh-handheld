@@ -344,6 +344,7 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
             "font-family" -> if (isMonospaceFontFamily(value)) style = style.copy(monospace = true)
             "letter-spacing" -> parseCssLetterSpacingSp(value, style.fontSizeSp ?: 14f)?.let { style = style.copy(letterSpacingSp = it) }
             "display" -> if (value == "none") style = style.copy(hidden = true)
+            "visibility" -> if (value == "hidden" || value == "collapse") style = style.copy(hidden = true)
             "line-height" -> {
                 val absolute = parseCssLineHeightSp(value)
                 if (absolute != null) {
