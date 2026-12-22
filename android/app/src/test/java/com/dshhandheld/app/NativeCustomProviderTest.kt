@@ -389,4 +389,36 @@ class NativeCustomProviderTest {
         val onlyKey = org.json.JSONObject().put("apiKeyEnv", "K")
         assertTrue(customProviderProfileClearingKey(onlyKey).length() == 0)
     }
+
+    @Test
+    fun editsCatalogProviderDisplayNameAndBaseUrl() {
+        val existing = org.json.JSONObject(
+            """{"apiKeyEnv":"OLD_KEY","displayName":"Old","baseURL":"https://old.example/v1","compat":{"supportsStore":false},"headers":{"X-Test":"1"},"modelOverrides":{"m1":{"maxTokens":1000}},"models":[{"id":"m1"}]}""",
+        )
+        val input = catalogProviderInputFromProfile(existing)
+        assertEquals("Old", input.displayName)
+        assertEquals("https://old.example/v1", input.baseUrl)
+        val updated = catalogProviderProfile(existing, "", "NEW_KEY_REF", " New Name ", " https://new.example/v1 ")
+        assertEquals("New Name", updated.optString("displayName"))
+        assertEquals("https://new.example/v1", updated.optString("baseURL"))
+        assertEquals("OLD_KEY", updated.optString("apiKeyEnv"))
+        assertFalse(updated.getJSONObject("compat").optBoolean("supportsStore", true))
+        assertEquals("1", updated.getJSONObject("headers").optString("X-Test"))
+        assertEquals(1000, updated.getJSONObject("modelOverrides").getJSONObject("m1").optInt("maxTokens"))
+        assertEquals("m1", updated.getJSONArray("models").getJSONObject(0).optString("id"))
+        val withKey = catalogProviderProfile(existing, "sk-new", "NEW_KEY_REF", "", "")
+        assertEquals("NEW_KEY_REF", withKey.optString("apiKeyEnv"))
+        assertFalse(withKey.has("displayName"))
+        assertFalse(withKey.has("baseURL"))
+        val cleared = catalogProviderProfileClearingKey(existing, "Clear Name", "https://clear.example/v1")
+        assertFalse(cleared.has("apiKeyEnv"))
+        assertEquals("Clear Name", cleared.optString("displayName"))
+        assertEquals("https://clear.example/v1", cleared.optString("baseURL"))
+        assertFalse(cleared.getJSONObject("compat").optBoolean("supportsStore", true))
+        assertNull(catalogProviderBaseUrlError(""))
+        assertNull(catalogProviderBaseUrlError("  "))
+        assertNull(catalogProviderBaseUrlError("https://proxy.example/v1"))
+        assertTrue(catalogProviderBaseUrlError("ftp://proxy.example") != null)
+        assertTrue(catalogProviderBaseUrlError("not a url") != null)
+    }
 }
