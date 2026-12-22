@@ -810,6 +810,7 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
     var webSearchProviders by mutableStateOf<List<WebSearchProviderUi>>(emptyList())
     var webFetchProviders by mutableStateOf<List<WebSearchProviderUi>>(emptyList())
     var webProvidersLoading by mutableStateOf(false)
+    var webProvidersLoaded by mutableStateOf(false)
     var webProvidersError by mutableStateOf<String?>(null)
     var webSearchCredential by mutableStateOf<CredentialUi?>(null)
     var webSearchCredentialLoading by mutableStateOf(false)
@@ -927,6 +928,7 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
             val lists = parseWebSearchProviders(root)
             webSearchProviders = lists.search
             webFetchProviders = lists.fetch
+            webProvidersLoaded = true
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -1773,6 +1775,10 @@ internal fun NativeSettingsScreen(
                     state.refreshAnySearchStatusOnly()
                     state.refreshAnySearchCredential()
                 }
+            }
+            SettingsTab.WebSearch -> scope.launch {
+                state.loadWebProviders()
+                state.refreshWebSearchCredential()
             }
             else -> Unit
         }
@@ -3621,6 +3627,10 @@ private fun WebSearchPage(
     var providersSaving by remember { mutableStateOf(false) }
     var providersError by remember { mutableStateOf<String?>(null) }
     val providersDirty = hasWeb && (searchProvider != hostSearch || fetchProvider != hostFetch)
+    val searchProviderKind = webSearchProviderKind("search", searchProvider, state.webSearchProviders, state.webProvidersLoaded)
+    val fetchProviderKind = webSearchProviderKind("fetch", fetchProvider, state.webFetchProviders, state.webProvidersLoaded)
+    val searchBillingShown = searchProviderKind == WebSearchProviderKind.DeepSeek
+    val fetchBillingShown = fetchProviderKind == WebSearchProviderKind.DeepSeek
 
     val hostCount = if (hasApi) state.optionalIntValue("web-deepseek-api", listOf("count")) else null
     val hostSearchBilling = if (hasApi) webSearchBillingValue(state.textValue("web-deepseek-api", listOf("searchBilling"))) else "auto"
@@ -3632,7 +3642,9 @@ private fun WebSearchPage(
     var apiError by remember { mutableStateOf<String?>(null) }
     val parsedCount = parseOptionalBoundedInt(countText, 1, 50)
     val apiDirty = hasApi && parsedCount.valid &&
-        (parsedCount.value != hostCount || searchBilling != hostSearchBilling || fetchBilling != hostFetchBilling)
+        (parsedCount.value != hostCount ||
+            (searchBillingShown && searchBilling != hostSearchBilling) ||
+            (fetchBillingShown && fetchBilling != hostFetchBilling))
 
     val hostMaxUses = if (hasLegacy) state.optionalIntValue("web-search-deepseek", listOf("maxUses")) else null
     val hostBaseUrl = if (hasLegacy) state.textValue("web-search-deepseek", listOf("baseURL")).trim() else ""
@@ -3688,10 +3700,10 @@ private fun WebSearchPage(
             val value = parsedCount.value
             if (value == null) unsets += listOf("count") else sets += listOf("count") to value
         }
-        if (searchBilling != hostSearchBilling) {
+        if (searchBillingShown && searchBilling != hostSearchBilling) {
             if (searchBilling == "auto") unsets += listOf("searchBilling") else sets += listOf("searchBilling") to searchBilling
         }
-        if (fetchBilling != hostFetchBilling) {
+        if (fetchBillingShown && fetchBilling != hostFetchBilling) {
             if (fetchBilling == "auto") unsets += listOf("fetchBilling") else sets += listOf("fetchBilling") to fetchBilling
         }
         apiSaving = true
@@ -3752,16 +3764,19 @@ private fun WebSearchPage(
                 } else {
                     val searchMissing = searchProvider.isNotBlank() && state.webSearchProviders.none { it.id == searchProvider }
                     val fetchMissing = fetchProvider.isNotBlank() && state.webFetchProviders.none { it.id == fetchProvider }
+                    val pluginHint = "该提供方由自身插件提供，请到对应插件设置中配置。"
                     val searchDescription = when {
                         state.webProvidersError != null -> "无法读取提供方列表，此菜单可能不完整。"
                         state.webProvidersLoading -> "正在加载提供方…"
                         searchProvider.isBlank() -> "自动选择：DeepSeek 模型使用服务端搜索，其他模型使用 DeepSeek Search API。"
+                        searchProviderKind == WebSearchProviderKind.Plugin -> state.webSearchProviders.firstOrNull { it.id == searchProvider }?.description.orEmpty().ifBlank { pluginHint }
                         else -> state.webSearchProviders.firstOrNull { it.id == searchProvider }?.description.orEmpty()
                     }
                     val fetchDescription = when {
                         state.webProvidersError != null -> "无法读取提供方列表，此菜单可能不完整。"
                         state.webProvidersLoading -> "正在加载提供方…"
                         fetchProvider.isBlank() -> "自动选择：DeepSeek 模型使用服务端获取，其他模型使用本机直接获取。"
+                        fetchProviderKind == WebSearchProviderKind.Plugin -> state.webFetchProviders.firstOrNull { it.id == fetchProvider }?.description.orEmpty().ifBlank { pluginHint }
                         else -> state.webFetchProviders.firstOrNull { it.id == fetchProvider }?.description.orEmpty()
                     }
                     SettingsSelectRow(
@@ -3842,23 +3857,32 @@ private fun WebSearchPage(
                         Text("每次搜索返回的结果条数，1–50；留空使用部署默认值。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
                         if (!parsedCount.valid) Text("请填 1–50 的整数；留空表示使用默认值。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
                     }
-                    SettingsDivider()
-                    SettingsSelectRow(
-                        title = "搜索计费方式",
-                        description = "DeepSeek Search API 使用的凭据；自动会跟随当前会话的账号或 API Key。",
-                        value = billingLabel(searchBilling),
-                        onClick = { onOpenSelect(SelectDialogState("搜索计费方式", billingOptions, searchBilling, onChoose = { searchBilling = it; apiError = null })) },
-                        enabled = state.writable && !apiSaving,
-                    )
-                    SettingsDivider()
-                    SettingsSelectRow(
-                        title = "网页获取计费方式",
-                        description = "DeepSeek Fetch API 使用的凭据。",
-                        value = billingLabel(fetchBilling),
-                        onClick = { onOpenSelect(SelectDialogState("网页获取计费方式", billingOptions, fetchBilling, onChoose = { fetchBilling = it; apiError = null })) },
-                        enabled = state.writable && !apiSaving,
-                    )
-                    Text("仅在明确选择 DeepSeek Search API / Fetch API 时生效；API Key 可在「模型」页配置。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    if (searchBillingShown) {
+                        SettingsDivider()
+                        SettingsSelectRow(
+                            title = "搜索计费方式",
+                            description = "DeepSeek Search API 使用的凭据；自动会跟随当前会话的账号或 API Key。",
+                            value = billingLabel(searchBilling),
+                            onClick = { onOpenSelect(SelectDialogState("搜索计费方式", billingOptions, searchBilling, onChoose = { searchBilling = it; apiError = null })) },
+                            enabled = state.writable && !apiSaving,
+                        )
+                    }
+                    if (fetchBillingShown) {
+                        SettingsDivider()
+                        SettingsSelectRow(
+                            title = "网页获取计费方式",
+                            description = "DeepSeek Fetch API 使用的凭据。",
+                            value = billingLabel(fetchBilling),
+                            onClick = { onOpenSelect(SelectDialogState("网页获取计费方式", billingOptions, fetchBilling, onChoose = { fetchBilling = it; apiError = null })) },
+                            enabled = state.writable && !apiSaving,
+                        )
+                    }
+                    if (!searchBillingShown && !fetchBillingShown) {
+                        SettingsDivider()
+                        Text("选择 DeepSeek Search API 或 DeepSeek Fetch API 后可配置对应计费方式。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(16.dp))
+                    } else {
+                        Text("计费方式仅对 DeepSeek API 提供方生效；API Key 可在「模型」页配置。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    }
                     apiError?.let { message ->
                         SettingsDivider()
                         Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(16.dp))

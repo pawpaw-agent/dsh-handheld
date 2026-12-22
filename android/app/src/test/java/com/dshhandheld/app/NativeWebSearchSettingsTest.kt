@@ -58,4 +58,22 @@ class NativeWebSearchSettingsTest {
         assertFalse(parseOptionalBaseUrl("https://a b").valid)
         assertNull(parseOptionalBaseUrl("invalid").value)
     }
+
+    @Test
+    fun classifiesWebSearchProviderKinds() {
+        val providers = listOf(
+            WebSearchProviderUi("anysearch", "anysearch", ""),
+            WebSearchProviderUi("deepseek-search-api", "DS", ""),
+            WebSearchProviderUi("http", "Local", ""),
+        )
+        assertEquals(WebSearchProviderKind.None, webSearchProviderKind("search", "", providers, providersKnown = false))
+        assertEquals(WebSearchProviderKind.DeepSeek, webSearchProviderKind("search", "deepseek-search-api", emptyList(), providersKnown = false))
+        assertEquals(WebSearchProviderKind.Legacy, webSearchProviderKind("search", "deepseek-official", emptyList(), providersKnown = false))
+        assertEquals(WebSearchProviderKind.None, webSearchProviderKind("search", "anysearch", emptyList(), providersKnown = false))
+        assertEquals(WebSearchProviderKind.Plugin, webSearchProviderKind("search", "anysearch", providers, providersKnown = true))
+        assertEquals(WebSearchProviderKind.None, webSearchProviderKind("search", "missing", providers, providersKnown = true))
+        assertEquals(WebSearchProviderKind.Local, webSearchProviderKind("fetch", "http", emptyList(), providersKnown = false))
+        assertEquals(WebSearchProviderKind.DeepSeek, webSearchProviderKind("fetch", "deepseek-fetch-api", emptyList(), providersKnown = false))
+        assertEquals(WebSearchProviderKind.None, webSearchProviderKind("other", "http", providers, providersKnown = true))
+    }
 }
