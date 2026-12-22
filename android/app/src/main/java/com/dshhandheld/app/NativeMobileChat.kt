@@ -1915,7 +1915,7 @@ private fun ChatUserRow(activity: NativeClientActivity, sessionId: String, row: 
             }
             if (row.text.isNotBlank()) {
                 Text(
-                    row.text,
+                    readableSessionReferenceText(row.text),
                     color = p.textPrimary,
                     fontSize = 14.sp,
                     lineHeight = 24.sp,

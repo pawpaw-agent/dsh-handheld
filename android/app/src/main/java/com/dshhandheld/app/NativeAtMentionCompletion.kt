@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
  * 输入框尾部 @文件引用 token 的纯逻辑（对齐 Web file-reference 的 @path / @"path with spaces" 语法）：
@@ -77,9 +78,59 @@ internal fun formatSessionReferenceMention(sessionId: String, label: String? = n
     val cleaned = (label?.trim().takeUnless { it.isNullOrEmpty() } ?: id).replace(Regex("\\s+"), " ")
     val escaped = cleaned.replace("\\", "\\\\").replace("]", "\\]")
     if (escaped.isEmpty()) return null
-    val payload = java.util.Base64.getUrlEncoder().withoutPadding()
-        .encodeToString(JSONObject.quote(id).toByteArray(Charsets.UTF_8))
-    return "@[" + escaped + "](dsh-session:" + payload + ")"
+    return "@[" + escaped + "](dsh-session:" + encodeSessionIdPayload(id) + ")"
+}
+
+private fun encodeSessionIdPayload(sessionId: String): String =
+    java.util.Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(JSONObject.quote(sessionId).toByteArray(Charsets.UTF_8))
+
+/** 解码 canonical `dsh-session:` URI；非 canonical base64url/JSON 字符串返回 null。 */
+internal fun decodeCanonicalSessionReferenceUri(uri: String): String? {
+    if (!uri.startsWith("dsh-session:")) return null
+    val payload = uri.removePrefix("dsh-session:")
+    if (payload.isEmpty() || !payload.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
+    val bytes = runCatching { java.util.Base64.getUrlDecoder().decode(payload) }.getOrNull() ?: return null
+    val parsed = runCatching { JSONTokener(String(bytes, Charsets.UTF_8)).nextValue() }.getOrNull() ?: return null
+    if (parsed !is String || parsed.isEmpty()) return null
+    if (encodeSessionIdPayload(parsed) != payload) return null
+    return parsed
+}
+
+private val SESSION_REFERENCE_REGEX = Regex("""@\[((?:\\.|[^\\\]])*)\]\((dsh-session:[^\s)]*)\)|(dsh-session:[A-Za-z0-9_-]+)""")
+
+private fun unescapeSessionReferenceLabel(label: String): String {
+    val out = StringBuilder(label.length)
+    var i = 0
+    while (i < label.length) {
+        val ch = label[i]
+        if (ch == '\\' && i + 1 < label.length) {
+            out.append(label[i + 1])
+            i += 2
+        } else {
+            out.append(ch)
+            i++
+        }
+    }
+    return out.toString()
+}
+
+/**
+ * 对齐 Web parseSessionReferenceText 的展示文本：把 canonical `@[label](dsh-session:…)` 与裸 `dsh-session:…` URI
+ * 归一化为 `@label` / `@sessionId`；标签反转义、URI 非法或非 canonical 时保留原文（不抛出）。
+ */
+internal fun readableSessionReferenceText(text: String): String {
+    if (!text.contains("dsh-session:")) return text
+    return SESSION_REFERENCE_REGEX.replace(text) { match ->
+        val markdownLabel = match.groups[1]?.value
+        val uri = match.groups[2]?.value ?: match.groups[3]?.value ?: return@replace match.value
+        val sessionId = decodeCanonicalSessionReferenceUri(uri) ?: return@replace match.value
+        val label = when {
+            markdownLabel != null -> unescapeSessionReferenceLabel(markdownLabel)
+            else -> sessionId
+        }
+        "@" + label
+    }
 }
 
 /** 是否是形态完整的 canonical 会话 mention（Host 返回值直接用，避免二次编码/拼接不完整）。 */
