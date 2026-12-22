@@ -97,6 +97,15 @@ internal fun webSearchProviderKind(
     }
 }
 
+/** WebSearch 自动刷新间隔（进入网页搜索页签后定时刷新提供方/凭据，近似 Web 事件推送）。 */
+internal const val WEB_SEARCH_AUTO_REFRESH_MS = 20_000L
+
+/** Web 中计费方式会被 `web-deepseek-api` 的高级覆盖字段禁用：返回已设置的覆盖字段名（非空值）。 */
+internal fun webSearchBillingOverrideFields(value: JSONObject?, capability: String): List<String> {
+    val fields = listOf(capability + "BaseURL", capability + "ApiKeyEnv")
+    return fields.filter { value?.optString(it)?.trim()?.isNotEmpty() == true }
+}
+
 internal fun webSearchBillingValue(raw: String?): String =
     raw?.trim()?.takeIf { it == "auto" || it == "account" || it == "api-key" } ?: "auto"
 

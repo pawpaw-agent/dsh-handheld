@@ -1860,6 +1860,15 @@ internal fun NativeSettingsScreen(
             else -> true
         }
     }
+    LaunchedEffect(selectedTab, state.describeLoaded, webSearchAvailable) {
+        if (selectedTab == SettingsTab.WebSearch && state.describeLoaded && webSearchAvailable) {
+            while (true) {
+                delay(WEB_SEARCH_AUTO_REFRESH_MS)
+                state.loadWebProviders()
+                state.refreshWebSearchCredential()
+            }
+        }
+    }
     LaunchedEffect(state.anysearchSupported, state.describeLoaded, subagentAvailable, executionAvailable, webSearchAvailable) {
         if (selectedTab == SettingsTab.AnySearch && state.anysearchSupported != true) selectedTab = SettingsTab.Account
         if (selectedTab == SettingsTab.Subagent && !subagentAvailable) selectedTab = SettingsTab.Account
@@ -3631,6 +3640,11 @@ private fun WebSearchPage(
     val fetchProviderKind = webSearchProviderKind("fetch", fetchProvider, state.webFetchProviders, state.webProvidersLoaded)
     val searchBillingShown = searchProviderKind == WebSearchProviderKind.DeepSeek
     val fetchBillingShown = fetchProviderKind == WebSearchProviderKind.DeepSeek
+    val apiNamespaceValue = if (hasApi) state.value("web-deepseek-api") else null
+    val searchBillingOverrides = webSearchBillingOverrideFields(apiNamespaceValue, "search")
+    val fetchBillingOverrides = webSearchBillingOverrideFields(apiNamespaceValue, "fetch")
+    val searchBillingLocked = searchBillingOverrides.isNotEmpty()
+    val fetchBillingLocked = fetchBillingOverrides.isNotEmpty()
 
     val hostCount = if (hasApi) state.optionalIntValue("web-deepseek-api", listOf("count")) else null
     val hostSearchBilling = if (hasApi) webSearchBillingValue(state.textValue("web-deepseek-api", listOf("searchBilling"))) else "auto"
@@ -3643,8 +3657,8 @@ private fun WebSearchPage(
     val parsedCount = parseOptionalBoundedInt(countText, 1, 50)
     val apiDirty = hasApi && parsedCount.valid &&
         (parsedCount.value != hostCount ||
-            (searchBillingShown && searchBilling != hostSearchBilling) ||
-            (fetchBillingShown && fetchBilling != hostFetchBilling))
+            (searchBillingShown && !searchBillingLocked && searchBilling != hostSearchBilling) ||
+            (fetchBillingShown && !fetchBillingLocked && fetchBilling != hostFetchBilling))
 
     val hostMaxUses = if (hasLegacy) state.optionalIntValue("web-search-deepseek", listOf("maxUses")) else null
     val hostBaseUrl = if (hasLegacy) state.textValue("web-search-deepseek", listOf("baseURL")).trim() else ""
@@ -3700,10 +3714,10 @@ private fun WebSearchPage(
             val value = parsedCount.value
             if (value == null) unsets += listOf("count") else sets += listOf("count") to value
         }
-        if (searchBillingShown && searchBilling != hostSearchBilling) {
+        if (searchBillingShown && !searchBillingLocked && searchBilling != hostSearchBilling) {
             if (searchBilling == "auto") unsets += listOf("searchBilling") else sets += listOf("searchBilling") to searchBilling
         }
-        if (fetchBillingShown && fetchBilling != hostFetchBilling) {
+        if (fetchBillingShown && !fetchBillingLocked && fetchBilling != hostFetchBilling) {
             if (fetchBilling == "auto") unsets += listOf("fetchBilling") else sets += listOf("fetchBilling") to fetchBilling
         }
         apiSaving = true
@@ -3861,20 +3875,20 @@ private fun WebSearchPage(
                         SettingsDivider()
                         SettingsSelectRow(
                             title = "搜索计费方式",
-                            description = "DeepSeek Search API 使用的凭据；自动会跟随当前会话的账号或 API Key。",
+                            description = if (searchBillingLocked) "已被 " + searchBillingOverrides.joinToString("、") + " 覆盖；清除这些高级字段后才能在此切换。" else "DeepSeek Search API 使用的凭据；自动会跟随当前会话的账号或 API Key。",
                             value = billingLabel(searchBilling),
                             onClick = { onOpenSelect(SelectDialogState("搜索计费方式", billingOptions, searchBilling, onChoose = { searchBilling = it; apiError = null })) },
-                            enabled = state.writable && !apiSaving,
+                            enabled = state.writable && !apiSaving && !searchBillingLocked,
                         )
                     }
                     if (fetchBillingShown) {
                         SettingsDivider()
                         SettingsSelectRow(
                             title = "网页获取计费方式",
-                            description = "DeepSeek Fetch API 使用的凭据。",
+                            description = if (fetchBillingLocked) "已被 " + fetchBillingOverrides.joinToString("、") + " 覆盖；清除这些高级字段后才能在此切换。" else "DeepSeek Fetch API 使用的凭据。",
                             value = billingLabel(fetchBilling),
                             onClick = { onOpenSelect(SelectDialogState("网页获取计费方式", billingOptions, fetchBilling, onChoose = { fetchBilling = it; apiError = null })) },
-                            enabled = state.writable && !apiSaving,
+                            enabled = state.writable && !apiSaving && !fetchBillingLocked,
                         )
                     }
                     if (!searchBillingShown && !fetchBillingShown) {
