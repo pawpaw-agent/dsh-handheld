@@ -107,6 +107,7 @@ private enum class SettingsTab(val label: String, val iconRes: Int) {
     General("通用设置", R.drawable.lucide_ic_settings),
     Models("模型", R.drawable.lucide_ic_database),
     Presets("Agent 预设", R.drawable.lucide_ic_branch),
+    Subagent("子智能体", R.drawable.lucide_ic_users),
     AnySearch("AnySearch", R.drawable.lucide_ic_globe),
 }
 
@@ -963,6 +964,20 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
         return if (result.ok) null else result.message
     }
 
+    /** 原子写入同命名空间下的多个 set；任一路径为空直接失败。 */
+    suspend fun writeSets(ns: String, updates: List<Pair<List<String>, Any>>): String? {
+        if (updates.isEmpty()) return null
+        val ops = JSONArray()
+        for ((path, value) in updates) {
+            if (path.isEmpty()) return "保存失败：路径为空"
+            ops.put(JSONObject().put("op", "set").put("path", pathArray(path)).put("value", value))
+        }
+        val result = performWrite("settings/mutate", ns) { revision ->
+            JSONObject().put("ns", ns).put("ops", ops).also { if (revision != null) it.put("expectedRevision", revision) }
+        }
+        return if (result.ok) null else result.message
+    }
+
     suspend fun writeUnset(ns: String, path: List<String>): String? {
         if (path.isEmpty()) return "删除失败：路径为空"
         val ops = unsetOps(path)
@@ -1741,9 +1756,17 @@ internal fun NativeSettingsScreen(
         onDispose { activity.lifecycle.removeObserver(observer) }
     }
 
-    val visibleTabs = SettingsTab.entries.filter { it != SettingsTab.AnySearch || state.anysearchSupported == true }
-    LaunchedEffect(state.anysearchSupported, state.describeLoaded) {
+    val subagentAvailable = state.hasNamespace("subagent") || state.hasNamespace("subagent-model-selection-settings")
+    val visibleTabs = SettingsTab.entries.filter {
+        when (it) {
+            SettingsTab.AnySearch -> state.anysearchSupported == true
+            SettingsTab.Subagent -> subagentAvailable
+            else -> true
+        }
+    }
+    LaunchedEffect(state.anysearchSupported, state.describeLoaded, subagentAvailable) {
         if (selectedTab == SettingsTab.AnySearch && state.anysearchSupported != true) selectedTab = SettingsTab.Account
+        if (selectedTab == SettingsTab.Subagent && !subagentAvailable) selectedTab = SettingsTab.Account
     }
 
     Box(Modifier.fillMaxSize().background(palette.bgBase)) {
@@ -1817,6 +1840,11 @@ internal fun NativeSettingsScreen(
                             onShowGuide = { showGuide(it) },
                             onShowConfig = { showConfig(it) },
                             onReload = { scope.launch { state.loadPresets() } },
+                        )
+                        SettingsTab.Subagent -> SubagentPage(
+                            state = state,
+                            scope = scope,
+                            toast = { showToast(it) },
                         )
                         SettingsTab.AnySearch -> AnySearchPage(
                             state = state,
@@ -2841,6 +2869,153 @@ private fun AccountPage(
 }
 
 // ── 页面：通用设置 ──────────────────────────────────────────────────────
+
+@Composable
+private fun SubagentPage(
+    state: NativeSettingsState,
+    scope: CoroutineScope,
+    toast: (String) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val available = state.hasNamespace("subagent")
+    val hostDepth = state.intValue("subagent", listOf("maxDepth"), 1)
+    val hostActive = state.intValue("subagent", listOf("maxActiveSubagents"), 8)
+    var depthText by remember(hostDepth) { mutableStateOf(hostDepth.toString()) }
+    var activeText by remember(hostActive) { mutableStateOf(hostActive.toString()) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val depthValue = parseSubagentMaxDepth(depthText)
+    val activeValue = parseSubagentMaxActive(activeText)
+    val updates: Map<String, Int> =
+        if (depthValue != null && activeValue != null) subagentLimitsUpdates(hostDepth, hostActive, depthValue, activeValue) else emptyMap()
+    val dirty = updates.isNotEmpty()
+
+    fun saveLimits() {
+        if (!available || !state.writable || saving || !dirty || depthValue == null || activeValue == null) return
+        val pending = updates
+        saving = true
+        error = null
+        scope.launch {
+            val message = state.writeSets("subagent", pending.map { (key, value) -> listOf(key) to value })
+            if (message != null) {
+                error = message
+                toast("保存失败：" + message)
+            } else {
+                toast("已保存子智能体限制")
+            }
+            saving = false
+        }
+    }
+
+    SettingsPage {
+        SettingsPageTitle("子智能体")
+        Spacer(Modifier.height(20.dp))
+        if (!state.writable) {
+            SettingsReadOnlyBanner("本部署的设置为只读。")
+            Spacer(Modifier.height(16.dp))
+        }
+        if (!available) {
+            SettingsGroup("运行限制") {
+                SettingsCard {
+                    Text(
+                        "当前部署未加载子智能体插件，暂时无法配置。",
+                        color = p.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+            return@SettingsPage
+        }
+        SettingsGroup("运行限制") {
+            SettingsCard {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("最大递归深度", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(6.dp))
+                    ProviderFormInput(
+                        value = depthText,
+                        onValueChange = { depthText = it; error = null },
+                        placeholder = "0 或更大的整数",
+                        enabled = state.writable && !saving,
+                        hasError = depthValue == null,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "限制 Agent 创建子智能体的递归层级：0 表示禁用子智能体，1 表示仅主 Agent 可创建；某个委派工具单独设置的最大递归深度优先于此处的全局值。",
+                        color = p.textTertiary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                    if (depthValue == null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("请输入不小于 0 的整数。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                }
+                SettingsDivider()
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("子智能体并行数量上限", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(6.dp))
+                    ProviderFormInput(
+                        value = activeText,
+                        onValueChange = { activeText = it; error = null },
+                        placeholder = "1 或更大的整数",
+                        enabled = state.writable && !saving,
+                        hasError = activeValue == null,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "同一主 Agent 下所有递归层级同时存活的子智能体总数（不含主 Agent）；达到上限时新的启动请求会被拒绝。",
+                        color = p.textTertiary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                    if (activeValue == null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("请输入不小于 1 的整数。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                }
+                error?.let { message ->
+                    SettingsDivider()
+                    Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(16.dp))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SettingsActionButton(
+                    text = "放弃修改",
+                    onClick = {
+                        depthText = hostDepth.toString()
+                        activeText = hostActive.toString()
+                        error = null
+                    },
+                    primary = false,
+                    enabled = dirty && !saving,
+                    modifier = Modifier.weight(1f),
+                    fillWidth = true,
+                    height = 40.dp,
+                )
+                SettingsActionButton(
+                    text = if (saving) "保存中…" else "保存",
+                    onClick = { saveLimits() },
+                    primary = true,
+                    enabled = state.writable && dirty && depthValue != null && activeValue != null && !saving,
+                    modifier = Modifier.weight(1f),
+                    fillWidth = true,
+                    height = 40.dp,
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "修改由 Host 实时生效，对所有会话的子智能体委派生效；子智能体默认模型与可授权模型选择将在后续设置中提供。",
+            color = p.textTertiary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+}
 
 @Composable
 private fun GeneralPage(
