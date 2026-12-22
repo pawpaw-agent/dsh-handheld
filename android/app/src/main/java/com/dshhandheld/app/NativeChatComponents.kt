@@ -453,6 +453,8 @@ internal fun ChatTurnActionsRow(
     onBranchUnavailable: () -> Unit,
     feedbackRating: String? = null,
     onFeedback: (String) -> Unit,
+    readAloudActive: Boolean = false,
+    onToggleReadAloud: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
@@ -483,6 +485,16 @@ internal fun ChatTurnActionsRow(
             iconSize = 15.dp,
             tint = p.textTertiary,
         )
+        if (onToggleReadAloud != null) {
+            MobIconButton(
+                iconRes = R.drawable.lucide_ic_volume_2,
+                contentDescription = if (readAloudActive) "停止朗读" else "朗读回答",
+                onClick = onToggleReadAloud,
+                size = 28.dp,
+                iconSize = 15.dp,
+                tint = if (readAloudActive) p.accent else p.textTertiary,
+            )
+        }
         Spacer(Modifier.weight(1f))
         val clock = formatMessageClock(tail.time)
         if (tail.usageTotal != null || clock.isNotBlank()) {

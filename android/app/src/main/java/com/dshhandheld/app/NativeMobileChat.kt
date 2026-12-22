@@ -5,6 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateColorAsState
@@ -54,6 +58,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -144,6 +149,40 @@ internal fun NativeMobileChatScreen(
     val p = LocalDshPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var readAloudEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+    var readAloudReady by remember { mutableStateOf(false) }
+    var readAloudLanguageOk by remember { mutableStateOf(true) }
+    var readingAloudKey by remember { mutableStateOf<String?>(null) }
+    val readAloudHandler = remember { Handler(Looper.getMainLooper()) }
+    DisposableEffect(context) {
+        val engine = TextToSpeech(context.applicationContext) { status ->
+            readAloudReady = status == TextToSpeech.SUCCESS
+        }
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+            override fun onDone(utteranceId: String?) {
+                readAloudHandler.post { if (readingAloudKey == utteranceId) readingAloudKey = null }
+            }
+            override fun onError(utteranceId: String?) {
+                readAloudHandler.post { if (readingAloudKey == utteranceId) readingAloudKey = null }
+            }
+        })
+        readAloudEngine = engine
+        onDispose {
+            runCatching { engine.stop() }
+            runCatching { engine.shutdown() }
+            readAloudEngine = null
+            readAloudReady = false
+            readingAloudKey = null
+        }
+    }
+    LaunchedEffect(readAloudReady, readAloudEngine) {
+        if (!readAloudReady) return@LaunchedEffect
+        val engine = readAloudEngine ?: return@LaunchedEffect
+        val result = runCatching { engine.setLanguage(java.util.Locale.getDefault()) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        readAloudLanguageOk = result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
+        engine.setSpeechRate(1.05f)
+    }
     val listState = rememberLazyListState()
     var title by remember(session.sessionId) { mutableStateOf(session.title) }
     // 手机与 web 同步：全局 api-session/added 刷新会话摘要后，当前会话标题/状态也要跟上。
@@ -1285,6 +1324,37 @@ internal fun NativeMobileChatScreen(
         }
     }
 
+    fun toggleReadAloud(tail: ChatTurnTail) {
+        val key = readAloudUtteranceId(session.sessionId, tail.turn, tail.anchorRowKey)
+        if (readingAloudKey == key) {
+            runCatching { readAloudEngine?.stop() }
+            readingAloudKey = null
+            return
+        }
+        val engine = readAloudEngine
+        if (engine == null || !readAloudReady) {
+            onToast("系统朗读引擎尚未就绪")
+            return
+        }
+        if (!readAloudLanguageOk) {
+            onToast("当前系统语音不支持此语言")
+            return
+        }
+        val speech = stripMarkdownForSpeech(tail.text)
+        if (speech.isBlank()) {
+            onToast("这条消息没有可朗读的文本")
+            return
+        }
+        runCatching { engine.stop() }
+        val result = runCatching { engine.speak(speech, TextToSpeech.QUEUE_FLUSH, null, key) }.getOrDefault(TextToSpeech.ERROR)
+        if (result == TextToSpeech.SUCCESS) {
+            readingAloudKey = key
+        } else {
+            readingAloudKey = null
+            onToast("朗读启动失败")
+        }
+    }
+
     fun copyText(label: String, text: String) {
         runCatching {
             val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1454,6 +1524,8 @@ internal fun NativeMobileChatScreen(
                                 onBranchUnavailable = { onToast("仅可从已完成轮次的最后一条消息分支") },
                                 feedbackRating = feedbackItems[entry.tail.messageId]?.rating,
                                 onFeedback = { rating -> handleMessageFeedback(entry.tail.messageId, rating) },
+                                readAloudActive = readingAloudKey == readAloudUtteranceId(session.sessionId, entry.tail.turn, entry.tail.anchorRowKey),
+                                onToggleReadAloud = { toggleReadAloud(entry.tail) },
                                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
                             )
                         }
