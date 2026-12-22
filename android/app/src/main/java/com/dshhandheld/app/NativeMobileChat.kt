@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -153,34 +154,67 @@ internal fun NativeMobileChatScreen(
     var readAloudReady by remember { mutableStateOf(false) }
     var readAloudLanguageOk by remember { mutableStateOf(true) }
     var readingAloudKey by remember { mutableStateOf<String?>(null) }
+    var readingAloudFinalId by remember { mutableStateOf<String?>(null) }
     val readAloudHandler = remember { Handler(Looper.getMainLooper()) }
     DisposableEffect(context) {
+        var engineRef: TextToSpeech? = null
         val engine = TextToSpeech(context.applicationContext) { status ->
-            readAloudReady = status == TextToSpeech.SUCCESS
+            readAloudHandler.post {
+                if (readAloudEngine === engineRef) readAloudReady = status == TextToSpeech.SUCCESS
+            }
         }
+        engineRef = engine
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit
             override fun onDone(utteranceId: String?) {
-                readAloudHandler.post { if (readingAloudKey == utteranceId) readingAloudKey = null }
+                readAloudHandler.post {
+                    if (readingAloudFinalId == utteranceId) {
+                        readingAloudKey = null
+                        readingAloudFinalId = null
+                    }
+                }
             }
             override fun onError(utteranceId: String?) {
-                readAloudHandler.post { if (readingAloudKey == utteranceId) readingAloudKey = null }
+                readAloudHandler.post {
+                    if (readingAloudFinalId == utteranceId) {
+                        readingAloudKey = null
+                        readingAloudFinalId = null
+                    }
+                }
             }
         })
+        runCatching {
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+        }
         readAloudEngine = engine
         onDispose {
             runCatching { engine.stop() }
             runCatching { engine.shutdown() }
+            engineRef = null
             readAloudEngine = null
             readAloudReady = false
             readingAloudKey = null
+            readingAloudFinalId = null
         }
     }
     LaunchedEffect(readAloudReady, readAloudEngine) {
         if (!readAloudReady) return@LaunchedEffect
         val engine = readAloudEngine ?: return@LaunchedEffect
-        val result = runCatching { engine.setLanguage(java.util.Locale.getDefault()) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-        readAloudLanguageOk = result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
+        val candidates = listOf(java.util.Locale.getDefault(), java.util.Locale.SIMPLIFIED_CHINESE, java.util.Locale.US).distinct()
+        var languageOk = false
+        for (locale in candidates) {
+            val result = runCatching { engine.setLanguage(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            if (result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED) {
+                languageOk = true
+                break
+            }
+        }
+        readAloudLanguageOk = languageOk
         engine.setSpeechRate(1.05f)
     }
     val listState = rememberLazyListState()
@@ -1329,6 +1363,7 @@ internal fun NativeMobileChatScreen(
         if (readingAloudKey == key) {
             runCatching { readAloudEngine?.stop() }
             readingAloudKey = null
+            readingAloudFinalId = null
             return
         }
         val engine = readAloudEngine
@@ -1340,17 +1375,30 @@ internal fun NativeMobileChatScreen(
             onToast("当前系统语音不支持此语言")
             return
         }
-        val speech = stripMarkdownForSpeech(tail.text)
-        if (speech.isBlank()) {
+        val speech = stripMarkdownForSpeech(tail.text, maxChars = 60_000)
+        val chunks = splitSpeechChunks(speech, maxChars = 3500)
+        if (chunks.isEmpty()) {
             onToast("这条消息没有可朗读的文本")
             return
         }
         runCatching { engine.stop() }
-        val result = runCatching { engine.speak(speech, TextToSpeech.QUEUE_FLUSH, null, key) }.getOrDefault(TextToSpeech.ERROR)
-        if (result == TextToSpeech.SUCCESS) {
+        var launched = 0
+        var lastId: String? = null
+        for ((index, chunk) in chunks.withIndex()) {
+            val utteranceId = key + "#" + index + "#" + chunks.size
+            val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val result = runCatching { engine.speak(chunk, mode, null, utteranceId) }.getOrDefault(TextToSpeech.ERROR)
+            if (result != TextToSpeech.SUCCESS) break
+            launched++
+            lastId = utteranceId
+        }
+        if (launched == chunks.size) {
             readingAloudKey = key
+            readingAloudFinalId = lastId
         } else {
+            runCatching { engine.stop() }
             readingAloudKey = null
+            readingAloudFinalId = null
             onToast("朗读启动失败")
         }
     }
