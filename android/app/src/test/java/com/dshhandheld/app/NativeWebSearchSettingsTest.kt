@@ -1,0 +1,49 @@
+package com.dshhandheld.app
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NativeWebSearchSettingsTest {
+    @Test
+    fun parsesWebProvidersAndLabels() {
+        val root = JSONObject(
+            """{"search":[{"id":"deepseek-search-api","title":"DS"},{"id":"deepseek-official"},{"id":"","title":"skip"}],"fetch":[{"id":"http","title":"Local","description":{"zh":"直接获取","en":"Direct fetch"}},{"id":"deepseek-fetch-api","description":"Fetch with API"}]}""",
+        )
+        val lists = parseWebSearchProviders(root)
+        assertEquals(2, lists.search.size)
+        assertEquals(2, lists.fetch.size)
+        assertEquals("DS", lists.search[0].title)
+        assertEquals("deepseek-official", lists.search[1].title)
+        assertEquals("直接获取", lists.fetch[0].description)
+        assertEquals("Fetch with API", lists.fetch[1].description)
+        assertEquals("自动选择", webSearchProviderLabel("", lists.search))
+        assertEquals("DeepSeek Search API", webSearchProviderLabel("deepseek-search-api", lists.search))
+        assertEquals("DeepSeek 服务端搜索", webSearchProviderLabel("deepseek-official", lists.search))
+        assertEquals("本机直接获取", webSearchProviderLabel("http", lists.fetch))
+        assertEquals("DeepSeek Fetch API", webSearchProviderLabel("deepseek-fetch-api", lists.fetch))
+        assertEquals("Custom", webSearchProviderLabel("custom", listOf(WebSearchProviderUi("custom", "Custom", ""))))
+        assertEquals("missing（未加载）", webSearchProviderLabel("missing", emptyList(), missing = true))
+        assertTrue(parseWebSearchProviders(null).search.isEmpty())
+    }
+
+    @Test
+    fun validatesCountMaxUsesAndBilling() {
+        assertEquals(OptionalBoundedInt(null, true), parseOptionalBoundedInt("", 1, 50))
+        assertEquals(OptionalBoundedInt(1, true), parseOptionalBoundedInt("1", 1, 50))
+        assertEquals(OptionalBoundedInt(50, true), parseOptionalBoundedInt("50", 1, 50))
+        assertFalse(parseOptionalBoundedInt("0", 1, 50).valid)
+        assertFalse(parseOptionalBoundedInt("51", 1, 50).valid)
+        assertNull(parseOptionalBoundedInt("x", 1, 50).value)
+        assertEquals(OptionalBoundedInt(5, true), parseOptionalBoundedInt(" 5 ", 1))
+        assertFalse(parseOptionalBoundedInt("0", 1).valid)
+        assertFalse(parseOptionalBoundedInt("1.5", 1).valid)
+        assertEquals("auto", webSearchBillingValue(null))
+        assertEquals("account", webSearchBillingValue("account"))
+        assertEquals("api-key", webSearchBillingValue(" api-key "))
+        assertEquals("auto", webSearchBillingValue("weird"))
+    }
+}

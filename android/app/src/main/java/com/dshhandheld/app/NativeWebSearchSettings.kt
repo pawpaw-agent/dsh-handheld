@@ -1,0 +1,74 @@
+package com.dshhandheld.app
+
+import org.json.JSONObject
+
+/**
+ * 设置 → 网页搜索与获取的纯解析逻辑（对齐 Web settings-web-search）：
+ * - web/listProviders 返回 search/fetch 两组 {id,title?,description?}；
+ * - provider 选择留空=AUTO（写设置时 unset），DeepSeek 两个 API provider 有固定本地化名称；
+ * - 数值字段 count 为 1–50、maxUses 为 >=1，空串表示使用默认（unset）；
+ * - 计费方式仅 auto / account / api-key，非法值归一为 auto。
+ */
+internal data class WebSearchProviderUi(
+    val id: String,
+    val title: String,
+    val description: String,
+)
+
+internal data class WebSearchProviderLists(
+    val search: List<WebSearchProviderUi>,
+    val fetch: List<WebSearchProviderUi>,
+)
+
+private fun localizedText(raw: Any?): String = when (raw) {
+    is String -> raw.trim()
+    is JSONObject -> {
+        val preferred = listOf("zh", "en").firstNotNullOfOrNull { key -> raw.optString(key).trim().takeIf { it.isNotEmpty() } }
+        preferred ?: raw.keys().asSequence().mapNotNull { key -> raw.optString(key).trim().takeIf { it.isNotEmpty() } }.firstOrNull().orEmpty()
+    }
+    else -> ""
+}
+
+internal fun parseWebSearchProviders(root: JSONObject?): WebSearchProviderLists {
+    fun parseArray(key: String): List<WebSearchProviderUi> {
+        val array = root?.optJSONArray(key) ?: return emptyList()
+        val out = ArrayList<WebSearchProviderUi>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val id = item.optString("id").trim()
+            if (id.isEmpty()) continue
+            val title = item.optString("title").trim().ifBlank { id }
+            out += WebSearchProviderUi(id = id, title = title, description = localizedText(item.opt("description")))
+        }
+        return out.distinctBy { it.id }
+    }
+    return WebSearchProviderLists(search = parseArray("search"), fetch = parseArray("fetch"))
+}
+
+/** provider 选择器显示名：Web 固定翻译优先，其次服务端 title，再回退 id；missing 表示已保存但当前列表无此 id。 */
+internal fun webSearchProviderLabel(id: String, providers: List<WebSearchProviderUi>, missing: Boolean = false): String {
+    if (id.isEmpty()) return "自动选择"
+    val title = when (id) {
+        "deepseek-search-api" -> "DeepSeek Search API"
+        "deepseek-official" -> "DeepSeek 服务端搜索"
+        "http" -> "本机直接获取"
+        "deepseek-fetch-api" -> "DeepSeek Fetch API"
+        else -> providers.firstOrNull { it.id == id }?.title ?: id
+    }
+    return if (missing) title + "（未加载）" else title
+}
+
+internal data class OptionalBoundedInt(val value: Int?, val valid: Boolean)
+
+internal fun parseOptionalBoundedInt(raw: String, min: Int, max: Int? = null): OptionalBoundedInt {
+    val text = raw.trim()
+    if (text.isEmpty()) return OptionalBoundedInt(null, true)
+    if (!Regex("^\\d+$").matches(text)) return OptionalBoundedInt(null, false)
+    val value = text.toIntOrNull() ?: return OptionalBoundedInt(null, false)
+    if (value < min) return OptionalBoundedInt(null, false)
+    if (max != null && value > max) return OptionalBoundedInt(null, false)
+    return OptionalBoundedInt(value, true)
+}
+
+internal fun webSearchBillingValue(raw: String?): String =
+    raw?.trim()?.takeIf { it == "auto" || it == "account" || it == "api-key" } ?: "auto"

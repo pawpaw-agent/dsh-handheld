@@ -109,6 +109,7 @@ private enum class SettingsTab(val label: String, val iconRes: Int) {
     Presets("Agent 预设", R.drawable.lucide_ic_branch),
     Subagent("子智能体", R.drawable.lucide_ic_users),
     Execution("执行限制", R.drawable.lucide_ic_terminal),
+    WebSearch("网页搜索", R.drawable.lucide_ic_search),
     AnySearch("AnySearch", R.drawable.lucide_ic_globe),
 }
 
@@ -806,6 +807,11 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
     var accountBalance by mutableStateOf<AccountBalanceUi?>(null)
     var accountBalanceError by mutableStateOf<String?>(null)
 
+    var webSearchProviders by mutableStateOf<List<WebSearchProviderUi>>(emptyList())
+    var webFetchProviders by mutableStateOf<List<WebSearchProviderUi>>(emptyList())
+    var webProvidersLoading by mutableStateOf(false)
+    var webProvidersError by mutableStateOf<String?>(null)
+
     var anysearchSupported by mutableStateOf<Boolean?>(null)
     var anysearchStatus by mutableStateOf<AnySearchStatusUi?>(null)
     var anysearchStatusLoading by mutableStateOf(false)
@@ -871,7 +877,26 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
             launch { refreshAccount() }
             launch { loadAnySearch() }
             launch { loadCotTranslationLimits() }
+            if (hasNamespace("web") || hasNamespace("web-deepseek-api")) launch { loadWebProviders() }
         }
+    }
+
+    /** web/listProviders：网页搜索/获取提供方注册列表（失败不影响设置页其它部分）。 */
+    suspend fun loadWebProviders() {
+        if (webProvidersLoading) return
+        webProvidersLoading = true
+        webProvidersError = null
+        try {
+            val root = JSONObject(rpcIo(activity, "web/listProviders").getOrThrow())
+            val lists = parseWebSearchProviders(root)
+            webSearchProviders = lists.search
+            webFetchProviders = lists.fetch
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            webProvidersError = errorText(t)
+        }
+        webProvidersLoading = false
     }
 
     /** 思考过程机器翻译的 Host 限制/可用服务（插件未启用时返回 null；设置页仍可按命名空间隐藏）。 */
@@ -1781,18 +1806,21 @@ internal fun NativeSettingsScreen(
 
     val subagentAvailable = state.hasNamespace("subagent") || state.hasNamespace("subagent-model-selection-settings")
     val executionAvailable = state.hasNamespace("agent-loop") || state.hasNamespace("bash-sandbox") || state.hasNamespace("pwsh-sandbox")
+    val webSearchAvailable = state.hasNamespace("web") || state.hasNamespace("web-deepseek-api") || state.hasNamespace("web-search-deepseek")
     val visibleTabs = SettingsTab.entries.filter {
         when (it) {
             SettingsTab.AnySearch -> state.anysearchSupported == true
             SettingsTab.Subagent -> subagentAvailable
             SettingsTab.Execution -> executionAvailable
+            SettingsTab.WebSearch -> webSearchAvailable
             else -> true
         }
     }
-    LaunchedEffect(state.anysearchSupported, state.describeLoaded, subagentAvailable, executionAvailable) {
+    LaunchedEffect(state.anysearchSupported, state.describeLoaded, subagentAvailable, executionAvailable, webSearchAvailable) {
         if (selectedTab == SettingsTab.AnySearch && state.anysearchSupported != true) selectedTab = SettingsTab.Account
         if (selectedTab == SettingsTab.Subagent && !subagentAvailable) selectedTab = SettingsTab.Account
         if (selectedTab == SettingsTab.Execution && !executionAvailable) selectedTab = SettingsTab.Account
+        if (selectedTab == SettingsTab.WebSearch && !webSearchAvailable) selectedTab = SettingsTab.Account
     }
 
     Box(Modifier.fillMaxSize().background(palette.bgBase)) {
@@ -1877,6 +1905,12 @@ internal fun NativeSettingsScreen(
                             state = state,
                             scope = scope,
                             toast = { showToast(it) },
+                        )
+                        SettingsTab.WebSearch -> WebSearchPage(
+                            state = state,
+                            scope = scope,
+                            toast = { showToast(it) },
+                            onOpenSelect = { selectDialog = it },
                         )
                         SettingsTab.AnySearch -> AnySearchPage(
                             state = state,
@@ -3514,6 +3548,322 @@ private fun ExecutionLimitsPage(
         Spacer(Modifier.height(14.dp))
         Text(
             "留空字段会从对应命名空间移除并回退部署默认值；保存由 Host 实时生效。当前显示的是 " + (shellNs ?: "未加载") + " 命名空间的 Shell 配置。",
+            color = p.textTertiary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun WebSearchPage(
+    state: NativeSettingsState,
+    scope: CoroutineScope,
+    toast: (String) -> Unit,
+    onOpenSelect: (SelectDialogState) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val hasWeb = state.hasNamespace("web")
+    val hasApi = state.hasNamespace("web-deepseek-api")
+    val hasLegacy = state.hasNamespace("web-search-deepseek")
+    val billingOptions = listOf(
+        SelectOptionUi("auto", "自动"),
+        SelectOptionUi("account", "已登录的 DeepSeek 账号"),
+        SelectOptionUi("api-key", "DeepSeek API Key"),
+    )
+    fun billingLabel(value: String): String = billingOptions.firstOrNull { it.value == value }?.label ?: "自动"
+
+    val hostSearch = if (hasWeb) state.textValue("web", listOf("searchProvider")).trim() else ""
+    val hostFetch = if (hasWeb) state.textValue("web", listOf("fetchProvider")).trim() else ""
+    var searchProvider by remember(hostSearch) { mutableStateOf(hostSearch) }
+    var fetchProvider by remember(hostFetch) { mutableStateOf(hostFetch) }
+    var providersSaving by remember { mutableStateOf(false) }
+    var providersError by remember { mutableStateOf<String?>(null) }
+    val providersDirty = hasWeb && (searchProvider != hostSearch || fetchProvider != hostFetch)
+
+    val hostCount = if (hasApi) state.optionalIntValue("web-deepseek-api", listOf("count")) else null
+    val hostSearchBilling = if (hasApi) webSearchBillingValue(state.textValue("web-deepseek-api", listOf("searchBilling"))) else "auto"
+    val hostFetchBilling = if (hasApi) webSearchBillingValue(state.textValue("web-deepseek-api", listOf("fetchBilling"))) else "auto"
+    var countText by remember(hostCount) { mutableStateOf(hostCount?.toString().orEmpty()) }
+    var searchBilling by remember(hostSearchBilling) { mutableStateOf(hostSearchBilling) }
+    var fetchBilling by remember(hostFetchBilling) { mutableStateOf(hostFetchBilling) }
+    var apiSaving by remember { mutableStateOf(false) }
+    var apiError by remember { mutableStateOf<String?>(null) }
+    val parsedCount = parseOptionalBoundedInt(countText, 1, 50)
+    val apiDirty = hasApi && parsedCount.valid &&
+        (parsedCount.value != hostCount || searchBilling != hostSearchBilling || fetchBilling != hostFetchBilling)
+
+    val hostMaxUses = if (hasLegacy) state.optionalIntValue("web-search-deepseek", listOf("maxUses")) else null
+    var maxUsesText by remember(hostMaxUses) { mutableStateOf(hostMaxUses?.toString().orEmpty()) }
+    var legacySaving by remember { mutableStateOf(false) }
+    var legacyError by remember { mutableStateOf<String?>(null) }
+    val parsedMaxUses = parseOptionalBoundedInt(maxUsesText, 1)
+    val legacyDirty = hasLegacy && parsedMaxUses.valid && parsedMaxUses.value != hostMaxUses
+
+    fun providerOptions(providers: List<WebSearchProviderUi>, selected: String): List<SelectOptionUi> {
+        val out = ArrayList<SelectOptionUi>()
+        out += SelectOptionUi("", "自动选择")
+        providers.forEach { provider -> out += SelectOptionUi(provider.id, webSearchProviderLabel(provider.id, providers)) }
+        if (selected.isNotBlank() && providers.none { it.id == selected }) {
+            out += SelectOptionUi(selected, webSearchProviderLabel(selected, providers, missing = true))
+        }
+        return out
+    }
+
+    fun saveProviders() {
+        if (!hasWeb || !state.writable || providersSaving || !providersDirty) return
+        val sets = ArrayList<Pair<List<String>, Any>>()
+        val unsets = ArrayList<List<String>>()
+        if (searchProvider != hostSearch) {
+            if (searchProvider.isBlank()) unsets += listOf("searchProvider") else sets += listOf("searchProvider") to searchProvider
+        }
+        if (fetchProvider != hostFetch) {
+            if (fetchProvider.isBlank()) unsets += listOf("fetchProvider") else sets += listOf("fetchProvider") to fetchProvider
+        }
+        providersSaving = true
+        providersError = null
+        scope.launch {
+            val message = state.writeChanges("web", sets, unsets)
+            if (message != null) {
+                providersError = message
+                toast("保存失败：" + message)
+            } else {
+                toast("已保存网页搜索提供方")
+            }
+            providersSaving = false
+        }
+    }
+
+    fun saveApi() {
+        if (!hasApi || !state.writable || apiSaving || !apiDirty || !parsedCount.valid) return
+        val sets = ArrayList<Pair<List<String>, Any>>()
+        val unsets = ArrayList<List<String>>()
+        if (parsedCount.value != hostCount) {
+            val value = parsedCount.value
+            if (value == null) unsets += listOf("count") else sets += listOf("count") to value
+        }
+        if (searchBilling != hostSearchBilling) {
+            if (searchBilling == "auto") unsets += listOf("searchBilling") else sets += listOf("searchBilling") to searchBilling
+        }
+        if (fetchBilling != hostFetchBilling) {
+            if (fetchBilling == "auto") unsets += listOf("fetchBilling") else sets += listOf("fetchBilling") to fetchBilling
+        }
+        apiSaving = true
+        apiError = null
+        scope.launch {
+            val message = state.writeChanges("web-deepseek-api", sets, unsets)
+            if (message != null) {
+                apiError = message
+                toast("保存失败：" + message)
+            } else {
+                toast("已保存 DeepSeek API 设置")
+            }
+            apiSaving = false
+        }
+    }
+
+    fun saveLegacy() {
+        if (!hasLegacy || !state.writable || legacySaving || !legacyDirty || !parsedMaxUses.valid) return
+        val sets = ArrayList<Pair<List<String>, Any>>()
+        val unsets = ArrayList<List<String>>()
+        val value = parsedMaxUses.value
+        if (value == null) unsets += listOf("maxUses") else sets += listOf("maxUses") to value
+        legacySaving = true
+        legacyError = null
+        scope.launch {
+            val message = state.writeChanges("web-search-deepseek", sets, unsets)
+            if (message != null) {
+                legacyError = message
+                toast("保存失败：" + message)
+            } else {
+                toast("已保存服务端搜索设置")
+            }
+            legacySaving = false
+        }
+    }
+
+    SettingsPage {
+        SettingsPageTitle("网页搜索与获取")
+        Spacer(Modifier.height(8.dp))
+        Text("选择网页搜索与网页获取使用的提供方，以及 DeepSeek API 的结果数、计费方式与服务端搜索次数上限。", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(horizontal = 4.dp))
+        Spacer(Modifier.height(18.dp))
+        if (!state.writable) {
+            SettingsReadOnlyBanner("本部署的设置为只读。")
+            Spacer(Modifier.height(16.dp))
+        }
+        SettingsGroup("搜索与获取提供方") {
+            SettingsCard {
+                if (!hasWeb) {
+                    Text("当前部署未加载网页搜索设置命名空间，无法选择提供方。", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(16.dp))
+                } else {
+                    val searchMissing = searchProvider.isNotBlank() && state.webSearchProviders.none { it.id == searchProvider }
+                    val fetchMissing = fetchProvider.isNotBlank() && state.webFetchProviders.none { it.id == fetchProvider }
+                    val searchDescription = when {
+                        state.webProvidersError != null -> "无法读取提供方列表，此菜单可能不完整。"
+                        state.webProvidersLoading -> "正在加载提供方…"
+                        searchProvider.isBlank() -> "自动选择：DeepSeek 模型使用服务端搜索，其他模型使用 DeepSeek Search API。"
+                        else -> state.webSearchProviders.firstOrNull { it.id == searchProvider }?.description.orEmpty()
+                    }
+                    val fetchDescription = when {
+                        state.webProvidersError != null -> "无法读取提供方列表，此菜单可能不完整。"
+                        state.webProvidersLoading -> "正在加载提供方…"
+                        fetchProvider.isBlank() -> "自动选择：DeepSeek 模型使用服务端获取，其他模型使用本机直接获取。"
+                        else -> state.webFetchProviders.firstOrNull { it.id == fetchProvider }?.description.orEmpty()
+                    }
+                    SettingsSelectRow(
+                        title = "网页搜索提供方",
+                        description = searchDescription.takeIf { it.isNotBlank() },
+                        value = webSearchProviderLabel(searchProvider, state.webSearchProviders, missing = searchMissing),
+                        onClick = {
+                            onOpenSelect(
+                                SelectDialogState(
+                                    title = "网页搜索提供方",
+                                    options = providerOptions(state.webSearchProviders, searchProvider),
+                                    selected = searchProvider,
+                                    onChoose = { searchProvider = it; providersError = null },
+                                ),
+                            )
+                        },
+                        enabled = state.writable && !providersSaving && state.webProvidersError == null,
+                    )
+                    SettingsDivider()
+                    SettingsSelectRow(
+                        title = "网页获取提供方",
+                        description = fetchDescription.takeIf { it.isNotBlank() },
+                        value = webSearchProviderLabel(fetchProvider, state.webFetchProviders, missing = fetchMissing),
+                        onClick = {
+                            onOpenSelect(
+                                SelectDialogState(
+                                    title = "网页获取提供方",
+                                    options = providerOptions(state.webFetchProviders, fetchProvider),
+                                    selected = fetchProvider,
+                                    onChoose = { fetchProvider = it; providersError = null },
+                                ),
+                            )
+                        },
+                        enabled = state.writable && !providersSaving && state.webProvidersError == null,
+                    )
+                    if (state.webProvidersError != null) {
+                        SettingsDivider()
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = !state.webProvidersLoading) { scope.launch { state.loadWebProviders() } }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("重试加载提供方", color = p.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    providersError?.let { message ->
+                        SettingsDivider()
+                        Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(16.dp))
+                    }
+                }
+            }
+            if (hasWeb) {
+                Spacer(Modifier.height(12.dp))
+                ExecutionSaveRow(
+                    dirty = providersDirty,
+                    saving = providersSaving,
+                    canSave = state.writable && providersDirty && !providersSaving,
+                    saveLabel = "保存提供方",
+                    onDiscard = { searchProvider = hostSearch; fetchProvider = hostFetch; providersError = null },
+                    onSave = { saveProviders() },
+                )
+            }
+        }
+        if (hasApi) {
+            Spacer(Modifier.height(20.dp))
+            SettingsGroup("DeepSeek API") {
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("每次搜索结果数", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        ProviderFormInput(
+                            value = countText,
+                            onValueChange = { countText = it; apiError = null },
+                            placeholder = "1–50，留空使用默认值",
+                            enabled = state.writable && !apiSaving,
+                            hasError = !parsedCount.valid,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("每次搜索返回的结果条数，1–50；留空使用部署默认值。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        if (!parsedCount.valid) Text("请填 1–50 的整数；留空表示使用默认值。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    SettingsDivider()
+                    SettingsSelectRow(
+                        title = "搜索计费方式",
+                        description = "DeepSeek Search API 使用的凭据；自动会跟随当前会话的账号或 API Key。",
+                        value = billingLabel(searchBilling),
+                        onClick = { onOpenSelect(SelectDialogState("搜索计费方式", billingOptions, searchBilling, onChoose = { searchBilling = it; apiError = null })) },
+                        enabled = state.writable && !apiSaving,
+                    )
+                    SettingsDivider()
+                    SettingsSelectRow(
+                        title = "网页获取计费方式",
+                        description = "DeepSeek Fetch API 使用的凭据。",
+                        value = billingLabel(fetchBilling),
+                        onClick = { onOpenSelect(SelectDialogState("网页获取计费方式", billingOptions, fetchBilling, onChoose = { fetchBilling = it; apiError = null })) },
+                        enabled = state.writable && !apiSaving,
+                    )
+                    Text("仅在明确选择 DeepSeek Search API / Fetch API 时生效；API Key 可在「模型」页配置。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    apiError?.let { message ->
+                        SettingsDivider()
+                        Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(16.dp))
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                ExecutionSaveRow(
+                    dirty = apiDirty,
+                    saving = apiSaving,
+                    canSave = state.writable && apiDirty && !apiSaving,
+                    saveLabel = "保存 DeepSeek API",
+                    onDiscard = {
+                        countText = hostCount?.toString().orEmpty()
+                        searchBilling = hostSearchBilling
+                        fetchBilling = hostFetchBilling
+                        apiError = null
+                    },
+                    onSave = { saveApi() },
+                )
+            }
+        }
+        if (hasLegacy) {
+            Spacer(Modifier.height(20.dp))
+            SettingsGroup("DeepSeek 服务端搜索") {
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("单次请求最多搜索次数", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        ProviderFormInput(
+                            value = maxUsesText,
+                            onValueChange = { maxUsesText = it; legacyError = null },
+                            placeholder = "正整数，留空使用默认值",
+                            enabled = state.writable && !legacySaving,
+                            hasError = !parsedMaxUses.valid,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("每次 Messages 请求允许的服务端搜索次数上限；留空使用部署默认值。该提供方的 API Key 与 Base URL 暂未在手机端提供编辑。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        if (!parsedMaxUses.valid) Text("请填正整数，或留空使用默认值。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    legacyError?.let { message ->
+                        SettingsDivider()
+                        Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(16.dp))
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                ExecutionSaveRow(
+                    dirty = legacyDirty,
+                    saving = legacySaving,
+                    canSave = state.writable && legacyDirty && !legacySaving,
+                    saveLabel = "保存服务端搜索",
+                    onDiscard = { maxUsesText = hostMaxUses?.toString().orEmpty(); legacyError = null },
+                    onSave = { saveLegacy() },
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "提供方选择保存到 web 命名空间，留空表示自动；DeepSeek API 设置保存到 web-deepseek-api，服务端搜索上限保存到 web-search-deepseek。",
             color = p.textTertiary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
