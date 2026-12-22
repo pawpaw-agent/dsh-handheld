@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -76,6 +77,12 @@ class NativeAtMentionCompletionTest {
         assertEquals("see @[Title](dsh-session:InMxIg) ", applySessionMentionSelection("see @\"my ses", quoted, "s1", "Title"))
         assertNull(applySessionMentionSelection("x", ActiveFileMention(start = 3, query = "", quoted = false), "s1", "T"))
         assertNull(applySessionMentionSelection("x", active, "   ", "T"))
+        val hostActive = activeFileMention("see @x")!!
+        assertEquals("see @[Host](dsh-session:InMxIg) ", applySessionMentionSelection("see @x", hostActive, "s1", "Other", "@[Host](dsh-session:InMxIg)"))
+        assertEquals("see @[Title](dsh-session:InMxIg) ", applySessionMentionSelection("see @x", hostActive, "s1", "Title", "not-a-mention"))
+        assertTrue(isCanonicalSessionMention("@[A](dsh-session:InMxIg)"))
+        assertFalse(isCanonicalSessionMention("@[A](dsh-session:InMxIg)\nmore"))
+        assertFalse(isCanonicalSessionMention("@[A](dsh-file:x)"))
     }
 
     @Test
@@ -95,5 +102,38 @@ class NativeAtMentionCompletionTest {
         assertTrue(filterSessionMentionCandidates(sessions, "current", "  ").isEmpty())
         assertTrue(filterSessionMentionCandidates(sessions, "current", "alpha", limit = 1).size == 1)
         assertTrue(filterSessionMentionCandidates(sessions, "current", "current").none { it.sessionId == "current" })
+    }
+
+    @Test
+    fun parsesDirectFileReferenceCandidatesOrRejectsInvalid() {
+        val raw = """[{"path":"src/main.kt","kind":"file"},{"path":"src","kind":"directory"},{"path":"src/main.kt","kind":"file"},{"path":"weird","kind":"other"},{"path":"","kind":"file"},{"path":"dir with space","kind":"directory"}]"""
+        assertEquals(
+            listOf(FileMentionCandidate("src/main.kt", "file"), FileMentionCandidate("src", "directory"), FileMentionCandidate("dir with space", "directory")),
+            parseFileReferenceCandidates(raw),
+        )
+        assertEquals(2, parseFileReferenceCandidates(raw, limit = 2)!!.size)
+        assertEquals(0, parseFileReferenceCandidates("[]")!!.size)
+        assertEquals(listOf(FileMentionCandidate("a", "file")), parseFileReferenceCandidates("""{"value":[{"path":"a","kind":"file"}]}"""))
+        assertNull(parseFileReferenceCandidates("not json"))
+        assertNull(parseFileReferenceCandidates("{}"))
+        assertNull(parseFileReferenceCandidates(null))
+    }
+
+    @Test
+    fun parsesDirectSessionCandidatesWithCanonicalMentionAndDisplayTitle() {
+        val raw = """[{"mention":"@[Host Label](dsh-session:InMxIg)","sessionId":"s1","label":"Alpha","displayTitle":"Alpha Display","sameWorkspace":true,"createdAt":1},{"mention":"bad","sessionId":"s2","label":"  Beta\nGamma ","sameWorkspace":false,"createdAt":2},{"mention":"@[Current](dsh-session:InMxIg)","sessionId":"current","label":"Current","sameWorkspace":true,"createdAt":3},{"mention":"@[Dup](dsh-session:InMxIg)","sessionId":"s1","label":"Dup","sameWorkspace":true,"createdAt":4},{"sessionId":"","label":"Empty"}]"""
+        assertEquals(
+            listOf(
+                SessionMentionCandidate("s1", "Alpha Display", "Alpha Display", "@[Host Label](dsh-session:InMxIg)"),
+                SessionMentionCandidate("s2", "Beta Gamma", "Beta Gamma", null),
+            ),
+            parseSessionReferenceCandidates(raw, "current"),
+        )
+        assertEquals(1, parseSessionReferenceCandidates(raw, "current", limit = 1)!!.size)
+        assertTrue(parseSessionReferenceCandidates("[]", "current")!!.isEmpty())
+        assertEquals(listOf("s1"), parseSessionReferenceCandidates("""{"value":[{"sessionId":"s1","label":"A"}]}""", "current")!!.map { it.sessionId })
+        assertNull(parseSessionReferenceCandidates("not json", "current"))
+        assertNull(parseSessionReferenceCandidates("{}", "current"))
+        assertNull(parseSessionReferenceCandidates(null, "current"))
     }
 }

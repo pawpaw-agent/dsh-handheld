@@ -63,6 +63,8 @@ internal data class SessionMentionCandidate(
     val sessionId: String,
     val label: String,
     val title: String,
+    /** Host 返回的 canonical `@[label](dsh-session:…)` mention；缺失/异常时由 formatSessionReferenceMention 生成。 */
+    val mention: String? = null,
 )
 
 /**
@@ -80,11 +82,21 @@ internal fun formatSessionReferenceMention(sessionId: String, label: String? = n
     return "@[" + escaped + "](dsh-session:" + payload + ")"
 }
 
-/** 用选中的会话引用替换当前尾部 @ token（后补空格结束引用）。 */
-internal fun applySessionMentionSelection(text: String, active: ActiveFileMention, sessionId: String, label: String): String? {
-    val mention = formatSessionReferenceMention(sessionId, label) ?: return null
+/** 是否是形态完整的 canonical 会话 mention（Host 返回值直接用，避免二次编码/拼接不完整）。 */
+internal fun isCanonicalSessionMention(mention: String): Boolean =
+    mention.startsWith("@[") && mention.contains("](dsh-session:") && mention.endsWith(")") && !mention.contains('\n')
+
+/** 用选中的会话引用替换当前尾部 @ token（后补空格结束引用）；优先使用 Host 返回的 canonical mention。 */
+internal fun applySessionMentionSelection(
+    text: String,
+    active: ActiveFileMention,
+    sessionId: String,
+    label: String,
+    mention: String? = null,
+): String? {
+    val chosen = mention?.takeIf(::isCanonicalSessionMention) ?: formatSessionReferenceMention(sessionId, label) ?: return null
     if (active.start !in 0..text.length) return null
-    return text.substring(0, active.start) + mention + " "
+    return text.substring(0, active.start) + chosen + " "
 }
 
 /**
@@ -114,6 +126,62 @@ internal fun filterSessionMentionCandidates(
         if (out.size >= limit) break
     }
     return out
+}
+
+/**
+ * 解析 Host fileReferences/list 的返回数组（也兼容 {value:[...]} 包装）：kind=directory/file；去重、截断 limit。
+ * 非合法 JSON 或无法识别结构返回 null（调用方据此回退 workspaceFiles/search）；空数组返回空列表（视为有效无结果）。
+ */
+internal fun parseFileReferenceCandidates(raw: String?, limit: Int = 20): List<FileMentionCandidate>? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val array = runCatching { org.json.JSONArray(text) }.getOrNull()
+        ?: runCatching { JSONObject(text).optJSONArray("value") }.getOrNull()
+        ?: return null
+    val seen = LinkedHashMap<String, FileMentionCandidate>()
+    val cap = limit.coerceAtLeast(0)
+    for (i in 0 until array.length()) {
+        val item = array.optJSONObject(i) ?: continue
+        val path = item.optString("path").trim()
+        val kind = item.optString("kind").trim().lowercase()
+        if (path.isEmpty() || (kind != "file" && kind != "directory")) continue
+        seen.putIfAbsent(path, FileMentionCandidate(path, kind))
+        if (seen.size >= cap) break
+    }
+    return seen.values.take(cap)
+}
+
+/**
+ * 解析 Host sessionReferenceResolver/candidates 的返回数组（也兼容 {value:[...]}）：
+ * 排除当前会话/空 sessionId，displayTitle 优先于 label，保留 canonical mention 与 sameWorkspace。
+ * 非合法 JSON 或无法识别结构返回 null（调用方回退 loadSessions 过滤）；空数组返回空列表。
+ */
+internal fun parseSessionReferenceCandidates(
+    raw: String?,
+    currentSessionId: String,
+    limit: Int = 10,
+): List<SessionMentionCandidate>? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val array = runCatching { org.json.JSONArray(text) }.getOrNull()
+        ?: runCatching { JSONObject(text).optJSONArray("value") }.getOrNull()
+        ?: return null
+    val seen = LinkedHashMap<String, SessionMentionCandidate>()
+    val cap = limit.coerceAtLeast(0)
+    for (i in 0 until array.length()) {
+        val item = array.optJSONObject(i) ?: continue
+        val sessionId = item.optString("sessionId").trim()
+        if (sessionId.isEmpty() || sessionId == currentSessionId) continue
+        val rawLabel = item.optString("displayTitle").trim().takeUnless { it.isEmpty() }
+            ?: item.optString("label").trim().takeUnless { it.isEmpty() }
+            ?: sessionId
+        val label = rawLabel.replace(Regex("\\s+"), " ")
+        val rawMention = item.optString("mention").trim().takeUnless { it.isEmpty() }
+        val mention = rawMention?.takeIf(::isCanonicalSessionMention)
+        seen.putIfAbsent(sessionId, SessionMentionCandidate(sessionId, label, label, mention))
+        if (seen.size >= cap) break
+    }
+    return seen.values.take(cap)
 }
 
 /** 解析 workspaceFiles/search 的 matches：去重、跳过 other/空路径/含引号；按原顺序截断 limit。 */
