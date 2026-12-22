@@ -87,4 +87,15 @@ class NativeWebSearchSettingsTest {
         assertEquals(listOf("fetchBaseURL"), webSearchBillingOverrideFields(JSONObject("""{"fetchBaseURL":" https://b "}"""), "fetch"))
         assertEquals(WEB_SEARCH_AUTO_REFRESH_MS, 20_000L)
     }
+
+    @Test
+    fun describesAnySearchRoutingHintByWebSearchAvailability() {
+        val available = anySearchRoutingHint(true)
+        assertTrue(available.contains("「网页搜索」页"))
+        assertTrue(available.contains("搜索源路由"))
+        val unavailable = anySearchRoutingHint(false)
+        assertTrue(unavailable.contains("Web 端"))
+        assertTrue(unavailable.contains("运行状态"))
+        assertFalse(available == unavailable)
+    }
 }

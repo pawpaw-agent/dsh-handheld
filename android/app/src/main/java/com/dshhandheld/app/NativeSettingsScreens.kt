@@ -1973,6 +1973,7 @@ internal fun NativeSettingsScreen(
                             state = state,
                             scope = scope,
                             toast = { showToast(it) },
+                            onOpenWebSearch = if (webSearchAvailable) ({ selectTab(SettingsTab.WebSearch) }) else null,
                             onEditKey = {
                                 credentialEdit = CredentialEditRequest(
                                     ref = ANYSEARCH_KEY_REF,
@@ -4694,6 +4695,7 @@ private fun AnySearchPage(
     toast: (String) -> Unit,
     onEditKey: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenWebSearch: (() -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
     SettingsPage {
@@ -4890,11 +4892,21 @@ private fun AnySearchPage(
 
         Spacer(Modifier.height(16.dp))
         Text(
-            "原生端仅提供 API Key 与运行状态管理；web_search / web_fetch 的搜索源路由切换请在 Web 端设置。",
+            anySearchRoutingHint(onOpenWebSearch != null),
             color = p.textTertiary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
         )
+        if (onOpenWebSearch != null) {
+            Spacer(Modifier.height(8.dp))
+            SettingsActionButton(
+                text = "打开「网页搜索」设置",
+                onClick = onOpenWebSearch,
+                primary = false,
+                iconRes = R.drawable.lucide_ic_search,
+                height = 34.dp,
+            )
+        }
     }
 }
 
