@@ -466,4 +466,30 @@ class NativeCustomProviderTest {
         assertEquals("a", toggleCatalogModelId("a, b", "b"))
         assertEquals("a\nb", toggleCatalogModelId("a\nb", " "))
     }
+
+    @Test
+    fun appliesCatalogProviderModelAdvancedFields() {
+        val profile = org.json.JSONObject(
+            """{"models":[{"id":"old","name":"Old Name","contextWindow":1000}]}""",
+        )
+        val edits = mapOf(
+            "new" to ModelAdvancedFields(name = "New Name", contextWindow = 32000, maxTokens = 4096, input = listOf("text", "image"), reasoning = ModelReasoningEfforts("custom", listOf("off", "high"))),
+            "old" to ModelAdvancedFields(name = "Renamed", contextWindow = 1000),
+        )
+        applyCatalogProviderModels(profile, "new\nold", edits)
+        val models = profile.getJSONArray("models")
+        val first = models.getJSONObject(0)
+        assertEquals("new", first.optString("id"))
+        assertEquals("New Name", first.optString("name"))
+        assertEquals(32000L, first.optLong("contextWindow"))
+        assertEquals(4096L, first.optLong("maxTokens"))
+        assertEquals("text", first.getJSONArray("input").getString(0))
+        assertEquals("image", first.getJSONArray("input").getString(1))
+        assertEquals(org.json.JSONObject.NULL, first.getJSONObject("reasoningEfforts").opt("off"))
+        assertEquals("high", first.getJSONObject("reasoningEfforts").optString("high"))
+        val second = models.getJSONObject(1)
+        assertEquals("old", second.optString("id"))
+        assertEquals("Renamed", second.optString("name"))
+        assertEquals(1000L, second.optLong("contextWindow"))
+    }
 }

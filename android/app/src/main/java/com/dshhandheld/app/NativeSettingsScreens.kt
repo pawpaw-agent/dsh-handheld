@@ -5414,6 +5414,9 @@ private fun CatalogProviderAddOverlay(
     var baseUrlError by remember(selectedId) { mutableStateOf<String?>(null) }
     var modelsText by remember(selectedId) { mutableStateOf(selected?.let { catalogProviderModelsText(profileOf(it)) }.orEmpty()) }
     var modelsError by remember(selectedId) { mutableStateOf<String?>(null) }
+    var catalogModelEdits by remember(selectedId) { mutableStateOf<Map<String, ModelAdvancedFields>>(emptyMap()) }
+    var catalogModelEditorOpen by remember(selectedId) { mutableStateOf(false) }
+    var catalogModelEditorInitial by remember(selectedId) { mutableStateOf<Map<String, ModelAdvancedFields>>(emptyMap()) }
     var apiKey by remember { mutableStateOf("") }
     var revealKey by remember { mutableStateOf(false) }
     var clearKey by remember { mutableStateOf(false) }
@@ -5443,7 +5446,7 @@ private fun CatalogProviderAddOverlay(
                 if (editing && clearKey) {
                     val existing = profileOf(row)
                     val profile = catalogProviderProfileClearingKey(existing, displayName, baseUrl)
-                    applyCatalogProviderModels(profile, modelsText)
+                    applyCatalogProviderModels(profile, modelsText, catalogModelEdits)
                     val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                     if (written != null) {
                         failure = "保存失败：" + written
@@ -5465,7 +5468,7 @@ private fun CatalogProviderAddOverlay(
                 if (editing && key.isEmpty()) {
                     val existing = profileOf(row)
                     val profile = catalogProviderProfile(existing, "", keyRef, displayName, baseUrl)
-                    applyCatalogProviderModels(profile, modelsText)
+                    applyCatalogProviderModels(profile, modelsText, catalogModelEdits)
                     val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                     busy = false
                     if (written != null) {
@@ -5477,7 +5480,7 @@ private fun CatalogProviderAddOverlay(
                 }
                 val existing = profileOf(row)
                 val profile = catalogProviderProfile(existing, key, keyRef, displayName, baseUrl)
-                applyCatalogProviderModels(profile, modelsText)
+                applyCatalogProviderModels(profile, modelsText, catalogModelEdits)
                 val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                 if (written != null) {
                     failure = (if (editing) "保存失败：" else "添加失败：") + written
@@ -5645,7 +5648,7 @@ private fun CatalogProviderAddOverlay(
                             modelsError?.let { FieldErrorText(it) }
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                "填写后会替换内置目录的模型列表（仅保留列出的模型）；留空使用内置目录模型。已有条目保留高级参数，新条目仅含模型 ID；填写列表会移除 modelOverrides。",
+                                "填写后会替换内置目录的模型列表（仅保留列出的模型）；留空使用内置目录模型。已有条目保留高级参数，新条目仅含模型 ID；可点下方「编辑模型高级参数」调整名称/容量/输入/推理档位；填写列表会移除 modelOverrides。",
                                 color = p.textTertiary,
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp,
@@ -5690,6 +5693,28 @@ private fun CatalogProviderAddOverlay(
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text("点击可切换模型 ID；仍可手动编辑上方列表。若目录模型加载失败，可直接填写。", color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                SettingsActionButton(
+                                    text = "编辑模型高级参数",
+                                    onClick = {
+                                        val ids = parseCustomProviderModelIds(modelsText)
+                                        if (ids.isEmpty()) {
+                                            failure = "请先填写至少一个模型 ID，再编辑高级参数。"
+                                        } else {
+                                            failure = null
+                                            val profile = profileOf(row)
+                                            catalogModelEditorInitial = ids.associateWith { id ->
+                                                initialModelAdvancedFields(profile, id, null, catalogModelEdits[id])
+                                            }
+                                            catalogModelEditorOpen = true
+                                        }
+                                    },
+                                    primary = false,
+                                    enabled = !busy,
+                                    height = 32.dp,
+                                )
                             }
                             Spacer(Modifier.height(12.dp))
                             Text(
@@ -5807,12 +5832,22 @@ private fun CatalogProviderAddOverlay(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "内置目录提供商继承其端点、协议与模型；API 密钥写入受管凭据，不会显示在页面或日志中。模型级高级配置仍可在 Web 端调整。",
+                    "内置目录提供商继承其端点、协议与模型；API 密钥写入受管凭据，不会显示在页面或日志中。模型名称/容量/输入/推理档位可在上方编辑，兼容性等其余高级配置仍可在 Web 端调整。",
                     color = p.textTertiary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                 )
             }
+        }
+        if (catalogModelEditorOpen) {
+            ModelAdvancedEditorSheet(
+                initial = catalogModelEditorInitial,
+                onDismiss = { catalogModelEditorOpen = false },
+                onApply = { edited ->
+                    catalogModelEdits = edited
+                    catalogModelEditorOpen = false
+                },
+            )
         }
     }
 }
