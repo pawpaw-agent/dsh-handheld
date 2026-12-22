@@ -180,7 +180,11 @@ internal fun catalogProviderModelsError(modelsText: String): String? {
  * - 留空：移除 models（沿用内置目录），保留 modelOverrides 等其它字段；
  * - 非空：按输入顺序重建 models（旧条目保留其高级参数，新条目仅含 id），并移除 modelOverrides（Host 不允许两者并存）。
  */
-internal fun applyCatalogProviderModels(profile: JSONObject, modelsText: String) {
+internal fun applyCatalogProviderModels(
+    profile: JSONObject,
+    modelsText: String,
+    advanced: Map<String, ModelAdvancedFields> = emptyMap(),
+) {
     val ids = parseCustomProviderModelIds(modelsText)
     if (ids.isEmpty()) {
         profile.remove("models")
@@ -198,6 +202,7 @@ internal fun applyCatalogProviderModels(profile: JSONObject, modelsText: String)
     ids.forEach { id ->
         val item = oldById[id]?.let { JSONObject(it.toString()) } ?: JSONObject().put("id", id)
         item.put("id", id)
+        applyModelAdvancedFields(item, advanced[id])
         models.put(item)
     }
     profile.put("models", models)
