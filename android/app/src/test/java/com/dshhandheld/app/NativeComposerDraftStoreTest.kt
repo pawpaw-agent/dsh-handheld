@@ -52,4 +52,22 @@ class NativeComposerDraftStoreTest {
         store.save("s1", "")
         assertFalse(store.hasDraft("s1"))
     }
+
+    @Test
+    fun storesNewChatDraftUnderReservedKey() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("dsh-composer-drafts", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val store = NativeComposerDraftStore(context)
+        assertEquals("", store.load(NEW_CHAT_DRAFT_KEY))
+        assertFalse(store.hasDraft(NEW_CHAT_DRAFT_KEY))
+        store.save(NEW_CHAT_DRAFT_KEY, "new chat draft")
+        assertEquals("new chat draft", store.load(NEW_CHAT_DRAFT_KEY))
+        assertTrue(store.hasDraft(NEW_CHAT_DRAFT_KEY))
+        store.save("s1", "session draft")
+        assertEquals("session draft", store.load("s1"))
+        store.save(NEW_CHAT_DRAFT_KEY, "")
+        assertEquals("", store.load(NEW_CHAT_DRAFT_KEY))
+        assertEquals("session draft", store.load("s1"))
+    }
 }

@@ -1091,7 +1091,12 @@ private fun MobileHeroScreen(
     val p = LocalDshPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
+    val draftStore = remember(activity) { NativeComposerDraftStore(activity.applicationContext) }
+    var text by remember { mutableStateOf(draftStore.load(NEW_CHAT_DRAFT_KEY)) }
+    fun updateText(value: String) {
+        text = value
+        draftStore.save(NEW_CHAT_DRAFT_KEY, value)
+    }
     var pickedImage by remember { mutableStateOf<NativePickedImage?>(null) }
     var pickedFile by remember { mutableStateOf<NativePickedFile?>(null) }
     var sending by remember { mutableStateOf(false) }
@@ -1158,7 +1163,7 @@ private fun MobileHeroScreen(
                     permission = permissionLabel,
                     agentPreset = presetChoice,
                 )
-                text = ""
+                updateText("")
                 pickedImage = null
                 pickedFile = null
                 onCreated(item)
@@ -1193,7 +1198,7 @@ private fun MobileHeroScreen(
             Spacer(Modifier.height(10.dp))
             MobileComposer(
                 text = text,
-                onTextChange = { text = it },
+                onTextChange = { updateText(it) },
                 pickedImage = pickedImage,
                 pickedFile = pickedFile,
                 onPickImage = pickImage,
