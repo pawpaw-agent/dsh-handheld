@@ -39,6 +39,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -2132,8 +2134,13 @@ private fun SettingsTabStrip(
     onSelect: (SettingsTab) -> Unit,
 ) {
     val p = LocalDshPalette.current
+    val scroll = rememberScrollState()
+    val activeRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(selected) {
+        activeRequester.bringIntoView()
+    }
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        modifier = Modifier.fillMaxWidth().horizontalScroll(scroll)
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2143,6 +2150,7 @@ private fun SettingsTabStrip(
             val shape = RoundedCornerShape(12.dp)
             Box(
                 modifier = Modifier.height(44.dp).clip(shape)
+                    .then(if (active) Modifier.bringIntoViewRequester(activeRequester) else Modifier)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(tab) },
                 contentAlignment = Alignment.Center,
             ) {
