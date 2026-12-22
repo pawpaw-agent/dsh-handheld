@@ -182,6 +182,23 @@ internal fun NativeMobileChatScreen(
         if (items != null) feedbackItems = items.associateBy { it.messageId }
     }
 
+    // 其他端修改消息反馈时同步更新本地评级/版本；5s 轮询并在响应期间有本地变更时丢弃陈旧结果。
+    LaunchedEffect(session.sessionId, activity.clientGeneration) {
+        while (isActive) {
+            delay(5_000)
+            if (feedbackTarget != null) continue
+            val startedReloadKey = feedbackReloadKey
+            val startedItems = feedbackItems
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { activity.messageFeedbackList(session.sessionId) }.getOrNull()
+            } ?: continue
+            val parsed = parseMessageFeedbackList(raw) ?: continue
+            if (feedbackReloadKey != startedReloadKey || feedbackItems != startedItems || feedbackTarget != null) continue
+            val next = parsed.associateBy { it.messageId }
+            if (next != feedbackItems) feedbackItems = next
+        }
+    }
+
     val hostSessionEvents = remember(activity) { (activity.application as? DshApp)?.hostSessionEvents }
     LaunchedEffect(hostSessionEvents, session.sessionId) {
         hostSessionEvents?.collect { event ->
