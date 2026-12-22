@@ -2545,6 +2545,7 @@ internal fun ChatToolRootRow(
                     isError = row.toolError,
                     cwd = cwd,
                     home = home,
+                    errorCode = row.toolErrorCode,
                 )
             }
         }
@@ -2714,7 +2715,9 @@ private fun ToolDetailBody(
     isError: Boolean,
     cwd: String,
     home: String,
+    errorCode: String = "",
 ) {
+    val p = LocalDshPalette.current
     val pathLabel = toolSummaryPath(toolName, argsJson)?.let { displayToolPath(it, cwd, home) }.orEmpty()
     when {
         toolName == "read_image" -> {
@@ -2757,8 +2760,20 @@ private fun ToolDetailBody(
             ToolIoCard(input = toolMutationInput(argsJson), output = result.ifBlank { null }, errorOutput = isError)
         }
         toolRowVariant(toolName) == ToolRowVariant.Search || toolName == "web_fetch" -> {
-            if (result.isNotBlank()) ToolIoCard(output = result.take(12000), errorOutput = isError)
-            else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
+            val friendly = if (isError) webFetchFailureLabel(errorCode) else null
+            if (friendly != null) {
+                Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+                    Text(friendly, color = p.error, fontSize = 12.5.sp, lineHeight = 19.sp)
+                    if (result.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        ToolIoCard(output = result.take(12000), errorOutput = true)
+                    }
+                }
+            } else if (result.isNotBlank()) {
+                ToolIoCard(output = result.take(12000), errorOutput = isError)
+            } else if (argsJson.isNotBlank()) {
+                ToolIoCard(input = prettyJson(argsJson))
+            }
         }
         else -> {
             ToolIoCard(

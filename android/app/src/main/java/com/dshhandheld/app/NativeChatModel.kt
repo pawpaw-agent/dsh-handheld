@@ -55,6 +55,7 @@ internal data class ChatRow(
     val toolResult: String = "",
     val toolImages: List<NativeImageRef> = emptyList(),
     val toolError: Boolean = false,
+    val toolErrorCode: String = "",
     val toolDone: Boolean = false,
     val subCalls: List<ChatSubCall> = emptyList(),
     // 上下文注入（用户角色、非 user source；默认折叠）
@@ -1473,9 +1474,16 @@ internal class ChatAccumulator {
         if (callId.isEmpty()) return
         val parsed = parseContent(message)
         val isError = message?.optBoolean("isError") == true || data.optJSONObject("error") != null
+        val errorCode = toolErrorCodeFromResult(data)
         val idx = toolIndex[callId] ?: return
         val row = rows[idx]
-        rows[idx] = row.copy(toolResult = parsed.text, toolImages = parsed.images, toolError = row.toolError || isError, toolDone = true)
+        rows[idx] = row.copy(
+            toolResult = parsed.text,
+            toolImages = parsed.images,
+            toolError = row.toolError || isError,
+            toolErrorCode = row.toolErrorCode.ifBlank { errorCode },
+            toolDone = true,
+        )
     }
 
     private fun applyPtcDispatchStart(data: JSONObject, seq: Long, time: Long) {
