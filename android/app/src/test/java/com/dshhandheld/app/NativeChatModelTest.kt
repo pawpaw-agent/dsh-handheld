@@ -374,6 +374,24 @@ class NativeChatModelTest {
     }
 
     @Test
+    fun parsesPlanModeProjection() {
+        val active = parseChatSnapshot(null, org.json.JSONObject("""{"values":{"plan":{"active":true,"pending":false}}}""")).state()
+        org.junit.Assert.assertTrue(active.planModeActive)
+        org.junit.Assert.assertFalse(active.planModePending)
+        val pending = parseChatSnapshot(null, org.json.JSONObject("""{"values":{"plan":{"active":false,"pending":true}}}""")).state()
+        org.junit.Assert.assertFalse(pending.planModeActive)
+        org.junit.Assert.assertTrue(pending.planModePending)
+        val absent = parseChatSnapshot(null, org.json.JSONObject()).state()
+        org.junit.Assert.assertFalse(absent.planModeActive)
+        org.junit.Assert.assertFalse(absent.planModePending)
+        val direct = org.json.JSONObject("""{"plan":{"active":true,"pending":true}}""")
+        val acc = ChatAccumulator()
+        acc.applyProjections(direct)
+        org.junit.Assert.assertTrue(acc.state().planModeActive)
+        org.junit.Assert.assertTrue(acc.state().planModePending)
+    }
+
+    @Test
     fun buildsSkillToolTitleSummary() {
         assertEquals("加载技能", toolTitleLabel("skill"))
         assertEquals("dsh-doc", toolSummaryBase("skill", org.json.JSONObject().put("name", "dsh-doc").put("extra", "x").toString()))
