@@ -190,4 +190,29 @@ class NativeFilePreviewRenderersTest {
         val closed = sanitizeHtmlPreview("<details><summary>S</summary><p>B</p></details>")!!
         assertFalse(closed.selectFirst("details")!!.hasAttr("open"))
     }
+
+    @Test
+    fun htmlInlineSemanticTagsRenderText() {
+        show {
+            HtmlPreviewBody(
+                html = "<p><u>Underline</u> <s>Strike</s> <del>Deleted</del> <ins>Inserted</ins> <mark>Marked</mark> <kbd>CtrlKey</kbd> <sub>SubOne</sub> <sup>SupTwo</sup> <small>SmallText</small> <cite>Citation</cite> <q>Quoted</q></p>",
+                eof = true, loadingMore = false, moreError = null, onLoadMore = {},
+            )
+        }
+        composeRule.waitUntil(5_000) { hasText("Underline") }
+        listOf("Underline", "Strike", "Deleted", "Inserted", "Marked", "CtrlKey", "SubOne", "SupTwo", "SmallText", "Citation").forEach { word ->
+            assertTrue("missing " + word, hasText(word))
+        }
+        assertTrue(hasText("Quoted"))
+    }
+
+    @Test
+    fun htmlSanitizerKeepsSemanticInlineTags() {
+        val body = sanitizeHtmlPreview("<p><u>U</u><s>S</s><del>D</del><ins>I</ins><mark>M</mark><kbd>K</kbd><samp>P</samp><var>V</var><abbr>A</abbr><cite>C</cite><q>Q</q><small>L</small><sub>1</sub><sup>2</sup></p>")!!
+        val paragraph = body.selectFirst("p")!!
+        listOf("u", "s", "del", "ins", "mark", "kbd", "samp", "var", "abbr", "cite", "q", "small", "sub", "sup").forEach { tag ->
+            assertEquals("missing " + tag, 1, paragraph.select(tag).size)
+        }
+        assertEquals("US D I MKPVACQL12", paragraph.text())
+    }
 }
