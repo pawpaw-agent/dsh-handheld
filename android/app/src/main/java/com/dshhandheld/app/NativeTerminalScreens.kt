@@ -1384,6 +1384,7 @@ private fun TerminalTabBody(
                 onSendRaw = { seq -> onSendRaw(seq) },
                 appCursorMode = { engine.cursorKeysApplicationMode() },
                 onPaste = onPaste,
+                onKeyboard = onRequestKeyboard,
             )
         }
         if (handBackConfirm) {
@@ -1630,11 +1631,14 @@ private fun TerminalSurface(
             .pointerInput(engine, metrics, scroll) {
                 detectTapGestures(
                     onTap = { position ->
-                        // 鼠标跟踪激活且无选区时轻点转发左键点击；有选区时仍先取消选区；之后统一唤起键盘。
-                        if (currentSelection == null && engine.mouseTrackingActive()) {
+                        // 有选区先取消选区；鼠标跟踪激活且无选区时轻点转发左键点击（不自动弹键盘，键盘由按键栏「键盘」唤起）；否则照旧唤起键盘。
+                        if (currentSelection != null) {
+                            onTapTerminal()
+                        } else if (engine.mouseTrackingActive()) {
                             cellAt(position)?.let { (row, col) -> engine.sendMouseClick(col + 1, row + 1) }
+                        } else {
+                            onTapTerminal()
                         }
-                        onTapTerminal()
                     },
                 )
             }
@@ -1885,6 +1889,7 @@ private fun TerminalKeyBar(
     onSendRaw: (String) -> Unit,
     appCursorMode: () -> Boolean,
     onPaste: () -> Unit,
+    onKeyboard: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     val scroll = rememberScrollState()
@@ -1895,7 +1900,8 @@ private fun TerminalKeyBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            // 参考 Termux 附加键栏：Esc / Ctrl / Alt / Tab，再接方向与编辑键。
+            // 参考 Termux 附加键栏：Esc / Ctrl / Alt / Tab，再接方向与编辑键；鼠标跟踪模式下轻点不再自动弹键盘，可用「键盘」显式唤起。
+            TermKeyPill("键盘", enabled, onClick = onKeyboard)
             TermKeyPill("Esc", enabled, onClick = { onSendRaw("\u001b") })
             TermKeyPill("Ctrl", enabled, selected = ctrlArmed, onClick = onToggleCtrl)
             TermKeyPill("Alt", enabled, selected = altArmed, onClick = onToggleAlt)
