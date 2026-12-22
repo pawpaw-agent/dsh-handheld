@@ -1,5 +1,6 @@
 package com.dshhandheld.app
 
+import android.widget.Toast
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -34,6 +35,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -2784,13 +2787,28 @@ private fun ToolPlanCard(plan: String, result: String, isError: Boolean) {
 private fun PlanFullScreenDialog(plan: String, title: String, onDismiss: () -> Unit) {
     val p = LocalDshPalette.current
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Column(Modifier.fillMaxSize().background(p.bgBase).padding(horizontal = 16.dp, vertical = 40.dp)) {
+        Column(
+            Modifier.fillMaxSize().background(p.bgBase)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+        ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(
+                    "分享",
+                    color = p.accent,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                        if (!sharePlanText(context, title, plan)) {
+                            Toast.makeText(context, "没有可用的分享目标", Toast.LENGTH_SHORT).show()
+                        }
+                    }.padding(horizontal = 8.dp, vertical = 6.dp),
+                )
                 ChatCopyIconButton(
                     text = plan,
                     onCopy = { clipboard.setText(AnnotatedString(plan)) },
