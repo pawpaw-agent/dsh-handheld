@@ -71,4 +71,9 @@ class NativeTerminalInputTest {
         assertTrue(terminalPasteFrames("").isEmpty())
         assertEquals(listOf("abc"), terminalPasteFrames("abc"))
     }
+
+    @Test fun mapsMouseWheelButtonCodes() {
+        assertEquals(64, terminalMouseWheelButton(true))
+        assertEquals(65, terminalMouseWheelButton(false))
+    }
 }
