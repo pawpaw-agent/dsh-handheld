@@ -72,3 +72,14 @@ internal fun parseOptionalBoundedInt(raw: String, min: Int, max: Int? = null): O
 
 internal fun webSearchBillingValue(raw: String?): String =
     raw?.trim()?.takeIf { it == "auto" || it == "account" || it == "api-key" } ?: "auto"
+
+/** 可选的 http(s) Base URL：留空=使用官方地址（unset）；填写须无空白并以 http:// 或 https:// 开头。 */
+internal data class OptionalBaseUrl(val value: String?, val valid: Boolean)
+
+internal fun parseOptionalBaseUrl(raw: String): OptionalBaseUrl {
+    val text = raw.trim()
+    if (text.isEmpty()) return OptionalBaseUrl(null, true)
+    if (text.any { it.isWhitespace() }) return OptionalBaseUrl(null, false)
+    if (!text.startsWith("http://") && !text.startsWith("https://")) return OptionalBaseUrl(null, false)
+    return OptionalBaseUrl(text, true)
+}

@@ -46,4 +46,16 @@ class NativeWebSearchSettingsTest {
         assertEquals("api-key", webSearchBillingValue(" api-key "))
         assertEquals("auto", webSearchBillingValue("weird"))
     }
+
+    @Test
+    fun validatesOptionalBaseUrl() {
+        assertEquals(OptionalBaseUrl(null, true), parseOptionalBaseUrl(""))
+        assertEquals(OptionalBaseUrl(null, true), parseOptionalBaseUrl("   "))
+        assertEquals(OptionalBaseUrl("https://api.deepseek.com/v1", true), parseOptionalBaseUrl(" https://api.deepseek.com/v1 "))
+        assertEquals(OptionalBaseUrl("http://localhost:8080", true), parseOptionalBaseUrl("http://localhost:8080"))
+        assertFalse(parseOptionalBaseUrl("ftp://example.com").valid)
+        assertFalse(parseOptionalBaseUrl("api.deepseek.com").valid)
+        assertFalse(parseOptionalBaseUrl("https://a b").valid)
+        assertNull(parseOptionalBaseUrl("invalid").value)
+    }
 }

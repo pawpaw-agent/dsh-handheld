@@ -811,6 +811,9 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
     var webFetchProviders by mutableStateOf<List<WebSearchProviderUi>>(emptyList())
     var webProvidersLoading by mutableStateOf(false)
     var webProvidersError by mutableStateOf<String?>(null)
+    var webSearchCredential by mutableStateOf<CredentialUi?>(null)
+    var webSearchCredentialLoading by mutableStateOf(false)
+    var webSearchCredentialError by mutableStateOf<String?>(null)
 
     var anysearchSupported by mutableStateOf<Boolean?>(null)
     var anysearchStatus by mutableStateOf<AnySearchStatusUi?>(null)
@@ -878,10 +881,43 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
             launch { loadAnySearch() }
             launch { loadCotTranslationLimits() }
             if (hasNamespace("web") || hasNamespace("web-deepseek-api")) launch { loadWebProviders() }
+            if (hasNamespace("web-search-deepseek")) launch { refreshWebSearchCredential() }
         }
     }
 
     /** web/listProviders：网页搜索/获取提供方注册列表（失败不影响设置页其它部分）。 */
+    /** web-search-deepseek 的 API Key 凭据引用：apiKeyEnv 缺省为 DEEPSEEK_API_KEY（与模型页共享）。 */
+    fun webSearchKeyRef(): String = textValue("web-search-deepseek", listOf("apiKeyEnv")).trim().ifBlank { "DEEPSEEK_API_KEY" }
+
+    /** 读取当前 web-search-deepseek API Key 的凭据状态（只读 configured/source/writable，不回显密钥）。 */
+    suspend fun refreshWebSearchCredential() {
+        if (!hasNamespace("web-search-deepseek")) return
+        if (webSearchCredentialLoading) return
+        webSearchCredentialLoading = true
+        webSearchCredentialError = null
+        val ref = webSearchKeyRef()
+        try {
+            val res = rpcIo(activity, "credentials/describe", JSONObject().put("refs", JSONArray().put(ref)))
+            if (res.isFailure) {
+                webSearchCredentialError = "读取凭据状态失败：" + errorText(res.exceptionOrNull())
+            } else {
+                val root = parseObjectOrNull(res.getOrThrow())
+                val info = root?.optJSONObject(ref)?.let { parseCredential(ref, it) }
+                if (info == null) {
+                    webSearchCredentialError = "读取凭据状态失败：未返回该凭据"
+                } else {
+                    webSearchCredential = info
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            webSearchCredentialError = "读取凭据状态失败：" + errorText(t)
+        } finally {
+            webSearchCredentialLoading = false
+        }
+    }
+
     suspend fun loadWebProviders() {
         if (webProvidersLoading) return
         webProvidersLoading = true
@@ -1155,6 +1191,7 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
     fun applyCredential(ref: String, info: CredentialUi?) {
         if (info == null) return
         if (ref == ANYSEARCH_KEY_REF) anysearchCredential = info
+        if (hasNamespace("web-search-deepseek") && ref == webSearchKeyRef()) webSearchCredential = info
         if (credentials.containsKey(ref) || providers.any { it.apiKeyEnv == ref }) {
             credentials = credentials + (ref to info)
         }
@@ -1166,6 +1203,7 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
             refreshAnySearchCredential()
             return
         }
+        if (hasNamespace("web-search-deepseek") && ref == webSearchKeyRef()) refreshWebSearchCredential()
         refreshCredentials()
         val res = rpcIo(activity, "models/catalog")
         if (res.isSuccess) {
@@ -1911,6 +1949,7 @@ internal fun NativeSettingsScreen(
                             scope = scope,
                             toast = { showToast(it) },
                             onOpenSelect = { selectDialog = it },
+                            onEditCredential = { credentialEdit = it },
                         )
                         SettingsTab.AnySearch -> AnySearchPage(
                             state = state,
@@ -3562,6 +3601,7 @@ private fun WebSearchPage(
     scope: CoroutineScope,
     toast: (String) -> Unit,
     onOpenSelect: (SelectDialogState) -> Unit,
+    onEditCredential: (CredentialEditRequest) -> Unit,
 ) {
     val p = LocalDshPalette.current
     val hasWeb = state.hasNamespace("web")
@@ -3595,11 +3635,16 @@ private fun WebSearchPage(
         (parsedCount.value != hostCount || searchBilling != hostSearchBilling || fetchBilling != hostFetchBilling)
 
     val hostMaxUses = if (hasLegacy) state.optionalIntValue("web-search-deepseek", listOf("maxUses")) else null
+    val hostBaseUrl = if (hasLegacy) state.textValue("web-search-deepseek", listOf("baseURL")).trim() else ""
+    val legacyKeyRef = if (hasLegacy) state.webSearchKeyRef() else "DEEPSEEK_API_KEY"
     var maxUsesText by remember(hostMaxUses) { mutableStateOf(hostMaxUses?.toString().orEmpty()) }
+    var baseUrlText by remember(hostBaseUrl) { mutableStateOf(hostBaseUrl) }
     var legacySaving by remember { mutableStateOf(false) }
     var legacyError by remember { mutableStateOf<String?>(null) }
     val parsedMaxUses = parseOptionalBoundedInt(maxUsesText, 1)
-    val legacyDirty = hasLegacy && parsedMaxUses.valid && parsedMaxUses.value != hostMaxUses
+    val parsedBaseUrl = parseOptionalBaseUrl(baseUrlText)
+    val legacyDirty = hasLegacy && parsedMaxUses.valid && parsedBaseUrl.valid &&
+        (parsedMaxUses.value != hostMaxUses || (parsedBaseUrl.value ?: "") != hostBaseUrl)
 
     fun providerOptions(providers: List<WebSearchProviderUi>, selected: String): List<SelectOptionUi> {
         val out = ArrayList<SelectOptionUi>()
@@ -3664,11 +3709,19 @@ private fun WebSearchPage(
     }
 
     fun saveLegacy() {
-        if (!hasLegacy || !state.writable || legacySaving || !legacyDirty || !parsedMaxUses.valid) return
+        if (!hasLegacy || !state.writable || legacySaving || !legacyDirty || !parsedMaxUses.valid || !parsedBaseUrl.valid) return
         val sets = ArrayList<Pair<List<String>, Any>>()
         val unsets = ArrayList<List<String>>()
         val value = parsedMaxUses.value
-        if (value == null) unsets += listOf("maxUses") else sets += listOf("maxUses") to value
+        if (value == null) {
+            if (hostMaxUses != null) unsets += listOf("maxUses")
+        } else if (value != hostMaxUses) {
+            sets += listOf("maxUses") to value
+        }
+        val baseUrl = parsedBaseUrl.value
+        if ((baseUrl ?: "") != hostBaseUrl) {
+            if (baseUrl == null) unsets += listOf("baseURL") else sets += listOf("baseURL") to baseUrl
+        }
         legacySaving = true
         legacyError = null
         scope.launch {
@@ -3831,6 +3884,44 @@ private fun WebSearchPage(
             Spacer(Modifier.height(20.dp))
             SettingsGroup("DeepSeek 服务端搜索") {
                 SettingsCard {
+                    val legacyCredential = state.webSearchCredential
+                    val legacyCredentialError = state.webSearchCredentialError
+                    SettingsSelectRow(
+                        title = "API Key",
+                        description = "用于 DeepSeek 服务端搜索；默认与模型页共享，保存后不回显。凭据引用：" + legacyKeyRef,
+                        value = if (legacyCredentialError != null) "读取失败，点击重试" else installCredentialStatusText(legacyCredential),
+                        onClick = {
+                            if (legacyCredentialError != null) {
+                                scope.launch { state.refreshWebSearchCredential() }
+                            } else {
+                                onEditCredential(
+                                    CredentialEditRequest(
+                                        ref = legacyKeyRef,
+                                        title = "DeepSeek 服务端搜索 API Key",
+                                        subtitle = "凭据引用：" + legacyKeyRef,
+                                    ),
+                                )
+                            }
+                        },
+                        enabled = state.writable && legacyCredential?.writable != false,
+                        error = legacyCredentialError,
+                    )
+                    SettingsDivider()
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("Base URL", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        ProviderFormInput(
+                            value = baseUrlText,
+                            onValueChange = { baseUrlText = it; legacyError = null },
+                            placeholder = "留空使用官方地址",
+                            enabled = state.writable && !legacySaving,
+                            hasError = !parsedBaseUrl.valid,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("填写含 API 前缀的地址；留空使用官方地址；程序追加 /messages。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        if (!parsedBaseUrl.valid) Text("请输入 http(s) 地址，或留空使用官方地址。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    SettingsDivider()
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                         Text("单次请求最多搜索次数", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(6.dp))
@@ -3842,7 +3933,7 @@ private fun WebSearchPage(
                             hasError = !parsedMaxUses.valid,
                         )
                         Spacer(Modifier.height(6.dp))
-                        Text("每次 Messages 请求允许的服务端搜索次数上限；留空使用部署默认值。该提供方的 API Key 与 Base URL 暂未在手机端提供编辑。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                        Text("每次 Messages 请求允许的服务端搜索次数上限；留空使用部署默认值。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
                         if (!parsedMaxUses.valid) Text("请填正整数，或留空使用默认值。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
                     }
                     legacyError?.let { message ->
@@ -3856,14 +3947,18 @@ private fun WebSearchPage(
                     saving = legacySaving,
                     canSave = state.writable && legacyDirty && !legacySaving,
                     saveLabel = "保存服务端搜索",
-                    onDiscard = { maxUsesText = hostMaxUses?.toString().orEmpty(); legacyError = null },
+                    onDiscard = {
+                        maxUsesText = hostMaxUses?.toString().orEmpty()
+                        baseUrlText = hostBaseUrl
+                        legacyError = null
+                    },
                     onSave = { saveLegacy() },
                 )
             }
         }
         Spacer(Modifier.height(14.dp))
         Text(
-            "提供方选择保存到 web 命名空间，留空表示自动；DeepSeek API 设置保存到 web-deepseek-api，服务端搜索上限保存到 web-search-deepseek。",
+            "提供方选择保存到 web 命名空间，留空表示自动；DeepSeek API 设置保存到 web-deepseek-api，服务端搜索的 Base URL/API Key/次数上限保存到 web-search-deepseek。",
             color = p.textTertiary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
