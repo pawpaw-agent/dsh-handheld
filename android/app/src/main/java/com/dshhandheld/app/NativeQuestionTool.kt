@@ -73,6 +73,15 @@ internal fun pairAskQuestionAnswers(
     return out
 }
 
+/** 提问被取消/中断时的历史行提示（对齐 Web ask.cancelled / ask.interrupted）。 */
+internal data class AskQuestionErrorState(val summary: String, val detail: String)
+
+internal fun askQuestionErrorState(code: String?): AskQuestionErrorState? = when (code?.trim()) {
+    "ASK_CANCELLED" -> AskQuestionErrorState("已取消", "本轮已取消，未提交回答")
+    "ASK_ABORTED" -> AskQuestionErrorState("已中断", "本轮已中断，未提交回答")
+    else -> null
+}
+
 internal fun askQuestionAnsweredCount(answers: List<AskQuestionToolAnswer>): Int =
     answers.count { it.selected.isNotEmpty() || it.custom.isNotBlank() }
 

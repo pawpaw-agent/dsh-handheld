@@ -27,4 +27,20 @@ class NativeWebFetchFailureTest {
         assertEquals("", toolErrorCodeFromResult(JSONObject("""{"error":"bad"}""")))
         assertEquals("", toolErrorCodeFromResult(null))
     }
+
+    @Test
+    fun readsFullToolErrorDetailsAndAutoReviewDenial() {
+        val details = toolErrorDetailsFromResult(JSONObject("""{"error":{"name":"AutoReviewDeniedError","code":"AUTO_REVIEW_DENIED","reason":"  rm -rf\n 需要审批 "}}"""))
+        assertEquals("AutoReviewDeniedError", details.name)
+        assertEquals("AUTO_REVIEW_DENIED", details.code)
+        assertEquals("rm -rf\n 需要审批", details.reason)
+        assertEquals(ToolErrorDetails(), toolErrorDetailsFromResult(JSONObject("{}")))
+        val denial = autoReviewDenial(details.name, details.code, details.reason)
+        assertEquals("Auto review 已拒绝", denial!!.summary)
+        assertEquals("工具未执行。原因：rm -rf  需要审批", denial.message)
+        assertEquals("工具未执行。原因：Auto review 未授权此次操作", autoReviewDenial("AutoReviewDeniedError", "AUTO_REVIEW_DENIED", "  ")!!.message)
+        assertNull(autoReviewDenial("OtherError", "AUTO_REVIEW_DENIED", "x"))
+        assertNull(autoReviewDenial("AutoReviewDeniedError", "OTHER", "x"))
+        assertNull(autoReviewDenial("", "", ""))
+    }
 }

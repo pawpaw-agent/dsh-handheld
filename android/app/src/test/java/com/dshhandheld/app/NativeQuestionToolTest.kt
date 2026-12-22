@@ -65,4 +65,13 @@ class NativeQuestionToolTest {
         assertEquals("已回答 1/2", askQuestionSummary(questions, answers))
         assertEquals("已回答 2/2", askQuestionSummary(questions, listOf(AskQuestionToolAnswer("q1", emptyList(), "蓝"), AskQuestionToolAnswer("q2", listOf("大"), ""))))
     }
+
+    @Test
+    fun mapsAskQuestionErrorStates() {
+        assertEquals(AskQuestionErrorState("已取消", "本轮已取消，未提交回答"), askQuestionErrorState("ASK_CANCELLED"))
+        assertEquals(AskQuestionErrorState("已中断", "本轮已中断，未提交回答"), askQuestionErrorState(" ASK_ABORTED "))
+        assertNull(askQuestionErrorState(""))
+        assertNull(askQuestionErrorState("OTHER"))
+        assertNull(askQuestionErrorState(null))
+    }
 }

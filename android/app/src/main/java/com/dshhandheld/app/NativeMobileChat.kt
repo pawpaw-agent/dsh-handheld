@@ -2546,6 +2546,8 @@ internal fun ChatToolRootRow(
                     cwd = cwd,
                     home = home,
                     errorCode = row.toolErrorCode,
+                    errorName = row.toolErrorName,
+                    errorReason = row.toolErrorReason,
                 )
             }
         }
@@ -2716,8 +2718,15 @@ private fun ToolDetailBody(
     cwd: String,
     home: String,
     errorCode: String = "",
+    errorName: String = "",
+    errorReason: String = "",
 ) {
     val p = LocalDshPalette.current
+    val autoReview = autoReviewDenial(errorName, errorCode, errorReason)
+    if (autoReview != null) {
+        ToolAutoReviewDeniedCard(autoReview)
+        return
+    }
     val pathLabel = toolSummaryPath(toolName, argsJson)?.let { displayToolPath(it, cwd, home) }.orEmpty()
     when {
         toolName == "read_image" -> {
@@ -2749,7 +2758,7 @@ private fun ToolDetailBody(
         }
         toolName == "ask_user_question" -> {
             val questions = parseAskQuestionArgs(argsJson)
-            if (questions != null) ToolAskQuestionCard(questions, parseAskQuestionAnswers(result), result, isError)
+            if (questions != null) ToolAskQuestionCard(questions, parseAskQuestionAnswers(result), result, isError, askQuestionErrorState(errorCode))
             else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
         }
         toolRowVariant(toolName) == ToolRowVariant.Bash -> {
@@ -2791,11 +2800,13 @@ private fun ToolAskQuestionCard(
     answers: List<AskQuestionToolAnswer>?,
     result: String,
     isError: Boolean,
+    errorState: AskQuestionErrorState? = null,
 ) {
     val p = LocalDshPalette.current
     val paired = answers?.let { pairAskQuestionAnswers(questions, it) }
     val pending = !isError && answers == null && result.trim().contains("\"pending\"")
     val header = when {
+        errorState != null -> errorState.summary
         answers != null -> askQuestionSummary(questions, answers)
         isError -> "提问失败"
         pending -> "等待回答"
@@ -2803,6 +2814,9 @@ private fun ToolAskQuestionCard(
     }
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
         Text(header, color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        if (errorState != null) {
+            Text(errorState.detail, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+        }
         Spacer(Modifier.height(6.dp))
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.selector)
@@ -2824,10 +2838,20 @@ private fun ToolAskQuestionCard(
                 }
             }
         }
-        if (isError && result.isNotBlank()) {
+        if (isError && result.isNotBlank() && errorState == null) {
             Spacer(Modifier.height(6.dp))
             Text(result.take(2000), color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
         }
+    }
+}
+
+@Composable
+private fun ToolAutoReviewDeniedCard(denial: AutoReviewDenial) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+        Text(denial.summary, color = p.error, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(2.dp))
+        Text(denial.message, color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)
     }
 }
 

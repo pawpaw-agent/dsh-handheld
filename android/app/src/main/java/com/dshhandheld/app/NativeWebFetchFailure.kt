@@ -14,5 +14,30 @@ internal fun webFetchFailureLabel(code: String?): String? = when (code?.trim()) 
     else -> null
 }
 
-/** tool/result 的 error 对象里携带的工具错误码（当前用于 web_fetch 失败提示）。 */
-internal fun toolErrorCodeFromResult(data: JSONObject?): String = jsonText(data?.optJSONObject("error"), "code")
+/** tool/result 顶层 error 对象中的工具错误信息（name/code/reason）。 */
+internal data class ToolErrorDetails(
+    val name: String = "",
+    val code: String = "",
+    val reason: String = "",
+)
+
+internal fun toolErrorDetailsFromResult(data: JSONObject?): ToolErrorDetails {
+    val error = data?.optJSONObject("error") ?: return ToolErrorDetails()
+    return ToolErrorDetails(
+        name = jsonText(error, "name"),
+        code = jsonText(error, "code"),
+        reason = jsonText(error, "reason"),
+    )
+}
+
+internal fun toolErrorCodeFromResult(data: JSONObject?): String = toolErrorDetailsFromResult(data).code
+
+/** Auto review 拒绝（Web deriveAutoReviewDenial）：仅 AutoReviewDeniedError + AUTO_REVIEW_DENIED 才映射。 */
+internal data class AutoReviewDenial(val summary: String, val message: String)
+
+internal fun autoReviewDenial(errorName: String, errorCode: String, errorReason: String): AutoReviewDenial? {
+    if (errorName != "AutoReviewDeniedError" || errorCode != "AUTO_REVIEW_DENIED") return null
+    val normalized = errorReason.trim().replace(Regex("[\\r\\n\\u2028\\u2029]+"), " ")
+    val reason = normalized.ifBlank { "Auto review 未授权此次操作" }
+    return AutoReviewDenial("Auto review 已拒绝", "工具未执行。原因：" + reason)
+}
