@@ -156,6 +156,8 @@ private data class ModelOptionUi(val provider: String, val id: String, val name:
 
 private data class ModelGroupUi(val id: String, val name: String, val models: List<ModelOptionUi>)
 
+private data class SubagentModelCatalogEntry(val route: SubagentModelRoute, val name: String, val providerName: String)
+
 private data class CredentialUi(
     val ref: String,
     val configured: Boolean,
@@ -958,6 +960,24 @@ private class NativeSettingsState(private val activity: NativeClientActivity) {
     suspend fun writeSet(ns: String, path: List<String>, value: Any): String? {
         if (path.isEmpty()) return "保存失败：路径为空"
         val ops = setOps(path, value)
+        val result = performWrite("settings/mutate", ns) { revision ->
+            JSONObject().put("ns", ns).put("ops", ops).also { if (revision != null) it.put("expectedRevision", revision) }
+        }
+        return if (result.ok) null else result.message
+    }
+
+    /** 原子写入同命名空间下的 set/unset 混合变更（带 expectedRevision）；空路径直接失败。 */
+    suspend fun writeChanges(ns: String, sets: List<Pair<List<String>, Any>>, unsets: List<List<String>> = emptyList()): String? {
+        if (sets.isEmpty() && unsets.isEmpty()) return null
+        val ops = JSONArray()
+        for ((path, value) in sets) {
+            if (path.isEmpty()) return "保存失败：路径为空"
+            ops.put(JSONObject().put("op", "set").put("path", pathArray(path)).put("value", value))
+        }
+        for (path in unsets) {
+            if (path.isEmpty()) return "保存失败：路径为空"
+            ops.put(JSONObject().put("op", "unset").put("path", pathArray(path)))
+        }
         val result = performWrite("settings/mutate", ns) { revision ->
             JSONObject().put("ns", ns).put("ops", ops).also { if (revision != null) it.put("expectedRevision", revision) }
         }
@@ -1845,6 +1865,7 @@ internal fun NativeSettingsScreen(
                             state = state,
                             scope = scope,
                             toast = { showToast(it) },
+                            onOpenSelect = { selectDialog = it },
                         )
                         SettingsTab.AnySearch -> AnySearchPage(
                             state = state,
@@ -2875,9 +2896,11 @@ private fun SubagentPage(
     state: NativeSettingsState,
     scope: CoroutineScope,
     toast: (String) -> Unit,
+    onOpenSelect: (SelectDialogState) -> Unit,
 ) {
     val p = LocalDshPalette.current
-    val available = state.hasNamespace("subagent")
+    val limitsAvailable = state.hasNamespace("subagent")
+    val modelsAvailable = state.hasNamespace("subagent-model-selection-settings")
     val hostDepth = state.intValue("subagent", listOf("maxDepth"), 1)
     val hostActive = state.intValue("subagent", listOf("maxActiveSubagents"), 8)
     var depthText by remember(hostDepth) { mutableStateOf(hostDepth.toString()) }
@@ -2890,8 +2913,57 @@ private fun SubagentPage(
         if (depthValue != null && activeValue != null) subagentLimitsUpdates(hostDepth, hostActive, depthValue, activeValue) else emptyMap()
     val dirty = updates.isNotEmpty()
 
+    val selectionValue = state.value("subagent-model-selection-settings")
+    val hostSelection = remember(selectionValue?.toString()) { parseSubagentModelSelection(selectionValue) }
+    var selectionEnabled by remember(hostSelection) { mutableStateOf(hostSelection.enabled) }
+    var allowedRoutes by remember(hostSelection) { mutableStateOf(hostSelection.allowedModels) }
+    var defaultRoute by remember(hostSelection) { mutableStateOf(hostSelection.defaultModel) }
+    var modelsExpanded by remember { mutableStateOf(false) }
+    var modelSaving by remember { mutableStateOf(false) }
+    var modelError by remember { mutableStateOf<String?>(null) }
+    val draftSelection = SubagentModelSelection(selectionEnabled, allowedRoutes, defaultRoute)
+    val modelDirty = subagentModelSelectionDirty(hostSelection, draftSelection)
+    val modelInvalid = draftSelection.invalid
+    val catalogEntries = remember(state.catalogGroups) {
+        state.catalogGroups.flatMap { group ->
+            group.models.map { model -> SubagentModelCatalogEntry(SubagentModelRoute(model.provider, model.id), model.name, group.name) }
+        }.distinctBy { it.route }
+    }
+    val catalogRoutes = remember(catalogEntries) { catalogEntries.map { it.route }.toSet() }
+    val storedExtraRoutes = remember(allowedRoutes, hostSelection, defaultRoute, catalogRoutes) {
+        (allowedRoutes + hostSelection.allowedModels + listOfNotNull(defaultRoute, hostSelection.defaultModel))
+            .distinct().filterNot { it in catalogRoutes }
+    }
+
+    fun routeDisplayName(route: SubagentModelRoute): String {
+        val entry = catalogEntries.firstOrNull { it.route == route }
+        return if (entry != null) entry.name + " · " + entry.providerName else route.model + " · " + route.provider
+    }
+
+    fun openDefaultModelPicker() {
+        val routes = (catalogEntries.map { it.route } + storedExtraRoutes + listOfNotNull(hostSelection.defaultModel, defaultRoute)).distinct()
+        val options = ArrayList<SelectOptionUi>()
+        options += SelectOptionUi("", "与父 Agent 相同")
+        for (route in routes) {
+            val label = routeDisplayName(route) + (if (route in catalogRoutes) "" else "（已保存但当前不可用）")
+            options += SelectOptionUi(subagentModelRouteKey(route), label)
+        }
+        val selected = defaultRoute?.let(::subagentModelRouteKey).orEmpty()
+        onOpenSelect(
+            SelectDialogState(
+                title = "子智能体默认模型",
+                options = options,
+                selected = selected,
+                onChoose = { value ->
+                    defaultRoute = if (value.isBlank()) null else routes.firstOrNull { subagentModelRouteKey(it) == value }
+                    modelError = null
+                },
+            ),
+        )
+    }
+
     fun saveLimits() {
-        if (!available || !state.writable || saving || !dirty || depthValue == null || activeValue == null) return
+        if (!limitsAvailable || !state.writable || saving || !dirty || depthValue == null || activeValue == null) return
         val pending = updates
         saving = true
         error = null
@@ -2907,6 +2979,38 @@ private fun SubagentPage(
         }
     }
 
+    fun saveModelSelection() {
+        if (!modelsAvailable || !state.writable || modelSaving || !modelDirty || modelInvalid) return
+        val sets = ArrayList<Pair<List<String>, Any>>()
+        val unsets = ArrayList<List<String>>()
+        if (hostSelection.enabled != selectionEnabled) sets += listOf("enabled") to selectionEnabled
+        if (hostSelection.allowedModels.toSet() != allowedRoutes.toSet()) {
+            val array = JSONArray()
+            allowedRoutes.forEach { route -> array.put(JSONObject().put("provider", route.provider).put("model", route.model)) }
+            sets += listOf("allowedModels") to array
+        }
+        if (hostSelection.defaultModel != defaultRoute) {
+            val route = defaultRoute
+            if (route == null) {
+                unsets += listOf("defaultModel")
+            } else {
+                sets += listOf("defaultModel") to JSONObject().put("provider", route.provider).put("model", route.model)
+            }
+        }
+        modelSaving = true
+        modelError = null
+        scope.launch {
+            val message = state.writeChanges("subagent-model-selection-settings", sets, unsets)
+            if (message != null) {
+                modelError = message
+                toast("保存失败：" + message)
+            } else {
+                toast("已保存子智能体模型选择")
+            }
+            modelSaving = false
+        }
+    }
+
     SettingsPage {
         SettingsPageTitle("子智能体")
         Spacer(Modifier.height(20.dp))
@@ -2914,11 +3018,11 @@ private fun SubagentPage(
             SettingsReadOnlyBanner("本部署的设置为只读。")
             Spacer(Modifier.height(16.dp))
         }
-        if (!available) {
+        if (!limitsAvailable) {
             SettingsGroup("运行限制") {
                 SettingsCard {
                     Text(
-                        "当前部署未加载子智能体插件，暂时无法配置。",
+                        "当前部署未加载子智能体运行限制配置，暂时无法设置深度与并发上限。",
                         color = p.textSecondary,
                         fontSize = 13.sp,
                         lineHeight = 20.sp,
@@ -2926,8 +3030,7 @@ private fun SubagentPage(
                     )
                 }
             }
-            return@SettingsPage
-        }
+        } else {
         SettingsGroup("运行限制") {
             SettingsCard {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -3006,14 +3109,180 @@ private fun SubagentPage(
                 )
             }
         }
+        }
+        Spacer(Modifier.height(20.dp))
+        SettingsGroup("模型选择") {
+            SettingsCard {
+                if (!modelsAvailable) {
+                    Text(
+                        "当前部署未提供子智能体模型选择设置，暂时无法配置。",
+                        color = p.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    SettingsToggleRow(
+                        title = "允许 Agent 为子智能体选择模型",
+                        description = if (selectionEnabled) {
+                            "开启后，Agent 可从下方授权模型中为每个子智能体选择提供方、模型与推理强度；修改立即对所有会话生效。"
+                        } else {
+                            "关闭后，子智能体使用配置的默认模型或继承父 Agent 的模型；已保存的模型选择仍会保留。"
+                        },
+                        checked = selectionEnabled,
+                        onCheckedChange = { selectionEnabled = it; modelError = null },
+                        enabled = state.writable && !modelSaving,
+                    )
+                    SettingsDivider()
+                    SettingsSelectRow(
+                        title = "子智能体默认模型",
+                        description = "Agent 启动子智能体但未指定模型时使用；与父 Agent 相同则继承父模型。",
+                        value = defaultRoute?.let { routeDisplayName(it) } ?: "与父 Agent 相同",
+                        onClick = { openDefaultModelPicker() },
+                        enabled = state.writable && !modelSaving,
+                    )
+                    if (selectionEnabled) {
+                        SettingsDivider()
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = !modelSaving) { modelsExpanded = !modelsExpanded }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Agent 可选择的模型", color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "已授权 " + allowedRoutes.size + " 个模型" + if (allowedRoutes.isEmpty()) "（至少选择一个后才能保存）" else "",
+                                    color = p.textTertiary,
+                                    fontSize = 13.sp,
+                                    lineHeight = 20.sp,
+                                )
+                            }
+                            Text(if (modelsExpanded) "收起" else "展开", color = p.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                        if (modelsExpanded) {
+                            Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                if (catalogEntries.isEmpty() && storedExtraRoutes.isEmpty()) {
+                                    Text("当前没有模型提供方公布模型。", color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                                } else {
+                                    if (catalogEntries.isNotEmpty()) {
+                                        catalogEntries.groupBy { it.providerName }.forEach { (providerName, entries) ->
+                                            Text(providerName, color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
+                                            entries.forEach { entry ->
+                                                SubagentModelCheckRow(
+                                                    title = entry.name,
+                                                    route = entry.route.provider + "/" + entry.route.model,
+                                                    checked = entry.route in allowedRoutes,
+                                                    enabled = state.writable && !modelSaving,
+                                                    onClick = {
+                                                        allowedRoutes = toggleSubagentAllowedModel(allowedRoutes, entry.route)
+                                                        modelError = null
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (storedExtraRoutes.isNotEmpty()) {
+                                        Text("已保存但当前不可用", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
+                                        storedExtraRoutes.forEach { route ->
+                                            SubagentModelCheckRow(
+                                                title = route.model,
+                                                route = route.provider + "/" + route.model,
+                                                checked = route in allowedRoutes,
+                                                enabled = state.writable && !modelSaving,
+                                                onClick = {
+                                                    allowedRoutes = toggleSubagentAllowedModel(allowedRoutes, route)
+                                                    modelError = null
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (modelInvalid) {
+                            Text("保存前请至少选择一个模型。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                        }
+                    } else {
+                        Text(
+                            "关闭后，Agent 不会为子智能体选择模型；已保存的模型选择仍会保留。",
+                            color = p.textTertiary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
+                    modelError?.let { message ->
+                        SettingsDivider()
+                        Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(16.dp))
+                    }
+                }
+            }
+            if (modelsAvailable) {
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SettingsActionButton(
+                        text = "放弃修改",
+                        onClick = {
+                            selectionEnabled = hostSelection.enabled
+                            allowedRoutes = hostSelection.allowedModels
+                            defaultRoute = hostSelection.defaultModel
+                            modelError = null
+                        },
+                        primary = false,
+                        enabled = modelDirty && !modelSaving,
+                        modifier = Modifier.weight(1f),
+                        fillWidth = true,
+                        height = 40.dp,
+                    )
+                    SettingsActionButton(
+                        text = if (modelSaving) "保存中…" else "保存模型选择",
+                        onClick = { saveModelSelection() },
+                        primary = true,
+                        enabled = state.writable && modelDirty && !modelInvalid && !modelSaving,
+                        modifier = Modifier.weight(1f),
+                        fillWidth = true,
+                        height = 40.dp,
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(14.dp))
         Text(
-            "修改由 Host 实时生效，对所有会话的子智能体委派生效；子智能体默认模型与可授权模型选择将在后续设置中提供。",
+            "修改由 Host 实时生效，对所有会话的子智能体委派生效；默认模型与允许模型列表按 subagent-model-selection-settings 保存。",
             color = p.textTertiary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
+    }
+}
+
+@Composable
+private fun SubagentModelCheckRow(
+    title: String,
+    route: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(17.dp).clip(RoundedCornerShape(4.dp))
+                .background(if (checked) p.accent else Color.Transparent)
+                .border(1.dp, if (checked) p.accent else p.borderL3, RoundedCornerShape(4.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) Icon(painterResource(R.drawable.lucide_ic_check), null, tint = p.primaryButtonText, modifier = Modifier.size(11.dp))
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(route, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
