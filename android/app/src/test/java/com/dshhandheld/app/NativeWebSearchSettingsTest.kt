@@ -76,4 +76,15 @@ class NativeWebSearchSettingsTest {
         assertEquals(WebSearchProviderKind.DeepSeek, webSearchProviderKind("fetch", "deepseek-fetch-api", emptyList(), providersKnown = false))
         assertEquals(WebSearchProviderKind.None, webSearchProviderKind("other", "http", providers, providersKnown = true))
     }
+
+    @Test
+    fun detectsBillingOverrideFields() {
+        assertEquals(emptyList<String>(), webSearchBillingOverrideFields(null, "search"))
+        assertEquals(emptyList<String>(), webSearchBillingOverrideFields(JSONObject(), "fetch"))
+        val value = JSONObject("""{"searchBaseURL":"https://a","searchApiKeyEnv":"MY_KEY","fetchBaseURL":"  ","fetchApiKeyEnv":"FETCH_KEY"}""")
+        assertEquals(listOf("searchBaseURL", "searchApiKeyEnv"), webSearchBillingOverrideFields(value, "search"))
+        assertEquals(listOf("fetchApiKeyEnv"), webSearchBillingOverrideFields(value, "fetch"))
+        assertEquals(listOf("fetchBaseURL"), webSearchBillingOverrideFields(JSONObject("""{"fetchBaseURL":" https://b "}"""), "fetch"))
+        assertEquals(WEB_SEARCH_AUTO_REFRESH_MS, 20_000L)
+    }
 }
