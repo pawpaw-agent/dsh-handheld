@@ -3341,6 +3341,29 @@ internal fun MobileQuestionTakeover(interaction: NativeInteraction, busy: Boolea
             Text(header, color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 2.dp))
         }
         Text(q.optString("question"), color = p.textPrimary, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        val detailText = q.optString("detail").trim()
+        var detailExpanded by remember(interaction.eventId, qid) { mutableStateOf(true) }
+        if (detailText.isNotBlank()) {
+            val planReview = q.optJSONObject("intent")?.optString("kind").orEmpty() == "plan-review"
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    .clickable { detailExpanded = !detailExpanded }.padding(horizontal = 2.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (planReview) "计划内容" else "详细说明", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text(if (detailExpanded) "收起" else "展开全文", color = p.accent, fontSize = 12.sp)
+            }
+            if (detailExpanded) {
+                Box(
+                    Modifier.fillMaxWidth().heightIn(max = 200.dp).clip(RoundedCornerShape(12.dp))
+                        .background(p.selector).border(1.dp, p.borderL2, RoundedCornerShape(12.dp))
+                        .verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    MobileMarkdown(detailText, imageContext = null)
+                }
+            }
+        }
         Spacer(Modifier.height(10.dp))
         options?.let { arr ->
             for (j in 0 until arr.length()) {
