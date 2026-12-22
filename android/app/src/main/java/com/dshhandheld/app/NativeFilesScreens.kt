@@ -1786,7 +1786,7 @@ private fun NativeFilePreviewContent(
     }
 
     markdownLightbox?.let { image ->
-        ImageLightboxDialog(
+        ShareableImageLightboxDialog(
             bitmap = image.bitmap,
             alt = image.alt,
             loading = false,
