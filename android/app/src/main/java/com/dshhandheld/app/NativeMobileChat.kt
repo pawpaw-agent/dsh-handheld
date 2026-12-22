@@ -2716,6 +2716,11 @@ private fun ToolDetailBody(
             if (plan.isNotBlank()) ToolPlanCard(plan, result, isError)
             else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
         }
+        toolName == "skill" -> {
+            val name = jsonText(toolArgsObject(argsJson), "name")
+            if (name.isNotBlank() || result.isNotBlank()) ToolSkillCard(name, result, isError)
+            else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
+        }
         toolRowVariant(toolName) == ToolRowVariant.Bash -> {
             val command = jsonText(toolArgsObject(argsJson), "command").ifBlank { toolSummaryBase(toolName, argsJson) }
             if (command.isNotBlank() || result.isNotBlank()) ToolTerminalCard(command, result)
@@ -2733,6 +2738,27 @@ private fun ToolDetailBody(
                 output = result.takeIf { it.isNotBlank() }?.take(12000),
                 errorOutput = isError,
             )
+        }
+    }
+}
+
+@Composable
+private fun ToolSkillCard(name: String, output: String, isError: Boolean) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+        if (name.isNotBlank()) {
+            Text(name, color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+        }
+        if (output.isNotBlank()) {
+            ChatCodeBlock(
+                code = output.take(12000),
+                language = null,
+                style = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.sp, lineHeight = 19.sp),
+                bannerTitle = "说明",
+            )
+        } else if (isError) {
+            Text("技能加载失败", color = p.error, fontSize = 13.sp, lineHeight = 20.sp)
         }
     }
 }
