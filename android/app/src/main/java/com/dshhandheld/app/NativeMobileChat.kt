@@ -86,6 +86,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -93,6 +94,7 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import com.dshhandheld.diag.DiagLog
@@ -2736,8 +2738,24 @@ private fun ToolDetailBody(
 private fun ToolPlanCard(plan: String, result: String, isError: Boolean) {
     val p = LocalDshPalette.current
     val title = remember(plan) { planMarkdownTitle(plan) }
+    val clipboard = LocalClipboardManager.current
+    var fullScreen by remember(plan) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
-        Text(title, color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = p.textPrimary, fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(
+                "全屏查看",
+                color = p.accent,
+                fontSize = 12.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { fullScreen = true }.padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+            ChatCopyIconButton(
+                text = plan,
+                onCopy = { clipboard.setText(AnnotatedString(plan)) },
+                size = 28.dp,
+                iconSize = 14.dp,
+            )
+        }
         Spacer(Modifier.height(6.dp))
         Box(
             Modifier.fillMaxWidth().heightIn(max = 360.dp).clip(RoundedCornerShape(12.dp))
@@ -2754,6 +2772,44 @@ private fun ToolPlanCard(plan: String, result: String, isError: Boolean) {
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
             )
+        }
+    }
+    if (fullScreen) {
+        PlanFullScreenDialog(plan = plan, title = title, onDismiss = { fullScreen = false })
+    }
+}
+
+/** 计划全文全屏查看：聊天工具行展开后仍可点击打开，标题栏支持复制 Markdown 与关闭。 */
+@Composable
+private fun PlanFullScreenDialog(plan: String, title: String, onDismiss: () -> Unit) {
+    val p = LocalDshPalette.current
+    val clipboard = LocalClipboardManager.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Column(Modifier.fillMaxSize().background(p.bgBase).padding(horizontal = 16.dp, vertical = 40.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                ChatCopyIconButton(
+                    text = plan,
+                    onCopy = { clipboard.setText(AnnotatedString(plan)) },
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                )
+                MobIconButton(
+                    iconRes = R.drawable.lucide_ic_x,
+                    contentDescription = "关闭",
+                    onClick = onDismiss,
+                    size = 32.dp,
+                    iconSize = 18.dp,
+                    tint = p.textSecondary,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                MobileMarkdown(plan, imageContext = null)
+            }
         }
     }
 }
