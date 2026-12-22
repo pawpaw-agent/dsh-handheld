@@ -11,7 +11,7 @@ import java.util.Locale
  *    specificity：:where 为 0，:is/:not/:has 取内部选择器最高 specificity，其余伪类按 class 计 10 分；
  *  - 不支持其他伪类（如 :hover）；
  *    支持属性选择器 [attr]、[attr=value]、[attr~=value]、[attr|=value]、[attr^=value]、[attr$=value]、[attr*=value] 与 i/s 大小写标志；
- *  - 支持简单 @media：screen/all 及 width/min-width/max-width 的 px 条件（and 组合，按传入视口宽度求值）；print/其他媒体、prefers-*、orientation 等保守忽略；其余 at-rule 丢弃；
+ *  - 支持简单 @media：screen/all、width/min-width/max-width 的 px 条件与 prefers-color-scheme dark/light（and 组合，按传入视口宽度与暗色主题求值）；print/其他媒体、orientation 等保守忽略；其余 at-rule 丢弃；
  *  - 不支持通配符（*）、属性选择器中的未支持操作符；
  *  - 声明文本仅由 parseHtmlStyleAttribute 消费白名单属性（颜色/背景/粗斜体/下划线/删除线/对齐），
  *    其余声明保留在 style 属性中但不执行（url()/expression()/var() 均被忽略）；
@@ -480,7 +480,7 @@ private fun parseHtmlCssSelector(raw: String): HtmlCssSelector? {
 
 /** 跳过 @media/@supports/@font-face 等 at-rule 整块与注释，避免其内部规则被误当成普通规则。 */
 /** 简单媒体查询求值：仅 screen/all 类型与 width/min-width/max-width 的 px 条件（and 组合），其余保守不匹配。 */
-internal fun htmlCssMediaMatches(query: String, viewportWidthPx: Int): Boolean {
+internal fun htmlCssMediaMatches(query: String, viewportWidthPx: Int, darkTheme: Boolean = false): Boolean {
     if (query.isBlank()) return false
     val width = viewportWidthPx.coerceAtLeast(1).toFloat()
     val branches = splitCssTopLevelCommas(query) ?: return false
@@ -500,13 +500,21 @@ internal fun htmlCssMediaMatches(query: String, viewportWidthPx: Int): Boolean {
                     if (colon < 0) return@any false
                     val feature = inner.substring(0, colon).trim()
                     val value = inner.substring(colon + 1).trim()
-                    val px = Regex("^(\\d+(?:\\.\\d+)?)px$").find(value)?.groupValues?.get(1)?.toFloatOrNull()
-                        ?: return@any false
-                    val ok = when (feature) {
-                        "max-width" -> width <= px
-                        "min-width" -> width >= px
-                        "width" -> width == px
-                        else -> false
+                    val ok = if (feature == "prefers-color-scheme") {
+                        when (value) {
+                            "dark" -> darkTheme
+                            "light" -> !darkTheme
+                            else -> false
+                        }
+                    } else {
+                        val px = Regex("^(\\d+(?:\\.\\d+)?)px$").find(value)?.groupValues?.get(1)?.toFloatOrNull()
+                            ?: return@any false
+                        when (feature) {
+                            "max-width" -> width <= px
+                            "min-width" -> width >= px
+                            "width" -> width == px
+                            else -> false
+                        }
                     }
                     if (!ok) return@any false
                 }
@@ -517,7 +525,7 @@ internal fun htmlCssMediaMatches(query: String, viewportWidthPx: Int): Boolean {
     }
 }
 
-internal fun stripHtmlCssAtRulesAndComments(css: String, viewportWidthPx: Int = 400): String {
+internal fun stripHtmlCssAtRulesAndComments(css: String, viewportWidthPx: Int = 400, darkTheme: Boolean = false): String {
     val out = StringBuilder(css.length)
     var i = 0
     while (i < css.length) {
@@ -558,8 +566,8 @@ internal fun stripHtmlCssAtRulesAndComments(css: String, viewportWidthPx: Int = 
             }
             if (prelude.startsWith("@media", ignoreCase = true)) {
                 val query = prelude.substringAfter("@media", "").trim()
-                if (htmlCssMediaMatches(query, viewportWidthPx)) {
-                    out.append(stripHtmlCssAtRulesAndComments(css.substring(contentStart, contentEnd), viewportWidthPx))
+                if (htmlCssMediaMatches(query, viewportWidthPx, darkTheme)) {
+                    out.append(stripHtmlCssAtRulesAndComments(css.substring(contentStart, contentEnd), viewportWidthPx, darkTheme))
                 }
             }
             i = j
@@ -571,8 +579,8 @@ internal fun stripHtmlCssAtRulesAndComments(css: String, viewportWidthPx: Int = 
     return out.toString()
 }
 
-internal fun parseHtmlStyleSheet(css: String, viewportWidthPx: Int = 400): List<HtmlCssRule> {
-    val withoutComments = stripHtmlCssAtRulesAndComments(css, viewportWidthPx)
+internal fun parseHtmlStyleSheet(css: String, viewportWidthPx: Int = 400, darkTheme: Boolean = false): List<HtmlCssRule> {
+    val withoutComments = stripHtmlCssAtRulesAndComments(css, viewportWidthPx, darkTheme)
     val rules = ArrayList<HtmlCssRule>()
     var order = 0
     Regex("""([^{}]+)\{([^{}]*)\}""").findAll(withoutComments).forEach { match ->
@@ -591,8 +599,8 @@ internal fun parseHtmlStyleSheet(css: String, viewportWidthPx: Int = 400): List<
  * 收集 :root / html 规则中的 CSS 自定义属性（--name: value）。
  * 仅支持根级变量与 var(--name[, fallback]) 替换；不在选择器层做变量作用域/继承。
  */
-internal fun parseHtmlCssCustomProperties(css: String, viewportWidthPx: Int = 400): Map<String, String> {
-    val withoutComments = stripHtmlCssAtRulesAndComments(css, viewportWidthPx)
+internal fun parseHtmlCssCustomProperties(css: String, viewportWidthPx: Int = 400, darkTheme: Boolean = false): Map<String, String> {
+    val withoutComments = stripHtmlCssAtRulesAndComments(css, viewportWidthPx, darkTheme)
     val vars = LinkedHashMap<String, String>()
     Regex("""([^{}]+)\{([^{}]*)\}""").findAll(withoutComments).forEach { match ->
         val selectors = match.groupValues[1].split(',').map { it.trim().lowercase(Locale.ROOT) }
@@ -635,9 +643,9 @@ internal fun resolveCssVariableValue(value: String, variables: Map<String, Strin
 }
 
 /** 将样式表中匹配各元素的声明按级联顺序前置到其 style 属性，原有内联声明保持在最后；同时解析 :root/html 自定义属性。 */
-internal fun applyHtmlStyleSheet(body: Element, css: String, viewportWidthPx: Int = 400) {
-    val variables = parseHtmlCssCustomProperties(css, viewportWidthPx)
-    val rules = parseHtmlStyleSheet(css, viewportWidthPx)
+internal fun applyHtmlStyleSheet(body: Element, css: String, viewportWidthPx: Int = 400, darkTheme: Boolean = false) {
+    val variables = parseHtmlCssCustomProperties(css, viewportWidthPx, darkTheme)
+    val rules = parseHtmlStyleSheet(css, viewportWidthPx, darkTheme)
     if (rules.isEmpty() && variables.isEmpty()) return
     for (element in body.allElements) {
         val matched = ArrayList<Pair<Int, HtmlCssRule>>()

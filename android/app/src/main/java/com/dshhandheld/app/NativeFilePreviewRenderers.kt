@@ -443,11 +443,11 @@ private fun htmlSafelist(): Safelist = Safelist()
     .preserveRelativeLinks(true)
 
 /** Jsoup 白名单净化后的 HTML body；<style> 块先抽取并计算安全样式表子集，脚本/事件属性/外部资源标签仍被移除。 */
-internal fun sanitizeHtmlPreview(html: String, viewportWidthPx: Int = 400): Element? = runCatching {
+internal fun sanitizeHtmlPreview(html: String, viewportWidthPx: Int = 400, darkTheme: Boolean = false): Element? = runCatching {
     val css = Jsoup.parse(html).select("style").joinToString("\n") { it.data() }
     val clean = Jsoup.clean(html, htmlSafelist())
     val body = Jsoup.parseBodyFragment(clean).body()
-    if (css.isNotBlank()) applyHtmlStyleSheet(body, css, viewportWidthPx)
+    if (css.isNotBlank()) applyHtmlStyleSheet(body, css, viewportWidthPx, darkTheme)
     inheritHtmlStyles(body)
     body
 }.getOrNull()
@@ -466,7 +466,8 @@ internal fun HtmlPreviewBody(
     val uriHandler = LocalUriHandler.current
     val onOpenUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
     val viewportWidthPx = (LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(1)
-    val body = remember(html, viewportWidthPx) { sanitizeHtmlPreview(html, viewportWidthPx) }
+    val darkTheme = p.dark
+    val body = remember(html, viewportWidthPx, darkTheme) { sanitizeHtmlPreview(html, viewportWidthPx, darkTheme) }
     val vertical = rememberScrollState()
     Column(modifier.fillMaxSize().verticalScroll(vertical).padding(horizontal = 16.dp, vertical = 12.dp)) {
         if (body == null) {

@@ -532,4 +532,26 @@ class HtmlStylesheetTest {
         assertEquals(0xFFFF0000.toInt(), parseHtmlStyleAttribute(sanitizeHtmlPreview(html, 400)!!.selectFirst("p")!!.attr("style")).color)
         assertEquals(0xFF0000FF.toInt(), parseHtmlStyleAttribute(sanitizeHtmlPreview(html, 800)!!.selectFirst("p")!!.attr("style")).color)
     }
+
+    @Test
+    fun supportsPrefersColorSchemeMediaQueries() {
+        assertTrue(htmlCssMediaMatches("(prefers-color-scheme: dark)", 400, true))
+        assertFalse(htmlCssMediaMatches("(prefers-color-scheme: dark)", 400, false))
+        assertTrue(htmlCssMediaMatches("screen and (prefers-color-scheme: light)", 400, false))
+        assertFalse(htmlCssMediaMatches("screen and (prefers-color-scheme: light)", 400, true))
+        assertFalse(htmlCssMediaMatches("(prefers-color-scheme: no-preference)", 400, true))
+        val css = """
+            @media (prefers-color-scheme: dark) { p { color: #ffffff; } }
+            @media (prefers-color-scheme: light) { p { color: #000000; } }
+            @media screen and (prefers-color-scheme: dark) and (max-width: 500px) { em { font-weight: bold; } }
+            @media screen and (prefers-color-scheme: dark) and (min-width: 600px) { strong { font-weight: bold; } }
+        """
+        assertEquals(2, parseHtmlStyleSheet(css, 400, true).size)
+        assertEquals(1, parseHtmlStyleSheet(css, 400, false).size)
+        assertEquals(2, parseHtmlStyleSheet(css, 600, true).size)
+        assertEquals(2, parseHtmlStyleSheet(css, 500, true).size)
+        val html = """<style>@media (prefers-color-scheme: dark) { p { color: #ffffff; } } @media (prefers-color-scheme: light) { p { color: #000000; } }</style><p>Hi</p>"""
+        assertEquals(0xFFFFFFFF.toInt(), parseHtmlStyleAttribute(sanitizeHtmlPreview(html, 400, true)!!.selectFirst("p")!!.attr("style")).color)
+        assertEquals(0xFF000000.toInt(), parseHtmlStyleAttribute(sanitizeHtmlPreview(html, 400, false)!!.selectFirst("p")!!.attr("style")).color)
+    }
 }
