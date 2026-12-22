@@ -456,6 +456,21 @@ private class TerminalEmulatorCore {
         }
     }
 
+    /** 鼠标跟踪开启时生成一次左键点击（按下+抬起）；坐标 1-based；输出经 capture 捕获为应发 PTY 的序列。 */
+    fun mouseClickSequence(col: Int, row: Int): String? = synchronized(lock) {
+        val emulator = emulator ?: return null
+        if (!emulator.isMouseTrackingActive()) return null
+        val capture = StringBuilder()
+        outputCapture = capture
+        try {
+            emulator.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON, col, row, true)
+            emulator.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON, col, row, false)
+            return capture.toString()
+        } finally {
+            outputCapture = null
+        }
+    }
+
     fun mouseTrackingActive(): Boolean = synchronized(lock) {
         emulator?.isMouseTrackingActive() ?: false
     }
@@ -965,6 +980,22 @@ internal class TerminalEngine(
 
     /** 是否处于鼠标跟踪模式（镜像终端已接收 DECSET 1000/1002/1003）。 */
     fun mouseTrackingActive(): Boolean = core.mouseTrackingActive()
+
+    /** 发送一次左键点击（按下+抬起；仅鼠标跟踪激活时有效）；不绕过输入预算。 */
+    fun sendMouseClick(col: Int, row: Int) {
+        synchronized(inputLock) {
+            if (!canSendLocked()) return
+            val encoded = core.mouseClickSequence(col, row) ?: return
+            if (encoded.isEmpty()) return
+            val bytes = encoded.toByteArray(StandardCharsets.UTF_8).size
+            val env = _ui.value.environment ?: TerminalEnvironment.DEFAULT
+            if (inputBytes + bytes > env.maxInputBytes) {
+                failInputLocked("输入缓冲区已满")
+                return
+            }
+            sendCommandLocked("write", encoded, true, 0, 0)
+        }
+    }
 
     /** 发送一次滚轮事件（仅鼠标跟踪激活时有效）；不绕过输入预算。 */
     fun sendMouseWheel(up: Boolean, col: Int, row: Int) {
