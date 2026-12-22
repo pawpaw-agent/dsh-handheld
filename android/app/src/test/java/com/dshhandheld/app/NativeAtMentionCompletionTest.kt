@@ -136,4 +136,21 @@ class NativeAtMentionCompletionTest {
         assertNull(parseSessionReferenceCandidates("{}", "current"))
         assertNull(parseSessionReferenceCandidates(null, "current"))
     }
+
+    @Test
+    fun normalizesReadableSessionReferencesInUserText() {
+        assertEquals("s1", decodeCanonicalSessionReferenceUri("dsh-session:InMxIg"))
+        assertEquals("session_abc-1", decodeCanonicalSessionReferenceUri("dsh-session:InNlc3Npb25fYWJjLTEi"))
+        assertNull(decodeCanonicalSessionReferenceUri("dsh-session:bad"))
+        assertNull(decodeCanonicalSessionReferenceUri("dsh-session:InMxIgA"))
+        assertNull(decodeCanonicalSessionReferenceUri("dsh-file:InMxIg"))
+        assertEquals("ask @Alpha now", readableSessionReferenceText("ask @[Alpha](dsh-session:InMxIg) now"))
+        assertEquals("x @a]b\\c y", readableSessionReferenceText("x @[a\\]b\\\\c](dsh-session:InMxIg) y"))
+        assertEquals("ref @s1 and @session_abc-1", readableSessionReferenceText("ref dsh-session:InMxIg and dsh-session:InNlc3Npb25fYWJjLTEi"))
+        assertEquals("@A then @B", readableSessionReferenceText("@[A](dsh-session:InMxIg) then @[B](dsh-session:InNlc3Npb25fYWJjLTEi)"))
+        assertEquals("@", readableSessionReferenceText("@[](dsh-session:InMxIg)"))
+        val malformed = "@[Bad](dsh-session:notcanon) and dsh-session:notcanon"
+        assertEquals(malformed, readableSessionReferenceText(malformed))
+        assertEquals("plain text", readableSessionReferenceText("plain text"))
+    }
 }
