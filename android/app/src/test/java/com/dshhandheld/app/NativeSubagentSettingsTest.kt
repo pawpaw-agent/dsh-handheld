@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,5 +36,53 @@ class NativeSubagentSettingsTest {
         assertEquals(listOf("maxDepth", "maxActiveSubagents"), both.keys.toList())
         assertEquals(0, both["maxDepth"])
         assertEquals(16, both["maxActiveSubagents"])
+    }
+
+    @Test
+    fun parsesSubagentModelSelectionAndNormalizesRoutes() {
+        assertTrue(parseSubagentModelSelection(null) == SubagentModelSelection())
+        val empty = parseSubagentModelSelection(org.json.JSONObject())
+        assertFalse(empty.enabled)
+        assertTrue(empty.allowedModels.isEmpty())
+        assertNull(empty.defaultModel)
+
+        val parsed = parseSubagentModelSelection(
+            org.json.JSONObject(
+                """{"enabled":true,"allowedModels":[{"provider":"p2","model":"m2"},{"provider":"p1","model":"m1"},{"provider":"p2","model":"m2"},{"provider":"","model":"x"},{"provider":"p3"}],"defaultModel":{"provider":"p1","model":"m1"}}""",
+            ),
+        )
+        assertTrue(parsed.enabled)
+        assertEquals(listOf(SubagentModelRoute("p1", "m1"), SubagentModelRoute("p2", "m2")), parsed.allowedModels)
+        assertEquals(SubagentModelRoute("p1", "m1"), parsed.defaultModel)
+        assertFalse(parsed.invalid)
+
+        val blankDefault = parseSubagentModelSelection(org.json.JSONObject("""{"defaultModel":{"provider":"","model":"m"}}"""))
+        assertNull(blankDefault.defaultModel)
+        assertEquals("p|m", subagentModelRouteKey(SubagentModelRoute("p", "m")))
+    }
+
+    @Test
+    fun validatesAndTogglesSubagentModelSelection() {
+        val none = SubagentModelSelection(enabled = false)
+        assertFalse(none.invalid)
+        assertTrue(SubagentModelSelection(enabled = true).invalid)
+        val one = SubagentModelSelection(enabled = true, allowedModels = listOf(SubagentModelRoute("p", "m")))
+        assertFalse(one.invalid)
+
+        var allowed = toggleSubagentAllowedModel(emptyList(), SubagentModelRoute("p2", "m2"))
+        allowed = toggleSubagentAllowedModel(allowed, SubagentModelRoute("p1", "m1"))
+        assertEquals(listOf(SubagentModelRoute("p1", "m1"), SubagentModelRoute("p2", "m2")), allowed)
+        allowed = toggleSubagentAllowedModel(allowed, SubagentModelRoute("p1", "m1"))
+        assertEquals(listOf(SubagentModelRoute("p2", "m2")), allowed)
+
+        assertFalse(subagentModelSelectionDirty(none, none))
+        assertTrue(subagentModelSelectionDirty(none, one))
+        assertTrue(subagentModelSelectionDirty(one, one.copy(defaultModel = SubagentModelRoute("p", "m"))))
+        assertFalse(
+            subagentModelSelectionDirty(
+                one.copy(allowedModels = listOf(SubagentModelRoute("p1", "m1"), SubagentModelRoute("p2", "m2"))),
+                one.copy(allowedModels = listOf(SubagentModelRoute("p2", "m2"), SubagentModelRoute("p1", "m1"))),
+            ),
+        )
     }
 }
