@@ -1956,6 +1956,10 @@ internal fun appendScheduleHistory(
 ): List<NativeScheduleHistoryRecord> = existing + older
 
 
+/** 运行记录自动刷新只覆盖首 20 条；已加载更早分页时保留现有列表，避免新页与旧页合并/保留策略冲突。 */
+internal fun shouldAutoRefreshScheduleHistory(loadedRecords: Int, pageLimit: Int = 20): Boolean =
+    loadedRecords in 0..pageLimit
+
 /** 自动化任务实时轮询结果：无变化 / 外部更新需刷新 / 任务已不存在。 */
 internal enum class AutomationLivePollOutcome { UNCHANGED, REFRESH, MISSING }
 
@@ -2776,6 +2780,40 @@ private fun AutoTaskDetail(
             historyRecords = null
         } finally {
             historyLoading = false
+        }
+    }
+
+    // 运行记录页前台静默刷新：仅首 20 条且未在加载更多时替换；用户已加载更早分页则保持不动，避免破坏分页。
+    LaunchedEffect(base?.id, detailTab, activity.clientGeneration) {
+        if (detailTab != "records") return@LaunchedEffect
+        while (isActive) {
+            delay(5_000)
+            val task = base ?: continue
+            if (historyLoading || historyLoadingMore) continue
+            val current = historyRecords ?: continue
+            if (!shouldAutoRefreshScheduleHistory(current.size)) continue
+            val startedReload = historyReload
+            val startedRecords = historyRecords
+            val call = withContext(Dispatchers.IO) {
+                scheduleRpc(activity, "schedule/history", scheduleHistoryRequest(task.id, limit = 20))
+            }
+            if (historyLoading || historyLoadingMore || historyReload != startedReload || historyRecords != startedRecords) continue
+            when (call) {
+                is AutoCall.Err -> Unit
+                is AutoCall.Ok -> {
+                    val obj = call.value as? JSONObject ?: continue
+                    if (obj.optString("code").isNotEmpty()) continue
+                    val page = parseScheduleHistoryPage(obj)
+                    if (page.records != historyRecords) {
+                        historyRecords = page.records
+                        historyNextBefore = page.nextBefore
+                        historyPruned = page.pruned
+                        historyUnavailable = page.unavailable
+                        val retention = obj.optJSONObject("retention")
+                        historyRetention = if (retention != null) AutoRetention(retention.optInt("days", 0), retention.optInt("records", 0)) else null
+                    }
+                }
+            }
         }
     }
 
