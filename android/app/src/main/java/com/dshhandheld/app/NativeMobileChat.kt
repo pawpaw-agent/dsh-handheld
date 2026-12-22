@@ -2474,7 +2474,7 @@ internal fun ChatToolRootRow(
         toolTitleLabel(row.toolName) == "工具调用" -> chatToolSummary(row.toolName, row.toolArgs, emptyList())
         else -> toolSummaryBase(row.toolName, row.toolArgs)
     }
-    val errorLine = toolFirstLine(row.toolResult).ifBlank { "失败" }
+    val errorLine = toolErrorSummary(row.toolErrorName, row.toolErrorCode, row.toolErrorReason, row.toolResult)
     val summary = if (!isProgram && row.toolError) errorLine else baseSummary
     val summaryError = !isProgram && row.toolError
     val summaryLink = !summaryError && (rawPath != null || url != null)
