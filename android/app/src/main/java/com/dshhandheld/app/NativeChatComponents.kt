@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -279,6 +280,15 @@ internal fun ImageLightboxDialog(
                 val hPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
                 var zoom by remember(bitmap) { mutableFloatStateOf(1f) }
                 var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+                var rotation by remember(bitmap) { mutableIntStateOf(0) }
+                val fitMetrics = remember(bitmap, wPx, hPx, rotation) {
+                    if (bitmap != null) {
+                        imagePreviewFit(wPx, hPx, bitmap.width.toFloat(), bitmap.height.toFloat(), rotation)
+                    } else {
+                        ImagePreviewFit(fit = 1f, baseScale = 1f)
+                    }
+                }
+                val percent = ((fitMetrics.fit * zoom) * 100f).roundToInt()
                 Box(
                     Modifier.fillMaxSize()
                         .pointerInput(bitmap, wPx, hPx) {
@@ -317,9 +327,11 @@ internal fun ImageLightboxDialog(
                         Image(
                             bitmap = bitmap,
                             contentDescription = alt.ifBlank { "图片预览" },
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 900.dp).graphicsLayer {
-                                scaleX = zoom
-                                scaleY = zoom
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                val layerScale = zoom * fitMetrics.baseScale
+                                scaleX = layerScale
+                                scaleY = layerScale
+                                rotationZ = rotation.toFloat()
                                 translationX = offset.x
                                 translationY = offset.y
                             },
@@ -328,7 +340,7 @@ internal fun ImageLightboxDialog(
                     } else if (loading) {
                         CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
                     }
-                    if (bitmap != null && zoom > 1.01f) {
+                    if (bitmap != null) {
                         Row(
                             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
                                 .clip(RoundedCornerShape(20.dp)).background(Color(0xCC1A1A1E))
@@ -337,7 +349,7 @@ internal fun ImageLightboxDialog(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                ((zoom * 100f).roundToInt()).toString() + "%",
+                                percent.toString() + "%",
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
@@ -349,6 +361,16 @@ internal fun ImageLightboxDialog(
                                 fontSize = 12.sp,
                                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                                     zoom = 1f
+                                    offset = Offset.Zero
+                                    rotation = 0
+                                }.padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                            Text(
+                                "旋转",
+                                color = p.accent,
+                                fontSize = 12.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                    rotation = nextImageRotation(rotation)
                                     offset = Offset.Zero
                                 }.padding(horizontal = 8.dp, vertical = 6.dp),
                             )
