@@ -374,6 +374,14 @@ class NativeChatModelTest {
     }
 
     @Test
+    fun buildsAskQuestionToolSummary() {
+        val args = org.json.JSONObject().put("questions", org.json.JSONArray().put(org.json.JSONObject().put("id", "q1").put("question", "选择颜色"))).toString()
+        assertEquals("选择颜色", toolSummaryBase("ask_user_question", args))
+        assertEquals("fallback", toolSummaryBase("ask_user_question", org.json.JSONObject().put("description", "fallback").toString()))
+        assertEquals("", toolSummaryBase("ask_user_question", org.json.JSONObject().toString()))
+    }
+
+    @Test
     fun parsesPlanModeProjection() {
         val active = parseChatSnapshot(null, org.json.JSONObject("""{"values":{"plan":{"active":true,"pending":false}}}""")).state()
         org.junit.Assert.assertTrue(active.planModeActive)
