@@ -167,14 +167,78 @@ internal fun readableSessionReferenceText(text: String): String =
  * 裸的 canonical `dsh-session:…` 转成 `[sessionId](dsh-session:…)` 以便 Markdown 渲染可点击链接；
  * 非法/非 canonical 引用保持原样（不抛出）。
  */
-internal fun normalizeSessionReferencesForMarkdown(text: String): String {
-    if (!text.contains("dsh-session:")) return text
-    return SESSION_REFERENCE_REGEX.replace(text) { match ->
+private fun normalizeSessionReferenceChunk(chunk: String): String =
+    SESSION_REFERENCE_REGEX.replace(chunk) { match ->
         if (match.groups[2]?.value != null) return@replace match.value
         val uri = match.groups[3]?.value ?: return@replace match.value
         val sessionId = decodeCanonicalSessionReferenceUri(uri) ?: return@replace match.value
         "[" + sessionId.replace("]", "\\]") + "](" + uri + ")"
     }
+
+private fun normalizeSessionReferenceLine(line: String): String {
+    if (!line.contains("dsh-session:")) return line
+    val out = StringBuilder(line.length)
+    var i = 0
+    while (i < line.length) {
+        if (line[i] == '`') {
+            var openRun = 1
+            while (i + openRun < line.length && line[i + openRun] == '`') openRun++
+            var scan = i + openRun
+            var closeAt = -1
+            while (scan < line.length) {
+                if (line[scan] != '`') {
+                    scan++
+                    continue
+                }
+                var run = 1
+                while (scan + run < line.length && line[scan + run] == '`') run++
+                if (run == openRun) {
+                    closeAt = scan
+                    break
+                }
+                scan += run
+            }
+            if (closeAt < 0) {
+                out.append(normalizeSessionReferenceChunk(line.substring(i)))
+                break
+            }
+            out.append(line.substring(i, closeAt + openRun))
+            i = closeAt + openRun
+        } else {
+            var next = i
+            while (next < line.length && line[next] != '`') next++
+            out.append(normalizeSessionReferenceChunk(line.substring(i, next)))
+            i = next
+        }
+    }
+    return out.toString()
+}
+
+internal fun normalizeSessionReferencesForMarkdown(text: String): String {
+    if (!text.contains("dsh-session:")) return text
+    val lines = text.split('\n')
+    val out = ArrayList<String>(lines.size)
+    val fencePattern = Regex("^\\s{0,3}(`{3,}|~{3,})")
+    var activeFence: String? = null
+    for (line in lines) {
+        val fence = fencePattern.find(line)?.groupValues?.get(1)
+        if (fence != null) {
+            val active = activeFence
+            if (active == null) {
+                activeFence = fence
+            } else if (fence[0] == active[0] && fence.length >= active.length && line.trim().removePrefix(fence).isBlank()) {
+                activeFence = null
+            }
+            out += line
+            continue
+        }
+        if (activeFence != null) {
+            out += line
+        } else {
+            out += normalizeSessionReferenceLine(line)
+        }
+    }
+    return out.joinToString("\n")
 }
 
 /** 是否是形态完整的 canonical 会话 mention（Host 返回值直接用，避免二次编码/拼接不完整）。 */
