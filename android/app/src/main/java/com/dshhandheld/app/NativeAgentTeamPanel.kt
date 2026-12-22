@@ -137,11 +137,27 @@ internal fun NativeAgentTeamPanel(
         stopError = null
         scope.launch {
             try {
-                val raw = withContext(Dispatchers.IO) { activity.cancelSession(target.sessionId) }
-                parseSubagentStopError(raw)?.let { throw IllegalStateException(it) }
+                val runningIds = sessions.filterValues { it.running }.keys
+                val targets = subagentStopTargets(target.sessionId, subagentNodes, runningIds)
+                val failures = ArrayList<String>()
+                for (id in targets) {
+                    try {
+                        val raw = withContext(Dispatchers.IO) { activity.cancelSession(id) }
+                        parseSubagentStopError(raw)?.let { message -> failures += id.takeLast(6) + "：" + message }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        failures += id.takeLast(6) + "：" + (t.message ?: t.javaClass.simpleName)
+                    }
+                }
+                if (failures.isNotEmpty()) {
+                    stopBusy = false
+                    stopError = "部分子会话停止失败：" + failures.joinToString("；")
+                    return@launch
+                }
                 stopTarget = null
                 stopBusy = false
-                onToast("已请求停止子智能体")
+                onToast(if (targets.size > 1) "已请求停止子智能体及其下级（" + targets.size + " 个会话）" else "已请求停止子智能体")
                 reloadKey++
             } catch (ce: CancellationException) {
                 stopBusy = false
@@ -349,9 +365,11 @@ internal fun NativeAgentTeamPanel(
     }
 
     stopTarget?.let { target ->
+        val runningIds = sessions.filterValues { it.running }.keys
+        val descendantCount = (subagentStopTargets(target.sessionId, subagentNodes, runningIds).size - 1).coerceAtLeast(0)
         MobConfirmDialog(
             title = "停止子智能体？",
-            body = subagentStopConfirmBody(target.title, target.sessionId),
+            body = subagentStopConfirmBody(target.title, target.sessionId, descendantCount),
             confirmText = if (stopBusy) "正在停止…" else "停止",
             onConfirm = { if (!stopBusy) stopSubagent() },
             onDismiss = { if (!stopBusy) { stopTarget = null; stopError = null } },
