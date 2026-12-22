@@ -348,6 +348,8 @@ internal data class ModelAdvancedFields(
     val maxTokens: Long? = null,
     val input: List<String>? = null,
     val reasoning: ModelReasoningEfforts? = null,
+    /** 模型 compat 的 JSON 对象文本：null=不修改（保留原值）、空串=移除、非空=写回整体对象。 */
+    val compatJson: String? = null,
 )
 
 /** 解析容量文本：支持 131072、256K、1M 等正整数/小数值（K=1024、M=1048576）；非法返回 null。 */
@@ -387,6 +389,11 @@ internal fun applyModelAdvancedFields(item: JSONObject, fields: ModelAdvancedFie
             }
         }
     }
+    when {
+        fields.compatJson == null -> Unit
+        fields.compatJson.isBlank() -> item.remove("compat")
+        else -> runCatching { JSONObject(fields.compatJson) }.getOrNull()?.let { item.put("compat", it) }
+    }
 }
 
 /** 从单个模型条目/覆盖对象提取可编辑高级字段；找不到返回 null。 */
@@ -415,6 +422,7 @@ internal fun modelAdvancedFromItem(item: JSONObject?): ModelAdvancedFields? {
         maxTokens = item.optLong("maxTokens").takeIf { it > 0 },
         input = modalities,
         reasoning = reasoning,
+        compatJson = item.optJSONObject("compat")?.toString(),
     )
 }
 

@@ -4949,6 +4949,8 @@ private data class ModelAdvancedDraft(
     val input: Set<String>,
     val reasoningMode: String,
     val reasoningLevels: Set<String>,
+    val compatText: String,
+    val compatTouched: Boolean,
 )
 
 @Composable
@@ -4965,6 +4967,8 @@ private fun ModelAdvancedEditorSheet(
         input = fields.input.orEmpty().filter { it == "text" || it == "image" }.toSet(),
         reasoningMode = fields.reasoning?.mode ?: "inherit",
         reasoningLevels = fields.reasoning?.levels.orEmpty().toSet(),
+        compatText = fields.compatJson?.let { raw -> runCatching { org.json.JSONObject(raw).toString(2) }.getOrDefault(raw) }.orEmpty(),
+        compatTouched = false,
     )
     val ids = remember(initial) { initial.keys.toList() }
     var drafts by remember(initial) { mutableStateOf(initial.mapValues { toDraft(it.value) }) }
@@ -5003,12 +5007,26 @@ private fun ModelAdvancedEditorSheet(
                 error = "模型 " + id + "：自定义推理档位至少需要选择一个 Off 以外的档位。"
                 return
             }
+            val compatJson = when {
+                !draft.compatTouched -> initial[id]?.compatJson
+                draft.compatText.isBlank() -> ""
+                else -> {
+                    val obj = runCatching { org.json.JSONObject(draft.compatText.trim()) }.getOrNull()
+                    if (obj == null) {
+                        selectedId = id
+                        error = "模型 " + id + "：compat 必须是 JSON 对象，例如 {\"supportsStore\": true}。"
+                        return
+                    }
+                    obj.toString()
+                }
+            }
             output[id] = ModelAdvancedFields(
                 name = draft.name.trim().takeIf { it.isNotEmpty() },
                 contextWindow = context,
                 maxTokens = maxTokens,
                 input = draft.input.takeIf { it.isNotEmpty() }?.sorted(),
                 reasoning = ModelReasoningEfforts(draft.reasoningMode, reasoningLevels),
+                compatJson = compatJson,
             )
         }
         onApply(output)
@@ -5032,7 +5050,7 @@ private fun ModelAdvancedEditorSheet(
                 )
             }
             Spacer(Modifier.height(2.dp))
-            Text("逐模型设置显示名称、上下文/输出上限、输入类型与推理档位；留空恢复提供商/目录默认，兼容性等其余字段保持不变。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+            Text("逐模型设置显示名称、上下文/输出上限、输入类型、推理档位与 compat JSON；留空恢复提供商/目录默认，其它未知字段保持不变。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
             if (ids.isEmpty()) {
                 Spacer(Modifier.height(14.dp))
                 Text("请先在模型 ID 中填写至少一个模型。", color = p.textSecondary, fontSize = 13.sp)
@@ -5180,6 +5198,20 @@ private fun ModelAdvancedEditorSheet(
                     Spacer(Modifier.height(4.dp))
                     Text("API 参数值默认与档位名相同，Off 写为 null；自定义 API 值可在 Web 端调整。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
                 }
+                Spacer(Modifier.height(10.dp))
+                Text("兼容性 compat（JSON 对象，可选；留空移除并回退协议默认）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                ProviderFormInput(
+                    value = draft.compatText,
+                    onValueChange = { value -> updateSelected { it.copy(compatText = value, compatTouched = true) } },
+                    placeholder = "{\"supportsStore\": true, \"maxTokensField\": \"max_tokens\"}",
+                    enabled = true,
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 8,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text("字段与 Web 端模型兼容性一致；此处修改会整体写回该模型 compat 对象。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
                 error?.let { message ->
                     Spacer(Modifier.height(8.dp))
                     Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
