@@ -540,4 +540,36 @@ class NativeCustomProviderTest {
         applyCatalogProviderModelOverrides(untouched, emptyMap())
         assertEquals("Old", untouched.getJSONObject("modelOverrides").getJSONObject("m1").optString("name"))
     }
+
+    @Test
+    fun readsWritesAndPreservesModelCompatJson() {
+        val item = org.json.JSONObject("""{"id":"m1","name":"Old","compat":{"supportsStore":true,"maxTokensField":"max_tokens"}}""")
+        val fields = modelAdvancedFromItem(item)!!
+        assertNotNull(fields.compatJson)
+        assertTrue(fields.compatJson!!.contains("supportsStore"))
+        applyModelAdvancedFields(item, fields.copy(name = "New"))
+        assertEquals("New", item.optString("name"))
+        assertTrue(item.getJSONObject("compat").optBoolean("supportsStore"))
+        assertEquals("max_tokens", item.getJSONObject("compat").optString("maxTokensField"))
+
+        applyModelAdvancedFields(item, fields.copy(compatJson = """{"thinkingFormat":"deepseek","supportsStrictMode":false}"""))
+        assertFalse(item.getJSONObject("compat").has("supportsStore"))
+        assertEquals("deepseek", item.getJSONObject("compat").optString("thinkingFormat"))
+        assertFalse(item.getJSONObject("compat").optBoolean("supportsStrictMode", true))
+
+        applyModelAdvancedFields(item, ModelAdvancedFields(name = "OnlyName", compatJson = null))
+        assertEquals("OnlyName", item.optString("name"))
+        assertEquals("deepseek", item.getJSONObject("compat").optString("thinkingFormat"))
+
+        applyModelAdvancedFields(item, ModelAdvancedFields(compatJson = "   "))
+        assertFalse(item.has("compat"))
+
+        val invalid = org.json.JSONObject().put("compat", org.json.JSONObject().put("x", true))
+        applyModelAdvancedFields(invalid, ModelAdvancedFields(compatJson = "not-json"))
+        assertTrue(invalid.getJSONObject("compat").optBoolean("x"))
+
+        val profile = org.json.JSONObject("""{"modelOverrides":{"m1":{"name":"Old","compat":{"x":true}}}}""")
+        applyCatalogProviderModelOverrides(profile, mapOf("m1" to ModelAdvancedFields(name = "New")))
+        assertTrue(profile.getJSONObject("modelOverrides").getJSONObject("m1").getJSONObject("compat").optBoolean("x"))
+    }
 }
