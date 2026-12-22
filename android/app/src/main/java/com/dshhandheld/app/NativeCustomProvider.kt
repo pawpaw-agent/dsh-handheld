@@ -219,6 +219,24 @@ internal fun toggleCatalogModelId(modelsText: String, modelId: String): String {
     return ids.joinToString("\n")
 }
 
+/**
+ * 目录 Provider 未列显式 models 时，把逐模型高级参数写入 profile.modelOverrides：
+ * 仅覆盖指定模型、保留目录其余模型与覆盖条目中的其它高级字段（compat 等）；被清空的覆盖条目移除；
+ * 若 profile 仍带 models 则不改（Host 不允许 modelOverrides 与 models 并存）。
+ */
+internal fun applyCatalogProviderModelOverrides(profile: JSONObject, advanced: Map<String, ModelAdvancedFields>) {
+    if (profile.has("models") || advanced.isEmpty()) return
+    val existing = profile.optJSONObject("modelOverrides")
+    val overrides = existing?.let { JSONObject(it.toString()) } ?: JSONObject()
+    for ((id, fields) in advanced) {
+        if (id.isBlank()) continue
+        val item = overrides.optJSONObject(id)?.let { JSONObject(it.toString()) } ?: JSONObject()
+        applyModelAdvancedFields(item, fields)
+        if (item.length() == 0) overrides.remove(id) else overrides.put(id, item)
+    }
+    if (overrides.length() == 0) profile.remove("modelOverrides") else profile.put("modelOverrides", overrides)
+}
+
 /** 可选 Base URL 校验：留空合法（使用内置端点），填写需为 http(s) 地址。 */
 internal fun catalogProviderBaseUrlError(value: String): String? {
     val url = value.trim()
@@ -371,39 +389,56 @@ internal fun applyModelAdvancedFields(item: JSONObject, fields: ModelAdvancedFie
     }
 }
 
-/** 从已有 profile 的模型条目提取可编辑高级字段；找不到返回 null。 */
+/** 从单个模型条目/覆盖对象提取可编辑高级字段；找不到返回 null。 */
+internal fun modelAdvancedFromItem(item: JSONObject?): ModelAdvancedFields? {
+    if (item == null) return null
+    val modalities = item.optJSONArray("input")?.let { arr ->
+        buildList { for (j in 0 until arr.length()) arr.optString(j).trim().takeIf { it.isNotEmpty() }?.let { add(it) } }
+    }?.takeIf { it.isNotEmpty() }
+    val reasoning = when {
+        !item.has("reasoningEfforts") -> ModelReasoningEfforts("inherit")
+        item.opt("reasoningEfforts") == java.lang.Boolean.FALSE -> ModelReasoningEfforts("disabled")
+        else -> {
+            val obj = item.optJSONObject("reasoningEfforts")
+            if (obj != null && obj.length() > 0) {
+                val known = MODEL_REASONING_LEVELS.filter { obj.has(it) }
+                val levels = if (known.isNotEmpty()) known else obj.keys().asSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList().sorted()
+                ModelReasoningEfforts("custom", levels)
+            } else {
+                null
+            }
+        }
+    }
+    return ModelAdvancedFields(
+        name = item.optString("name").trim().takeIf { it.isNotEmpty() },
+        contextWindow = item.optLong("contextWindow").takeIf { it > 0 },
+        maxTokens = item.optLong("maxTokens").takeIf { it > 0 },
+        input = modalities,
+        reasoning = reasoning,
+    )
+}
+
+/** 从已有 profile 的 models 条目提取可编辑高级字段；找不到返回 null。 */
 internal fun modelAdvancedFromProfile(profile: JSONObject?, modelId: String): ModelAdvancedFields? {
     val array = profile?.optJSONArray("models") ?: return null
     for (i in 0 until array.length()) {
         val item = array.optJSONObject(i) ?: continue
         if (item.optString("id").trim() != modelId) continue
-        val modalities = item.optJSONArray("input")?.let { arr ->
-            buildList { for (j in 0 until arr.length()) arr.optString(j).trim().takeIf { it.isNotEmpty() }?.let { add(it) } }
-        }?.takeIf { it.isNotEmpty() }
-        val reasoning = when {
-            !item.has("reasoningEfforts") -> ModelReasoningEfforts("inherit")
-            item.opt("reasoningEfforts") == java.lang.Boolean.FALSE -> ModelReasoningEfforts("disabled")
-            else -> {
-                val obj = item.optJSONObject("reasoningEfforts")
-                if (obj != null && obj.length() > 0) {
-                    val known = MODEL_REASONING_LEVELS.filter { obj.has(it) }
-                    val levels = if (known.isNotEmpty()) known else obj.keys().asSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList().sorted()
-                    ModelReasoningEfforts("custom", levels)
-                } else {
-                    null
-                }
-            }
-        }
-        return ModelAdvancedFields(
-            name = item.optString("name").trim().takeIf { it.isNotEmpty() },
-            contextWindow = item.optLong("contextWindow").takeIf { it > 0 },
-            maxTokens = item.optLong("maxTokens").takeIf { it > 0 },
-            input = modalities,
-            reasoning = reasoning,
-        )
+        return modelAdvancedFromItem(item)
     }
     return null
 }
+
+internal fun modelAdvancedFromModelOverrides(profile: JSONObject?, modelId: String): ModelAdvancedFields? =
+    modelAdvancedFromItem(profile?.optJSONObject("modelOverrides")?.optJSONObject(modelId))
+
+/** 目录 Provider 未填写显式 models 时，逐模型高级参数编辑使用 modelOverrides 初值。 */
+internal fun initialCatalogModelOverrideFields(
+    profile: JSONObject?,
+    modelId: String,
+    pending: ModelAdvancedFields?,
+): ModelAdvancedFields = pending ?: modelAdvancedFromModelOverrides(profile, modelId) ?: ModelAdvancedFields()
+
 
 /** 初始编辑值：已有 profile 模型元数据 → 发现元数据 → 用户显式覆盖（后者优先）。 */
 internal fun initialModelAdvancedFields(

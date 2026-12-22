@@ -492,4 +492,52 @@ class NativeCustomProviderTest {
         assertEquals("Renamed", second.optString("name"))
         assertEquals(1000L, second.optLong("contextWindow"))
     }
+
+    @Test
+    fun editsCatalogProviderModelOverridesWithoutReplacingCatalog() {
+        val profile = org.json.JSONObject(
+            """{"displayName":"P","modelOverrides":{"m1":{"name":"Old","compat":{"x":true}},"m2":{"maxTokens":100},"m9":{"name":"Keep"}}}""",
+        )
+        assertEquals("Old", modelAdvancedFromModelOverrides(profile, "m1")?.name)
+        assertFalse(modelAdvancedFromModelOverrides(profile, "m9")?.reasoning == null)
+        assertEquals("Old", initialCatalogModelOverrideFields(profile, "m1", null).name)
+        assertEquals("Pending", initialCatalogModelOverrideFields(profile, "m1", ModelAdvancedFields(name = "Pending")).name)
+        var fields = initialCatalogModelOverrideFields(profile, "m2", null)
+        assertEquals(100L, fields.maxTokens)
+        assertEquals("inherit", fields.reasoning?.mode)
+        applyCatalogProviderModelOverrides(
+            profile,
+            mapOf(
+                "m1" to ModelAdvancedFields(name = "New Name", contextWindow = 32000, input = listOf("text"), reasoning = ModelReasoningEfforts("custom", listOf("off", "high"))),
+                "m2" to ModelAdvancedFields(),
+                "m3" to ModelAdvancedFields(name = "Three"),
+            ),
+        )
+        assertFalse(profile.has("models"))
+        assertEquals("P", profile.optString("displayName"))
+        val overrides = profile.getJSONObject("modelOverrides")
+        val m1 = overrides.getJSONObject("m1")
+        assertEquals("New Name", m1.optString("name"))
+        assertEquals(32000L, m1.optLong("contextWindow"))
+        assertEquals("text", m1.getJSONArray("input").getString(0))
+        assertEquals(org.json.JSONObject.NULL, m1.getJSONObject("reasoningEfforts").opt("off"))
+        assertEquals("high", m1.getJSONObject("reasoningEfforts").optString("high"))
+        assertTrue(m1.getJSONObject("compat").optBoolean("x"))
+        assertFalse(overrides.has("m2"))
+        assertEquals("Three", overrides.getJSONObject("m3").optString("name"))
+        assertEquals("Keep", overrides.getJSONObject("m9").optString("name"))
+        val partial = org.json.JSONObject("""{"modelOverrides":{"m1":{"name":"Old"},"m9":{"name":"Keep"}}}""")
+        applyCatalogProviderModelOverrides(partial, mapOf("m1" to ModelAdvancedFields(name = "New")))
+        assertEquals("New", partial.getJSONObject("modelOverrides").getJSONObject("m1").optString("name"))
+        assertEquals("Keep", partial.getJSONObject("modelOverrides").getJSONObject("m9").optString("name"))
+        val only = org.json.JSONObject("""{"modelOverrides":{"m1":{"name":"Old"}}}""")
+        applyCatalogProviderModelOverrides(only, mapOf("m1" to ModelAdvancedFields()))
+        assertFalse(only.has("modelOverrides"))
+        val withModels = org.json.JSONObject("""{"models":[{"id":"m1"}],"modelOverrides":{"m1":{"name":"Old"}}}""")
+        applyCatalogProviderModelOverrides(withModels, mapOf("m1" to ModelAdvancedFields(name = "New")))
+        assertEquals("Old", withModels.getJSONObject("modelOverrides").getJSONObject("m1").optString("name"))
+        val untouched = org.json.JSONObject("""{"modelOverrides":{"m1":{"name":"Old"}}}""")
+        applyCatalogProviderModelOverrides(untouched, emptyMap())
+        assertEquals("Old", untouched.getJSONObject("modelOverrides").getJSONObject("m1").optString("name"))
+    }
 }
