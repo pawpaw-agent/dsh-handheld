@@ -95,4 +95,15 @@ class NativeJobsHistoryTest {
         assertEquals(AutomationLivePollOutcome.MISSING, automationLivePollOutcome("t1", false, null))
         assertEquals(AutomationLivePollOutcome.MISSING, automationLivePollOutcome(null, false, null))
     }
+
+    @Test
+    fun decidesAutoRefreshForFirstHistoryPageOnly() {
+        assertTrue(shouldAutoRefreshScheduleHistory(0))
+        assertTrue(shouldAutoRefreshScheduleHistory(1))
+        assertTrue(shouldAutoRefreshScheduleHistory(20))
+        assertFalse(shouldAutoRefreshScheduleHistory(21))
+        assertFalse(shouldAutoRefreshScheduleHistory(40))
+        assertTrue(shouldAutoRefreshScheduleHistory(5, pageLimit = 5))
+        assertFalse(shouldAutoRefreshScheduleHistory(6, pageLimit = 5))
+    }
 }
