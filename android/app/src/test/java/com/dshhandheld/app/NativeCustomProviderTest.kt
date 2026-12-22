@@ -421,4 +421,39 @@ class NativeCustomProviderTest {
         assertTrue(catalogProviderBaseUrlError("ftp://proxy.example") != null)
         assertTrue(catalogProviderBaseUrlError("not a url") != null)
     }
+
+    @Test
+    fun editsCatalogProviderModelsList() {
+        val existing = org.json.JSONObject(
+            """{"apiKeyEnv":"K","models":[{"id":"a","name":"A","contextWindow":1000},{"id":"b","reasoningEfforts":false}],"modelOverrides":{"c":{"maxTokens":500}},"compat":{"x":true}}""",
+        )
+        assertEquals("a\nb", catalogProviderModelsText(existing))
+        assertEquals("", catalogProviderModelsText(null))
+        assertEquals("", catalogProviderModelsText(org.json.JSONObject()))
+        assertNull(catalogProviderModelsError(""))
+        assertNull(catalogProviderModelsError("a\nb"))
+        assertNull(catalogProviderModelsError("a, b\nc"))
+        assertTrue(catalogProviderModelsError("a\na") != null)
+        assertTrue(catalogProviderModelsError("a, a") != null)
+        val withModels = org.json.JSONObject(existing.toString())
+        applyCatalogProviderModels(withModels, "a\nnew-id")
+        val models = withModels.getJSONArray("models")
+        assertEquals(2, models.length())
+        assertEquals("a", models.getJSONObject(0).optString("id"))
+        assertEquals("A", models.getJSONObject(0).optString("name"))
+        assertEquals(1000, models.getJSONObject(0).optInt("contextWindow"))
+        assertEquals("new-id", models.getJSONObject(1).optString("id"))
+        assertEquals(1, models.getJSONObject(1).length())
+        assertFalse(withModels.has("modelOverrides"))
+        assertTrue(withModels.getJSONObject("compat").optBoolean("x"))
+        assertEquals("K", withModels.optString("apiKeyEnv"))
+        val keptOverrides = org.json.JSONObject(existing.toString())
+        applyCatalogProviderModels(keptOverrides, "  ")
+        assertFalse(keptOverrides.has("models"))
+        assertTrue(keptOverrides.has("modelOverrides"))
+        val reordered = org.json.JSONObject(existing.toString())
+        applyCatalogProviderModels(reordered, "b\na")
+        assertEquals("b", reordered.getJSONArray("models").getJSONObject(0).optString("id"))
+        assertEquals(false, reordered.getJSONArray("models").getJSONObject(0).opt("reasoningEfforts"))
+    }
 }

@@ -5412,6 +5412,8 @@ private fun CatalogProviderAddOverlay(
     var displayName by remember(selectedId) { mutableStateOf(initialBasics.displayName) }
     var baseUrl by remember(selectedId) { mutableStateOf(initialBasics.baseUrl) }
     var baseUrlError by remember(selectedId) { mutableStateOf<String?>(null) }
+    var modelsText by remember(selectedId) { mutableStateOf(selected?.let { catalogProviderModelsText(profileOf(it)) }.orEmpty()) }
+    var modelsError by remember(selectedId) { mutableStateOf<String?>(null) }
     var apiKey by remember { mutableStateOf("") }
     var revealKey by remember { mutableStateOf(false) }
     var clearKey by remember { mutableStateOf(false) }
@@ -5428,8 +5430,10 @@ private fun CatalogProviderAddOverlay(
         keyError = checkedKey
         val checkedBaseUrl = catalogProviderBaseUrlError(baseUrl)
         baseUrlError = checkedBaseUrl
+        val checkedModels = catalogProviderModelsError(modelsText)
+        modelsError = checkedModels
         failure = null
-        if (checkedKey != null || checkedBaseUrl != null) return
+        if (checkedKey != null || checkedBaseUrl != null || checkedModels != null) return
         busy = true
         scope.launch {
             try {
@@ -5439,6 +5443,7 @@ private fun CatalogProviderAddOverlay(
                 if (editing && clearKey) {
                     val existing = profileOf(row)
                     val profile = catalogProviderProfileClearingKey(existing, displayName, baseUrl)
+                    applyCatalogProviderModels(profile, modelsText)
                     val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                     if (written != null) {
                         failure = "保存失败：" + written
@@ -5460,6 +5465,7 @@ private fun CatalogProviderAddOverlay(
                 if (editing && key.isEmpty()) {
                     val existing = profileOf(row)
                     val profile = catalogProviderProfile(existing, "", keyRef, displayName, baseUrl)
+                    applyCatalogProviderModels(profile, modelsText)
                     val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                     busy = false
                     if (written != null) {
@@ -5471,6 +5477,7 @@ private fun CatalogProviderAddOverlay(
                 }
                 val existing = profileOf(row)
                 val profile = catalogProviderProfile(existing, key, keyRef, displayName, baseUrl)
+                applyCatalogProviderModels(profile, modelsText)
                 val written = state.writeSet(row.settingsNs, row.settingsPath, profile)
                 if (written != null) {
                     failure = (if (editing) "保存失败：" else "添加失败：") + written
@@ -5622,6 +5629,27 @@ private fun CatalogProviderAddOverlay(
                             baseUrlError?.let { FieldErrorText(it) }
                             Spacer(Modifier.height(3.dp))
                             Text("留空使用内置目录端点；代理或兼容网关时填写，保留其它高级配置。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Text("模型 ID（可选，每行一个）", color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            ProviderFormInput(
+                                value = modelsText,
+                                onValueChange = { modelsText = it; modelsError = null; failure = null },
+                                placeholder = "留空使用内置目录模型",
+                                enabled = !busy,
+                                hasError = modelsError != null,
+                                singleLine = false,
+                                minLines = 2,
+                                maxLines = 8,
+                            )
+                            modelsError?.let { FieldErrorText(it) }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "填写后会替换内置目录的模型列表（仅保留列出的模型）；留空使用内置目录模型。已有条目保留高级参数，新条目仅含模型 ID；填写列表会移除 modelOverrides。",
+                                color = p.textTertiary,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                            )
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 if (editing) "API 密钥（留空保持现有）" else "API 密钥（可选）",
