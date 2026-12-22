@@ -124,6 +124,7 @@ private class SelectDialogState(
     val options: List<SelectOptionUi>,
     val selected: String,
     val onChoose: (String) -> Unit,
+    val searchable: Boolean = false,
 )
 
 private class ConfirmRequest(
@@ -3084,6 +3085,7 @@ private fun SubagentPage(
                     defaultRoute = if (value.isBlank()) null else routes.firstOrNull { subagentModelRouteKey(it) == value }
                     modelError = null
                 },
+                searchable = true,
             ),
         )
     }
@@ -4939,11 +4941,31 @@ private fun SettingsSelectSheet(
                     iconSize = 18.dp,
                 )
             }
+            val showSearch = request.searchable || shouldShowSelectSearch(request.options.size)
+            var query by remember(request) { mutableStateOf("") }
+            val visibleOptions = if (showSearch) {
+                filterSelectOptions(query, request.options) { option -> listOf(option.label, option.description, option.value) }
+            } else {
+                request.options
+            }
+            if (showSearch) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    ProviderFormInput(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = "搜索选项",
+                        enabled = true,
+                    )
+                }
+            }
             Spacer(Modifier.height(6.dp))
             Column(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
             ) {
-                request.options.forEach { option ->
+                if (visibleOptions.isEmpty()) {
+                    Text("没有匹配的选项", color = p.textTertiary, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+                }
+                visibleOptions.forEach { option ->
                     val selected = option.value == request.selected
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
@@ -4974,7 +4996,7 @@ private fun SettingsSelectSheet(
                             )
                         }
                     }
-                    if (option != request.options.last()) {
+                    if (option != visibleOptions.last()) {
                         Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(p.borderL1))
                     }
                 }
