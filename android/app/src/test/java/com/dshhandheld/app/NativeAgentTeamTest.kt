@@ -206,4 +206,27 @@ class NativeAgentTeamTest {
         assertEquals(listOf(blocked), filterAgentTeamTasks(listOf(blocked), "阻塞"))
         assertTrue(filterAgentTeamTasks(tasks, "missing").isEmpty())
     }
+
+    @Test
+    fun filtersSubagentNodesBySearchQuery() {
+        fun node(id: String, name: String, label: String, mode: String = "continuable", parent: String = "root", ancestors: List<String> = emptyList()) =
+            NativeSubagentNode(NativeSubagentCatalogEntry(id, 0L, mode, label, name), parent, 1, ancestors)
+        val nodes = listOf(
+            node("agent-a", "Code Reviewer", "代码审查", parent = "root"),
+            node("agent-b", "Docs Writer", "文档助手", mode = "task", parent = "root", ancestors = listOf("Code Reviewer")),
+            node("agent-c", "Tester", "测试", mode = "external", parent = "agent-a"),
+        )
+        assertEquals(nodes, filterSubagentNodes(nodes, ""))
+        assertEquals(nodes, filterSubagentNodes(nodes, "  "))
+        assertEquals(listOf(nodes[0], nodes[1]), filterSubagentNodes(nodes, "reviewer"))
+        assertEquals(listOf(nodes[0]), filterSubagentNodes(nodes, "代码审查"))
+        assertEquals(listOf(nodes[0], nodes[1]), filterSubagentNodes(nodes, "CODE REVIEWER").filter { it.depth == 1 })
+        assertEquals(listOf(nodes[1]), filterSubagentNodes(nodes, "文档助手"))
+        assertEquals(listOf(nodes[1]), filterSubagentNodes(nodes, "DOCS"))
+        assertEquals(listOf(nodes[1]), filterSubagentNodes(nodes, "task"))
+        assertEquals(listOf(nodes[1]), filterSubagentNodes(nodes, "agent-b"))
+        assertEquals(listOf(nodes[0], nodes[2]), filterSubagentNodes(nodes, "agent-a"))
+        assertEquals(listOf(nodes[2]), filterSubagentNodes(nodes, "agent-c"))
+        assertTrue(filterSubagentNodes(nodes, "missing").isEmpty())
+    }
 }

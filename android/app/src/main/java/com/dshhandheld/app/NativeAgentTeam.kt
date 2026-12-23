@@ -93,6 +93,17 @@ internal data class NativeSubagentNode(
     val ancestors: List<String>,
 )
 
+/** 子智能体目录搜索：name/label/id/mode/父 id/祖先显示名任一包含查询（忽略大小写）；空查询返回全部。 */
+internal fun filterSubagentNodes(nodes: List<NativeSubagentNode>, query: String): List<NativeSubagentNode> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return nodes
+    return nodes.filter { node ->
+        listOf(node.entry.name, node.entry.label, node.entry.id, node.entry.mode, node.parentId)
+            .plus(node.ancestors)
+            .any { it.lowercase().contains(needle) }
+    }
+}
+
 internal data class AgentTeamSetOutcome(
     val ok: Boolean,
     val errorCode: String? = null,
