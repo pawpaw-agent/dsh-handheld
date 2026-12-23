@@ -348,6 +348,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     var toast by remember { mutableStateOf<String?>(null) }
     val hostApp = activity.application as? DshApp
     var pendingNotificationSessionId by remember { mutableStateOf<String?>(null) }
+    var sharedDraft by remember { mutableStateOf<SharedDraftRequest?>(null) }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -557,6 +558,24 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             if (!id.isNullOrBlank()) pendingNotificationSessionId = id
         }
     }
+    // 其他应用 ACTION_SEND 分享进入：等首页可显示后切到首页并由 Hero 消费为草稿。
+    LaunchedEffect(hostApp) {
+        hostApp?.sharedDraftRequest?.collect { request ->
+            if (request != null) sharedDraft = request
+        }
+    }
+    LaunchedEffect(sharedDraft, loading) {
+        if (sharedDraft != null && !loading) {
+            selectedSession = null
+            subagentParent = null
+            drawerOpen = false
+            settingsOpen = false
+            automationOpen = false
+            jobsOpen = false
+            rightTab = null
+            picker = null
+        }
+    }
     LaunchedEffect(pendingNotificationSessionId, loading) {
         val sessionId = pendingNotificationSessionId ?: return@LaunchedEffect
         if (loading) return@LaunchedEffect
@@ -749,6 +768,13 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                             onPresetClick = { picker = MobilePicker.Preset },
                             onCreated = { item -> refresh(); selectSession(item) },
                             onToast = { showToast(it) },
+                            sharedDraft = sharedDraft,
+                            onSharedDraftConsumed = { id ->
+                                if (sharedDraft?.id == id) {
+                                    sharedDraft = null
+                                    hostApp?.clearSharedDraftRequest(id)
+                                }
+                            },
                         )
                     }
                     AnimatedVisibility(
@@ -1091,6 +1117,8 @@ private fun MobileHeroScreen(
     onPresetClick: () -> Unit,
     onCreated: (NativeSessionItem) -> Unit,
     onToast: (String) -> Unit,
+    sharedDraft: SharedDraftRequest? = null,
+    onSharedDraftConsumed: (Long) -> Unit = {},
 ) {
     val p = LocalDshPalette.current
     val context = LocalContext.current
@@ -1103,9 +1131,18 @@ private fun MobileHeroScreen(
     }
     var pickedImage by remember { mutableStateOf<NativePickedImage?>(null) }
     var pickedFile by remember { mutableStateOf<NativePickedFile?>(null) }
+    var sharedHandledId by remember { mutableStateOf<Long?>(null) }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val (pickImage, pickFile) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { img -> pickedImage = img }, onFile = { file -> pickedFile = file })
+    LaunchedEffect(sharedDraft?.id) {
+        val request = sharedDraft ?: return@LaunchedEffect
+        if (sharedHandledId == request.id) return@LaunchedEffect
+        sharedHandledId = request.id
+        if (request.text.isNotBlank()) updateText(voiceTranscriptText(text, request.text))
+        if (request.image != null) pickedImage = request.image
+        onSharedDraftConsumed(request.id)
+    }
     val voiceInput = rememberVoiceInput(
         onTranscript = { spoken -> updateText(voiceTranscriptText(text, spoken)) },
         onError = { error = it },
