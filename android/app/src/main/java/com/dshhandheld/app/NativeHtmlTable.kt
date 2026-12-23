@@ -19,6 +19,9 @@ internal fun htmlCaptionAlign(styleRaw: String?, alignAttr: String?): HtmlCaptio
         else -> HtmlCaptionAlign.Center
     }
 
+/** CSS caption-side: bottom 时 caption 渲染到表格下方（缺省/非法为顶部）。 */
+internal fun htmlCaptionAtBottom(styleRaw: String?): Boolean = parseHtmlStyleAttribute(styleRaw).captionSide == "bottom"
+
 internal data class HtmlTableCellSpan(val colSpan: Int, val rowSpan: Int)
 
 internal data class HtmlTableCellPlacement(

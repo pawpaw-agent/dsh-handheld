@@ -318,5 +318,11 @@ class NativeHtmlTableTest {
         assertEquals(HtmlCaptionAlign.Start, htmlCaptionAlign("text-align: left", "right"))
         assertEquals(HtmlCaptionAlign.End, htmlCaptionAlign("", "end"))
         assertEquals(HtmlCaptionAlign.Start, htmlCaptionAlign("", "start"))
+        assertEquals("bottom", parseHtmlStyleAttribute("caption-side: bottom").captionSide)
+        assertEquals("top", parseHtmlStyleAttribute("caption-side: top").captionSide)
+        assertNull(parseHtmlStyleAttribute("caption-side: left").captionSide)
+        assertFalse(htmlCaptionAtBottom(null))
+        assertFalse(htmlCaptionAtBottom("caption-side: top"))
+        assertTrue(htmlCaptionAtBottom("caption-side: bottom"))
     }
 }
