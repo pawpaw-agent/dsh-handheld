@@ -1758,6 +1758,7 @@ private fun NativeFilePreviewContent(
     }
 
     val findSupported = (renderer == FileRenderer.CODE || renderer == FileRenderer.TEXT) && state is PreviewState.Text
+    val findEntryAvailable = previewFindAvailable(renderer, state is PreviewState.Text, renderers)
     val findText = (state as? PreviewState.Text)?.text.orEmpty()
     val findMatches = remember(findText, findQuery) { previewFindLineIndices(findText, findQuery) }
     val findEffectiveTarget = if (findMatches.isEmpty()) -1 else findTarget.coerceIn(0, findMatches.lastIndex)
@@ -1778,11 +1779,16 @@ private fun NativeFilePreviewContent(
                 showRendererMenu = renderers.size > 1,
                 onRendererMenu = { rendererMenuOpen = true },
                 onMore = { moreOpen = true },
-                findEnabled = findSupported,
+                findEnabled = findEntryAvailable,
                 onFind = {
-                    findOpen = !findOpen
-                    if (!findOpen) {
+                    if (findOpen) {
+                        findOpen = false
                         findQuery = ""
+                        findTarget = -1
+                    } else {
+                        val targetRenderer = previewFindRenderer(renderer)
+                        if (targetRenderer != renderer) renderer = targetRenderer
+                        findOpen = true
                         findTarget = -1
                     }
                 },

@@ -400,3 +400,11 @@ internal fun previewMenuCapabilities(renderer: FileRenderer, isTextState: Boolea
     copyImage = renderer == FileRenderer.IMAGE,
     openWith = true,
 )
+
+/** 文本查找入口是否可用：CODE/TEXT 直接可用；Markdown/HTML/CSV/SVG 文本状态若有 TEXT fallback 则可用（点击查找会切到文本渲染）。 */
+internal fun previewFindAvailable(renderer: FileRenderer, hasTextState: Boolean, renderers: List<FileRenderer>): Boolean =
+    hasTextState && (renderer == FileRenderer.CODE || renderer == FileRenderer.TEXT || FileRenderer.TEXT in renderers)
+
+/** 点击查找时使用的渲染器：已为 CODE 则保留代码渲染，其余支持查找的文本渲染统一切到 TEXT。 */
+internal fun previewFindRenderer(renderer: FileRenderer): FileRenderer =
+    if (renderer == FileRenderer.CODE) FileRenderer.CODE else FileRenderer.TEXT

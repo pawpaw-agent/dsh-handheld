@@ -154,4 +154,21 @@ class NativeFilePreviewModelTest {
         assertEquals(emptyList<Int>(), previewFindLineIndices("abc\ndef", "xyz"))
         assertEquals(listOf(0), previewFindLineIndices("aaaa", "aa"))
     }
+
+    @Test
+    fun enablesPreviewFindForTextBackedRenderers() {
+        assertTrue(previewFindAvailable(FileRenderer.CODE, true, listOf(FileRenderer.CODE, FileRenderer.TEXT)))
+        assertTrue(previewFindAvailable(FileRenderer.TEXT, true, listOf(FileRenderer.TEXT)))
+        assertTrue(previewFindAvailable(FileRenderer.MARKDOWN, true, listOf(FileRenderer.MARKDOWN, FileRenderer.TEXT)))
+        assertTrue(previewFindAvailable(FileRenderer.HTML, true, listOf(FileRenderer.HTML, FileRenderer.TEXT)))
+        assertTrue(previewFindAvailable(FileRenderer.CSV, true, listOf(FileRenderer.CSV, FileRenderer.TEXT)))
+        assertTrue(previewFindAvailable(FileRenderer.SVG, true, listOf(FileRenderer.SVG, FileRenderer.TEXT)))
+        assertTrue(!previewFindAvailable(FileRenderer.MARKDOWN, false, listOf(FileRenderer.MARKDOWN, FileRenderer.TEXT)))
+        assertTrue(!previewFindAvailable(FileRenderer.IMAGE, true, listOf(FileRenderer.IMAGE)))
+        assertTrue(!previewFindAvailable(FileRenderer.PDF, true, listOf(FileRenderer.PDF)))
+        assertEquals(FileRenderer.CODE, previewFindRenderer(FileRenderer.CODE))
+        assertEquals(FileRenderer.TEXT, previewFindRenderer(FileRenderer.TEXT))
+        assertEquals(FileRenderer.TEXT, previewFindRenderer(FileRenderer.MARKDOWN))
+        assertEquals(FileRenderer.TEXT, previewFindRenderer(FileRenderer.SVG))
+    }
 }
