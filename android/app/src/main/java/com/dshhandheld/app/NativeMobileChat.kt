@@ -1597,6 +1597,7 @@ internal fun NativeMobileChatScreen(
                                         row = row,
                                         cwd = sessionCwd,
                                         home = hostHome,
+                                        userQuestions = chatState.userQuestions,
                                         onOpenFile = { rawPath -> toolPreviewPath = resolveToolPath(rawPath, sessionCwd, hostHome) },
                                         onOpenUrl = { url ->
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -1652,6 +1653,7 @@ internal fun NativeMobileChatScreen(
                                 row = row,
                                 cwd = sessionCwd,
                                 home = hostHome,
+                                userQuestions = chatState.userQuestions,
                                 onOpenFile = { rawPath -> toolPreviewPath = resolveToolPath(rawPath, sessionCwd, hostHome) },
                                 onOpenUrl = { url ->
                                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -2455,6 +2457,7 @@ internal fun ChatToolRootRow(
     row: ChatRow,
     cwd: String = "",
     home: String = "",
+    userQuestions: UserQuestionsProjection = UserQuestionsProjection(),
     onOpenFile: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
     initialExpanded: Boolean? = null,
@@ -2538,6 +2541,7 @@ internal fun ChatToolRootRow(
                             sub = sub,
                             cwd = cwd,
                             home = home,
+                            userQuestions = userQuestions,
                             onOpenFile = onOpenFile,
                             onOpenUrl = onOpenUrl,
                         )
@@ -2555,6 +2559,7 @@ internal fun ChatToolRootRow(
                     isError = row.toolError,
                     cwd = cwd,
                     home = home,
+                    userQuestions = userQuestions,
                     onOpenFile = onOpenFile,
                     todoBaseline = row.todoBaseline,
                     errorCode = row.toolErrorCode,
@@ -2663,6 +2668,7 @@ internal fun ToolSubCallRow(
     sub: ChatSubCall,
     cwd: String,
     home: String,
+    userQuestions: UserQuestionsProjection = UserQuestionsProjection(),
     onOpenFile: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     initialExpanded: Boolean? = null,
@@ -2713,6 +2719,8 @@ internal fun ToolSubCallRow(
                 isError = sub.isError,
                 cwd = cwd,
                 home = home,
+                callId = sub.callId,
+                userQuestions = userQuestions,
                 onOpenFile = onOpenFile,
             )
         }
@@ -2727,6 +2735,8 @@ private fun ToolDetailBody(
     argsJson: String,
     result: String,
     toolMeta: String = "",
+    callId: String = "",
+    userQuestions: UserQuestionsProjection = UserQuestionsProjection(),
     todoBaseline: List<TodoToolItem>? = null,
     images: List<NativeImageRef>,
     isError: Boolean,
@@ -2775,8 +2785,18 @@ private fun ToolDetailBody(
         }
         toolName == "ask_user_question" -> {
             val questions = parseAskQuestionArgs(argsJson)
-            if (questions != null) ToolAskQuestionCard(questions, parseAskQuestionAnswers(result), result, isError, askQuestionErrorState(errorCode))
-            else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
+            if (questions != null) {
+                val activeCall = callId.isNotBlank() && callId in userQuestions.activeCallIds
+                ToolAskQuestionCard(
+                    questions = questions,
+                    result = result,
+                    isError = isError,
+                    errorState = askQuestionErrorState(errorCode),
+                    active = activeCall,
+                    settledAnswers = userQuestions.settledAnswers[callId],
+                    projectionAvailable = userQuestions.available,
+                )
+            } else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
         }
         toolRowVariant(toolName) == ToolRowVariant.Bash -> {
             val command = jsonText(toolArgsObject(argsJson), "command").ifBlank { toolSummaryBase(toolName, argsJson) }
@@ -2849,25 +2869,30 @@ private fun ToolDetailBody(
 @Composable
 private fun ToolAskQuestionCard(
     questions: List<AskQuestionToolQuestion>,
-    answers: List<AskQuestionToolAnswer>?,
     result: String,
     isError: Boolean,
     errorState: AskQuestionErrorState? = null,
+    active: Boolean = false,
+    settledAnswers: List<AskQuestionToolAnswer>? = null,
+    projectionAvailable: Boolean = false,
 ) {
     val p = LocalDshPalette.current
-    val paired = answers?.let { pairAskQuestionAnswers(questions, it) }
-    val pending = !isError && answers == null && result.trim().contains("\"pending\"")
-    val header = when {
-        errorState != null -> errorState.summary
-        answers != null -> askQuestionSummary(questions, answers)
-        isError -> "提问失败"
-        pending -> "等待回答"
-        else -> "提问"
+    val state = remember(questions, result, isError, errorState, active, settledAnswers, projectionAvailable) {
+        resolveAskQuestionCardState(
+            questions = questions,
+            result = result,
+            isError = isError,
+            errorState = errorState,
+            active = active,
+            settledAnswers = settledAnswers,
+            projectionAvailable = projectionAvailable,
+        )
     }
+    val paired = state.answers?.let { pairAskQuestionAnswers(questions, it) }
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
-        Text(header, color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
-        if (errorState != null) {
-            Text(errorState.detail, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+        Text(state.header, color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        if (state.detail.isNotBlank()) {
+            Text(state.detail, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
         }
         Spacer(Modifier.height(6.dp))
         Column(
@@ -2876,7 +2901,7 @@ private fun ToolAskQuestionCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             questions.forEach { question ->
-                val answer = answers?.firstOrNull { it.id == question.id }
+                val answer = state.answers?.firstOrNull { it.id == question.id }
                 val lines = paired?.get(question.id) ?: answer?.let { item ->
                     buildList { addAll(item.selected); if (item.custom.isNotBlank()) add(item.custom) }
                 }.orEmpty()
@@ -2890,7 +2915,7 @@ private fun ToolAskQuestionCard(
                 }
             }
         }
-        if (isError && result.isNotBlank() && errorState == null) {
+        if (isError && result.isNotBlank() && errorState == null && !state.closed) {
             Spacer(Modifier.height(6.dp))
             Text(result.take(2000), color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
         }
