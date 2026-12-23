@@ -55,4 +55,11 @@ class NativeSearchCardsTest {
         assertNull(parseGlobMeta("""{"shape":"paths","truncated":false,"total":1.5,"paths":[]}"""))
         assertNull(parseGlobMeta("""{"shape":"paths","truncated":"yes","total":0,"paths":[]}"""))
     }
+
+    @Test
+    fun exposesRecoveryTextOnlyWhenTruncated() {
+        assertEquals("", searchCardRecovery(false, "some output"))
+        assertEquals("", searchCardRecovery(true, "   "))
+        assertEquals("more results", searchCardRecovery(true, "  more results \n"))
+    }
 }
