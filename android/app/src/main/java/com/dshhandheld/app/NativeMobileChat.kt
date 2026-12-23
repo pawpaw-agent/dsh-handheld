@@ -2475,8 +2475,17 @@ internal fun ChatToolRootRow(
         else -> toolSummaryBase(row.toolName, row.toolArgs)
     }
     val errorLine = toolErrorSummary(row.toolErrorName, row.toolErrorCode, row.toolErrorReason, row.toolResult)
-    val summary = if (!isProgram && row.toolError) errorLine else baseSummary
-    val summaryError = !isProgram && row.toolError
+    val terminalLabel = if (!isProgram && (row.toolName == "bash" || row.toolName == "pwsh")) {
+        remember(row.toolResult) { parseTerminalOutputStatus(row.toolResult).label }
+    } else {
+        null
+    }
+    val summary = when {
+        !isProgram && row.toolError -> errorLine
+        !isProgram && terminalLabel != null -> listOf(baseSummary, terminalLabel).filter { it.isNotBlank() }.joinToString(" · ")
+        else -> baseSummary
+    }
+    val summaryError = !isProgram && (row.toolError || terminalLabel != null)
     val summaryLink = !summaryError && (rawPath != null || url != null)
     val hasDetail = if (isProgram) isCodeTool || row.subCalls.isNotEmpty() else directToolHasDetail(row.toolName, row.toolArgs, row.toolResult, row.toolImages.isNotEmpty(), row.toolDone)
     var expanded by remember(row.key) { mutableStateOf(initialExpanded ?: isProgram) }
@@ -3273,6 +3282,7 @@ private fun ToolReadCard(pathLabel: String, content: String) {
 @Composable
 private fun ToolTerminalCard(command: String, output: String) {
     val p = LocalDshPalette.current
+    val status = remember(output) { parseTerminalOutputStatus(output) }
     val shape = RoundedCornerShape(12.dp)
     Column(
         Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)
@@ -3295,12 +3305,23 @@ private fun ToolTerminalCard(command: String, output: String) {
                 lineHeight = 18.sp,
                 modifier = Modifier.weight(1f),
             )
+            status.label?.let { label ->
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    label,
+                    color = p.error,
+                    fontSize = 11.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(p.selector).padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
         }
-        if (output.isNotBlank()) {
+        if (status.output.isNotBlank()) {
             Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
             Text(
-                output.take(12000),
-                color = p.textTertiary,
+                status.output.take(12000),
+                color = if (status.failed) p.error else p.textTertiary,
                 fontFamily = DshCodeFontFamily,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
