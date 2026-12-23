@@ -432,6 +432,14 @@ private fun parseCssBorderShorthand(raw: String): Pair<Float?, Int?>? {
     return width to color
 }
 
+/** 旧式 HTML align 属性（left/start、center、right/end）归一化为 inline style 的 align 值。 */
+internal fun htmlLegacyAlignAttribute(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+    "left", "start" -> "left"
+    "center" -> "center"
+    "right", "end" -> "right"
+    else -> null
+}
+
 internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
     var style = HtmlInlineStyle()
     raw.orEmpty().split(';').forEach { declaration ->

@@ -148,4 +148,16 @@ class HtmlInlineStyleTest {
         assertTrue(parseHtmlStyleAttribute("visibility: hidden; color: red").hidden)
         assertFalse(parseHtmlStyleAttribute("visibility: inherit").hidden)
     }
+
+    @Test
+    fun normalizesLegacyAlignAttribute() {
+        assertEquals("left", htmlLegacyAlignAttribute("left"))
+        assertEquals("left", htmlLegacyAlignAttribute(" START "))
+        assertEquals("center", htmlLegacyAlignAttribute("center"))
+        assertEquals("right", htmlLegacyAlignAttribute("right"))
+        assertEquals("right", htmlLegacyAlignAttribute("end"))
+        assertNull(htmlLegacyAlignAttribute("justify"))
+        assertNull(htmlLegacyAlignAttribute(""))
+        assertNull(htmlLegacyAlignAttribute(null))
+    }
 }
