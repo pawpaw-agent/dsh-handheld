@@ -43,6 +43,8 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1890,6 +1892,7 @@ internal fun NativeSettingsScreen(
             if (state.describeLoaded) {
                 SettingsTabStrip(visibleTabs, selectedTab, onSelect = { selectTab(it) })
                 Box(Modifier.fillMaxWidth().weight(1f)) {
+                    key(selectedTab) {
                     when (selectedTab) {
                         SettingsTab.Account -> AccountPage(
                             state = state,
@@ -1984,6 +1987,7 @@ internal fun NativeSettingsScreen(
                             },
                             onOpenUrl = { openUrl(it) },
                         )
+                    }
                     }
                 }
             } else {
@@ -4387,17 +4391,27 @@ private fun AppLicensesDialog(onDismiss: () -> Unit) {
                     }
                 }
             } else {
-                val body = remember(current) {
-                    runCatching {
-                        context.assets.open("licenses/" + current.asset).bufferedReader().use { it.readText() }
-                    }.getOrElse { "无法读取许可文本" }
+                val body by produceState<String?>(initialValue = null, current) {
+                    value = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.assets.open("licenses/" + current.asset).bufferedReader().use { it.readText() }
+                        }.getOrElse { "无法读取许可文本" }
+                    }
                 }
-                Box(
-                    Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState())
-                        .clip(RoundedCornerShape(10.dp)).background(p.selector)
-                        .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(10.dp),
-                ) {
-                    Text(body, color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+                if (body == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = p.accent, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在读取许可…", color = p.textTertiary, fontSize = 12.sp)
+                    }
+                } else {
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState())
+                            .clip(RoundedCornerShape(10.dp)).background(p.selector)
+                            .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(10.dp),
+                    ) {
+                        Text(body.orEmpty(), color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
                 }
             }
         }
