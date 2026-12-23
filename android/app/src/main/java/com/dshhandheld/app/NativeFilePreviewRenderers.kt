@@ -473,7 +473,8 @@ private fun htmlSafelist(): Safelist = Safelist()
     .addAttributes("a", "href")
     .addAttributes("img", "src", "alt")
     .addAttributes("details", "open")
-    .addAttributes("ol", "start")
+    .addAttributes("ol", "start", "reversed")
+    .addAttributes("li", "value")
     // style 属性保留给安全内联样式解析器（仅颜色/背景色/粗斜体/下划线/删除线/文本对齐）；不执行 CSS/JS。
     // class/id 仅用于安全样式表子集匹配（无 JS/CSS 引擎，不参与脚本或 DOM 查询逻辑）。
     .addAttributes(":all", "style", "class", "id", "hidden")
@@ -769,14 +770,29 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         }
         "ul", "ol" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val ordered = el.tagName().equals("ol", ignoreCase = true)
-            val listStart = if (ordered) htmlOrderedListStart(el.attr("start")) else 1
-            el.children().forEachIndexed { index, li ->
-                if (li.hasAttr("hidden") || parseHtmlStyleAttribute(li.attr("style")).hidden) return@forEachIndexed
+            val reversed = ordered && el.hasAttr("reversed")
+            val visibleCount = el.children().count { !it.hasAttr("hidden") && !parseHtmlStyleAttribute(it.attr("style")).hidden }
+            var listNumber = when {
+                !ordered -> 1
+                el.hasAttr("start") -> htmlOrderedListStart(el.attr("start"))
+                reversed -> maxOf(1, visibleCount)
+                else -> 1
+            }
+            el.children().forEach { li ->
+                if (li.hasAttr("hidden") || parseHtmlStyleAttribute(li.attr("style")).hidden) return@forEach
                 val images = li.select("img")
                 val withoutImages = if (images.isNotEmpty()) li.clone().also { clone -> clone.select("img").remove() } else li
+                val marker = if (ordered) {
+                    htmlOrderedListValue(li.attr("value"))?.let { listNumber = it }
+                    val shown = listNumber
+                    listNumber = if (reversed) maxOf(-1_000_000, listNumber - 1) else minOf(1_000_000, listNumber + 1)
+                    shown.toString() + "."
+                } else {
+                    "•"
+                }
                 Row(Modifier.fillMaxWidth()) {
                     Text(
-                        text = if (ordered) (listStart + index).toString() + "." else "•",
+                        text = marker,
                         color = p.textTertiary,
                         fontSize = 14.sp,
                         lineHeight = 23.sp,
