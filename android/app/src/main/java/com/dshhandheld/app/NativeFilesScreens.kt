@@ -331,7 +331,7 @@ internal fun NativeFilesPanel(
     fun copyFilePath(text: String) {
         runCatching {
             val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            manager?.setPrimaryClip(ClipData.newPlainText("路径", text))
+            manager?.setPrimaryClip(ClipData.newPlainText("路径", fileAbsoluteCopyPath(rootPath, text)))
             Toast.makeText(context, "已复制路径", Toast.LENGTH_SHORT).show()
         }.onFailure { Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show() }
     }
@@ -517,6 +517,7 @@ internal fun NativeFilesPanel(
                     activity = activity,
                     sessionId = sessionId,
                     path = ref.path,
+                    rootPath = rootPath,
                     onClose = { preview = null },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1573,6 +1574,7 @@ private fun NativeFilePreviewContent(
     activity: NativeClientActivity,
     sessionId: String,
     path: String,
+    rootPath: String = "",
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1629,7 +1631,7 @@ private fun NativeFilePreviewContent(
     fun copyPreviewPath() {
         runCatching {
             val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            manager?.setPrimaryClip(ClipData.newPlainText("路径", path))
+            manager?.setPrimaryClip(ClipData.newPlainText("路径", fileAbsoluteCopyPath(rootPath, path)))
             Toast.makeText(context, "已复制路径", Toast.LENGTH_SHORT).show()
             moreOpen = false
         }.onFailure { Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show() }
