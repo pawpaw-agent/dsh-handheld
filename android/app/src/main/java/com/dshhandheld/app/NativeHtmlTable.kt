@@ -202,6 +202,29 @@ internal data class HtmlTableCellBorder(
         topStyle() == rightStyle() && rightStyle() == bottomStyle() && bottomStyle() == leftStyle()
 }
 
+/** HTML <blockquote> 左侧引用条：优先 border-left/border 简写的宽度/颜色/线型，缺省 2dp 实线；显式 0/none 隐藏。 */
+internal data class HtmlQuoteBar(
+    val widthDp: Float,
+    val colorArgb: Int?,
+    val lineStyle: String,
+    val visible: Boolean,
+)
+
+internal fun htmlQuoteBar(style: HtmlInlineStyle): HtmlQuoteBar {
+    val rawWidth = style.borderLeftWidthDp ?: style.borderWidthDp
+    val width = when {
+        rawWidth != null && rawWidth > 0f -> rawWidth
+        rawWidth != null -> 0f
+        else -> 2f
+    }
+    return HtmlQuoteBar(
+        widthDp = width,
+        colorArgb = style.borderLeftColor ?: style.borderColor,
+        lineStyle = style.borderLeftStyle ?: "solid",
+        visible = width > 0f,
+    )
+}
+
 /** HTML 表格宽度：1–4 列在视口足够宽时铺满（最大列宽优先），超过 4 列维持每列 150dp 横向滚动。 */
 internal fun htmlTableWidthDp(columnCount: Int, viewportWidthDp: Float, preferredCellDp: Float = 150f): Float {
     val columns = columnCount.coerceAtLeast(1)
