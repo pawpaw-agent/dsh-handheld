@@ -135,3 +135,21 @@ internal fun htmlTableCellBackground(
     parseCssColorValue(rowBgcolorRaw)?.let { return HtmlTableCellBackground(argb = it) }
     return HtmlTableCellBackground(headerTint = header)
 }
+
+internal data class HtmlTableCellPadding(
+    val topDp: Float = 6f,
+    val rightDp: Float = 8f,
+    val bottomDp: Float = 6f,
+    val leftDp: Float = 8f,
+)
+
+/** 表格单元格 padding：取 inline style 的 padding 各边，未设置的边回退旧默认 6/8dp。 */
+internal fun htmlTableCellPadding(styleRaw: String?): HtmlTableCellPadding {
+    val style = parseHtmlStyleAttribute(styleRaw)
+    return HtmlTableCellPadding(
+        topDp = style.paddingTopDp ?: 6f,
+        rightDp = style.paddingRightDp ?: 8f,
+        bottomDp = style.paddingBottomDp ?: 6f,
+        leftDp = style.paddingLeftDp ?: 8f,
+    )
+}

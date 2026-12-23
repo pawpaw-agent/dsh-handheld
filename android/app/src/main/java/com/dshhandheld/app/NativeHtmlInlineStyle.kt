@@ -24,6 +24,11 @@ internal data class HtmlInlineStyle(
     val align: String? = null,
     /** 表格单元格 vertical-align："top" / "middle" / "bottom" */
     val verticalAlign: String? = null,
+    /** CSS padding（px/pt/sp→dp 值，0..48；仅表格单元格使用；未设字段走默认 8/6dp）。 */
+    val paddingTopDp: Float? = null,
+    val paddingRightDp: Float? = null,
+    val paddingBottomDp: Float? = null,
+    val paddingLeftDp: Float? = null,
     /** CSS font-family 为等宽族（monospace/Menlo/Consolas 等）时使用代码字体。 */
     val monospace: Boolean = false,
     /** 绝对 letter-spacing（px/pt/sp/em/rem），限制在 -2..20sp。 */
@@ -54,6 +59,10 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         strikeThrough = base.strikeThrough || overlay.strikeThrough,
         align = overlay.align ?: base.align,
         verticalAlign = overlay.verticalAlign ?: base.verticalAlign,
+        paddingTopDp = overlay.paddingTopDp ?: base.paddingTopDp,
+        paddingRightDp = overlay.paddingRightDp ?: base.paddingRightDp,
+        paddingBottomDp = overlay.paddingBottomDp ?: base.paddingBottomDp,
+        paddingLeftDp = overlay.paddingLeftDp ?: base.paddingLeftDp,
         monospace = base.monospace || overlay.monospace,
         letterSpacingSp = overlay.letterSpacingSp ?: base.letterSpacingSp,
         hidden = base.hidden || overlay.hidden,
@@ -332,6 +341,31 @@ internal fun parseCssLetterSpacingSp(raw: String?, fontSizeSp: Float = 14f): Flo
     return size.coerceIn(-2f, 20f)
 }
 
+
+
+/** CSS padding 长度：px/sp 原值、pt 转 4/3，支持 0；限制 0..48，其余单位/百分比/负值忽略。 */
+private fun parseCssPaddingToken(raw: String?): Float? {
+    val text = raw?.trim()?.lowercase().orEmpty()
+    if (text == "0") return 0f
+    val matched = Regex("^([0-9]+(?:\\.[0-9]+)?)(px|pt|sp)$").matchEntire(text) ?: return null
+    val number = matched.groupValues[1].toFloatOrNull() ?: return null
+    val value = when (matched.groupValues[2]) {
+        "px", "sp" -> number
+        "pt" -> number * 4f / 3f
+        else -> return null
+    }
+    if (!value.isFinite()) return null
+    return value.coerceIn(0f, 48f)
+}
+
+/** 解析 CSS padding 简写（1..4 个长度）；任何 token 非法则返回 null。 */
+private fun parseCssPaddingShorthand(raw: String): List<Float>? {
+    val tokens = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty() || tokens.size > 4) return null
+    val values = tokens.map { parseCssPaddingToken(it) ?: return null }
+    return values
+}
+
 internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
     var style = HtmlInlineStyle()
     raw.orEmpty().split(';').forEach { declaration ->
@@ -388,6 +422,20 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
                 }
                 if (value != null) style = style.copy(verticalAlign = value)
             }
+            "padding" -> {
+                val parsed = parseCssPaddingShorthand(value)
+                if (parsed != null) {
+                    val top = parsed[0]
+                    val right = parsed.getOrElse(1) { top }
+                    val bottom = parsed.getOrElse(2) { top }
+                    val left = parsed.getOrElse(3) { right }
+                    style = style.copy(paddingTopDp = top, paddingRightDp = right, paddingBottomDp = bottom, paddingLeftDp = left)
+                }
+            }
+            "padding-top" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingTopDp = it) }
+            "padding-right" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingRightDp = it) }
+            "padding-bottom" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingBottomDp = it) }
+            "padding-left" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingLeftDp = it) }
         }
     }
     return style

@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -149,5 +150,40 @@ class NativeHtmlTableTest {
         assertEquals(0xFF112233.toInt(), fromRowStyle.argb)
         val cellAttrBeatsRowStyle = htmlTableCellBackground(null, "#00ff00", null, header = false, rowStyleRaw = "background-color: #112233")
         assertEquals(0xFF00FF00.toInt(), cellAttrBeatsRowStyle.argb)
+    }
+
+    @Test
+    fun parsesTableCellPaddingStyles() {
+        val shorthand = parseHtmlStyleAttribute("padding: 4px 8px 10px 12px")
+        assertEquals(4f, shorthand.paddingTopDp!!, 0.01f)
+        assertEquals(8f, shorthand.paddingRightDp!!, 0.01f)
+        assertEquals(10f, shorthand.paddingBottomDp!!, 0.01f)
+        assertEquals(12f, shorthand.paddingLeftDp!!, 0.01f)
+        val two = parseHtmlStyleAttribute("padding: 6px 10px")
+        assertEquals(6f, two.paddingTopDp!!, 0.01f)
+        assertEquals(10f, two.paddingRightDp!!, 0.01f)
+        assertEquals(6f, two.paddingBottomDp!!, 0.01f)
+        assertEquals(10f, two.paddingLeftDp!!, 0.01f)
+        val three = parseHtmlStyleAttribute("padding: 1px 2px 3px")
+        assertEquals(1f, three.paddingTopDp!!, 0.01f)
+        assertEquals(2f, three.paddingRightDp!!, 0.01f)
+        assertEquals(3f, three.paddingBottomDp!!, 0.01f)
+        assertEquals(2f, three.paddingLeftDp!!, 0.01f)
+        val override = parseHtmlStyleAttribute("padding: 4px; padding-left: 12px; padding-bottom: 0")
+        assertEquals(4f, override.paddingTopDp!!, 0.01f)
+        assertEquals(4f, override.paddingRightDp!!, 0.01f)
+        assertEquals(0f, override.paddingBottomDp!!, 0.01f)
+        assertEquals(12f, override.paddingLeftDp!!, 0.01f)
+        val invalid = parseHtmlStyleAttribute("padding: 4px bad; padding: 10%")
+        assertNull(invalid.paddingTopDp)
+        assertEquals(48f, parseHtmlStyleAttribute("padding-top: 100px").paddingTopDp!!, 0.01f)
+        assertEquals(8f, parseHtmlStyleAttribute("padding-top: 6pt").paddingTopDp!!, 0.01f)
+        val defaults = htmlTableCellPadding(null)
+        assertEquals(HtmlTableCellPadding(6f, 8f, 6f, 8f), defaults)
+        val cell = htmlTableCellPadding("padding: 4px 10px; padding-right: 2px")
+        assertEquals(4f, cell.topDp, 0.01f)
+        assertEquals(2f, cell.rightDp, 0.01f)
+        assertEquals(4f, cell.bottomDp, 0.01f)
+        assertEquals(10f, cell.leftDp, 0.01f)
     }
 }
