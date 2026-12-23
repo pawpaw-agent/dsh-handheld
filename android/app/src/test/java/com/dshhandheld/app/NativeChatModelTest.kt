@@ -531,4 +531,22 @@ class NativeChatModelTest {
         acc.applyLive(rec("job/settled", 3, 120, JSONObject().put("jobId", "j1")))
         assertEquals(1, acc.state().backgroundJobs)
     }
+
+    @Test
+    fun formatsExactTokenCountsAndCacheHitPercent() {
+        assertEquals("0", formatExactTokenCount(0))
+        assertEquals("0", formatExactTokenCount(-5))
+        assertEquals("999", formatExactTokenCount(999))
+        assertEquals("1,000", formatExactTokenCount(1000))
+        assertEquals("12,345", formatExactTokenCount(12345))
+        assertEquals("123,456", formatExactTokenCount(123456))
+        assertEquals("1,234,567", formatExactTokenCount(1234567))
+        assertEquals("33.3%", formatCacheHitPercent(1, 3))
+        assertEquals("100.0%", formatCacheHitPercent(2, 2))
+        assertEquals("100.0%", formatCacheHitPercent(10, 5))
+        assertEquals("0.0%", formatCacheHitPercent(0, 5))
+        assertNull(formatCacheHitPercent(-1, 5))
+        assertNull(formatCacheHitPercent(0, 0))
+        assertNull(formatCacheHitPercent(5, -2))
+    }
 }

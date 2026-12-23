@@ -69,6 +69,11 @@ internal data class ChatRow(
     // 助手消息尾部的用量（Turn 尾操作行显示「用量 N tok」）
     val usageTotal: Long? = null,
     val usageOutput: Long? = null,
+    val usageInput: Long? = null,
+    val usageCacheRead: Long? = null,
+    val usageCacheWrite: Long? = null,
+    val usageReasoning: Long? = null,
+    val usageRoute: String = "",
     // 持久用户消息 id（用于对账 inbox next-step 待插话消息，避免 durable 到达后重复显示）
     val messageId: String = "",
     // slash 指令生命周期（command/run ↔ command/done 按 commandId 配对）
@@ -273,6 +278,29 @@ internal fun formatRunDuration(ms: Long): String {
     if (total >= 60L) parts += "${minutes}分"
     parts += "${seconds}秒"
     return parts.joinToString("")
+}
+
+/** 精确 token：每三位加逗号（与 web formatExactTokens 一致；负数按 0）。 */
+internal fun formatExactTokenCount(value: Long): String {
+    val digits = value.coerceAtLeast(0L).toString()
+    if (digits.length <= 3) return digits
+    val out = StringBuilder(digits.length + digits.length / 3)
+    val first = digits.length % 3
+    if (first > 0) out.append(digits, 0, first)
+    var i = first
+    while (i < digits.length) {
+        if (out.isNotEmpty()) out.append(',')
+        out.append(digits, i, i + 3)
+        i += 3
+    }
+    return out.toString()
+}
+
+/** 缓存命中率（1 位小数，近似 web formatCacheHitPercent）；promptTokens<=0 或 cacheRead 非法时返回 null。 */
+internal fun formatCacheHitPercent(cacheReadTokens: Long, promptTokens: Long): String? {
+    if (cacheReadTokens < 0L || promptTokens <= 0L) return null
+    val pct = cacheReadTokens.coerceAtMost(promptTokens) * 100.0 / promptTokens
+    return String.format(Locale.US, "%.1f%%", pct)
 }
 
 /** 紧凑 token：517 / 12.2K / 121K / 1.2M（与 web token-format 一致）。 */
@@ -670,6 +698,12 @@ internal data class ChatTurnTail(
     val anchorRowKey: String,
     val text: String = "",
     val usageTotal: Long? = null,
+    val usageInput: Long? = null,
+    val usageOutput: Long? = null,
+    val usageCacheRead: Long? = null,
+    val usageCacheWrite: Long? = null,
+    val usageReasoning: Long? = null,
+    val usageRoute: String = "",
     val time: Long = 0L,
     val branchable: Boolean = false,
     /** 按 Turn 分支的 session/fork atSeq（turn/end 事件 seq）。 */
@@ -707,6 +741,12 @@ internal fun deriveTurnTails(rows: List<ChatRow>): Map<String, ChatTurnTail> {
             anchorRowKey = anchor.key,
             text = finalAnswer?.text.orEmpty(),
             usageTotal = finalAnswer?.usageTotal,
+            usageInput = finalAnswer?.usageInput,
+            usageOutput = finalAnswer?.usageOutput,
+            usageCacheRead = finalAnswer?.usageCacheRead,
+            usageCacheWrite = finalAnswer?.usageCacheWrite,
+            usageReasoning = finalAnswer?.usageReasoning,
+            usageRoute = finalAnswer?.usageRoute.orEmpty(),
             time = finalAnswer?.time ?: header?.turnEndTime?.takeIf { it > 0L } ?: anchor.time,
             branchable = branchable,
             branchSeq = endSeq,
@@ -1430,6 +1470,15 @@ internal class ChatAccumulator {
         val usageCacheRead = usage?.optLong("cacheReadTokens", 0L) ?: 0L
         val usageCacheWrite = usage?.optLong("cacheWriteTokens", 0L) ?: 0L
         val usageTotal = usage?.optLong("totalTokens", usageInput + usageOutput + usageCacheRead + usageCacheWrite) ?: (usageInput + usageOutput + usageCacheRead + usageCacheWrite)
+        val usageInputOpt = if (usage?.has("inputTokens") == true) usage.optLong("inputTokens", 0L) else null
+        val usageOutputOpt = if (usage?.has("outputTokens") == true) usage.optLong("outputTokens", 0L) else null
+        val usageCacheReadOpt = if (usage?.has("cacheReadTokens") == true) usage.optLong("cacheReadTokens", 0L) else null
+        val usageCacheWriteOpt = if (usage?.has("cacheWriteTokens") == true) usage.optLong("cacheWriteTokens", 0L) else null
+        val usageReasoningOpt = if (usage?.has("reasoningTokens") == true) usage.optLong("reasoningTokens", 0L) else null
+        val messageSource = data.optJSONObject("message")?.optJSONObject("source")
+        val routeProvider = messageSource?.optString("provider", "").orEmpty().trim()
+        val routeModel = messageSource?.optString("model", "").orEmpty().trim()
+        val usageRoute = if (routeProvider.isNotEmpty() && routeModel.isNotEmpty()) routeProvider + " / " + routeModel else routeModel
         val counts = live || !hasProjectionTurns
         val countsTokens = live || !hasProjectionTokens
         if (counts) stats = stats.copy(steps = stats.steps + 1)
@@ -1450,7 +1499,7 @@ internal class ChatAccumulator {
             appendRow(ChatRow(key = "$seq:r", seq = seq, kind = ChatRowKind.Reasoning, time = time, turn = turn, step = step, text = parsed.reasoning))
         }
         if (parsed.text.isNotEmpty() || parsed.images.isNotEmpty()) {
-            appendRow(ChatRow(key = "$seq:a", seq = seq, kind = ChatRowKind.Assistant, time = time, turn = turn, step = step, text = parsed.text, images = parsed.images, usageTotal = usageTotal, usageOutput = usageOutput, messageId = data.optJSONObject("message")?.optString("id").orEmpty()))
+            appendRow(ChatRow(key = "$seq:a", seq = seq, kind = ChatRowKind.Assistant, time = time, turn = turn, step = step, text = parsed.text, images = parsed.images, usageTotal = usageTotal, usageOutput = usageOutput, usageInput = usageInputOpt, usageCacheRead = usageCacheReadOpt, usageCacheWrite = usageCacheWriteOpt, usageReasoning = usageReasoningOpt, usageRoute = usageRoute, messageId = data.optJSONObject("message")?.optString("id").orEmpty()))
         }
         if (live) clearStreamingFor(turn, step)
     }

@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -633,6 +634,7 @@ internal fun ChatTurnActionsRow(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
+    var usageOpen by remember(tail.anchorRowKey) { mutableStateOf(false) }
     Row(modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
         ChatCopyIconButton(text = tail.text, onCopy = onCopy, size = 28.dp, iconSize = 15.dp)
         MobIconButton(
@@ -675,14 +677,71 @@ internal fun ChatTurnActionsRow(
         if (tail.usageTotal != null || clock.isNotBlank()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 6.dp)) {
                 if (tail.usageTotal != null) {
-                    Icon(painterResource(R.drawable.lucide_ic_database), null, tint = p.textTertiary, modifier = Modifier.size(13.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("用量 ${formatTokenCount(tail.usageTotal)} tok", color = p.textTertiary, fontSize = 11.5.sp, maxLines = 1)
+                    Row(
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { usageOpen = true }.padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(painterResource(R.drawable.lucide_ic_database), null, tint = p.textTertiary, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("用量 ${formatTokenCount(tail.usageTotal)} tok", color = p.textTertiary, fontSize = 11.5.sp, maxLines = 1)
+                    }
                     Spacer(Modifier.width(8.dp))
                 }
                 if (clock.isNotBlank()) Text(clock, color = p.textTertiary, fontSize = 11.5.sp, maxLines = 1)
             }
         }
+    }
+    if (usageOpen) ChatTurnUsageDialog(tail = tail, onDismiss = { usageOpen = false })
+}
+
+/** Turn 用量明细弹窗（对齐 web TurnUsagePanel：总计/路由/未缓存输入/缓存读取/缓存写入/输出与缓存命中）。 */
+@Composable
+private fun ChatTurnUsageDialog(tail: ChatTurnTail, onDismiss: () -> Unit) {
+    val p = LocalDshPalette.current
+    val total = tail.usageTotal ?: 0L
+    val prompt = if (tail.usageOutput != null) (total - tail.usageOutput).coerceAtLeast(0L) else 0L
+    val cacheHit = tail.usageCacheRead?.let { formatCacheHitPercent(it, prompt) }
+    ChatFadeDialog(visible = true, onDismissRequest = onDismiss) {
+        Box(
+            Modifier.fillMaxSize().background(p.scrim).clickable(onClick = onDismiss).padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().widthIn(max = 380.dp).clip(RoundedCornerShape(18.dp))
+                    .background(p.layer2).border(0.5.dp, p.borderL2, RoundedCornerShape(18.dp))
+                    .clickable(onClick = {}).padding(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.lucide_ic_database), null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("本轮用量", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(formatExactTokenCount(total) + " tok", color = p.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL2))
+                Spacer(Modifier.height(6.dp))
+                if (tail.usageRoute.isNotBlank()) ChatUsageRow("提供方 / 模型", tail.usageRoute)
+                if (cacheHit != null) ChatUsageRow("缓存命中", cacheHit)
+                tail.usageInput?.let { ChatUsageRow("未缓存输入", formatExactTokenCount(it) + " tok") }
+                tail.usageCacheRead?.let { ChatUsageRow("缓存读取", formatExactTokenCount(it) + " tok") }
+                tail.usageCacheWrite?.takeIf { it != 0L }?.let { ChatUsageRow("缓存写入", formatExactTokenCount(it) + " tok") }
+                tail.usageOutput?.let { output ->
+                    val suffix = tail.usageReasoning?.let { "（其中推理 " + formatExactTokenCount(it) + " tok）" }.orEmpty()
+                    ChatUsageRow("输出", formatExactTokenCount(output) + " tok" + suffix)
+                }
+                Spacer(Modifier.height(10.dp))
+                MobButton("关闭", onClick = onDismiss, primary = false, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatUsageRow(label: String, value: String) {
+    val p = LocalDshPalette.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = p.textTertiary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text(value, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, modifier = Modifier.weight(1.4f))
     }
 }
 
