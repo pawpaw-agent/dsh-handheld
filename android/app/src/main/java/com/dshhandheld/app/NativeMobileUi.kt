@@ -407,9 +407,12 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             if (permissionChoice.isBlank()) permissionChoice = bootstrap.defaultPermission
             if (presetChoice.isBlank()) presetChoice = bootstrap.defaultPreset
             workspaceChoice = workspaceChoice?.let { old -> workspaces.firstOrNull { it.workspaceId == old.workspaceId } } ?: workspaces.firstOrNull()
+            loading = false
+        } catch (ce: CancellationException) {
+            // 刷新/离开组合时 Compose 会取消当前协程；取消不是加载失败，交给新的 LaunchedEffect 继续。
+            throw ce
         } catch (t: Throwable) {
             loadError = t.message ?: t.javaClass.simpleName
-        } finally {
             loading = false
         }
     }
@@ -668,6 +671,8 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                 }
                 showToast("已切换模型：${choice.name}${if (choice.effortLabel.isNotBlank() || choice.effort.isNotBlank()) " · ${choice.effortLabel.ifBlank { choice.effort }}" else ""}")
                 refresh()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 showToast("切换模型失败：${t.message ?: "未知错误"}")
             }
@@ -683,6 +688,8 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                 }
                 showToast("权限已切换：${mobilePermissionLabel(value, bootstrap.permissionOptions)}")
                 refresh()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 showToast("切换权限失败（会话可能尚未激活）：${t.message ?: "未知错误"}")
             }
@@ -1259,9 +1266,11 @@ private fun MobileHeroScreen(
                 pickedImage = null
                 pickedFile = null
                 onCreated(item)
+                sending = false
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 error = t.message ?: t.javaClass.simpleName
-            } finally {
                 sending = false
             }
         }
