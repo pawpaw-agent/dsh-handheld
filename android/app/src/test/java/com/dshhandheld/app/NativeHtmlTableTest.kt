@@ -306,6 +306,21 @@ class NativeHtmlTableTest {
     }
 
     @Test
+    fun blockBorderDefaultsToZeroAndMapsStyle() {
+        val plain = htmlBlockBorder(parseHtmlStyleAttribute(""))
+        assertTrue(plain.isUniform())
+        assertEquals(0f, plain.top())
+        val styled = htmlBlockBorder(parseHtmlStyleAttribute("border: 2px dashed #ff0000; border-left-style: dotted; border-width: 2px 2px 3px 2px"))
+        assertEquals(2f, styled.top())
+        assertEquals(2f, styled.right())
+        assertEquals(3f, styled.bottom())
+        assertEquals("dotted", styled.leftStyle())
+        assertEquals("dashed", styled.topStyle())
+        assertEquals(0xFFFF0000.toInt(), styled.uniformColor())
+        assertFalse(styled.isUniform())
+    }
+
+    @Test
     fun parsesCaptionAlignment() {
         assertEquals(HtmlCaptionAlign.Center, htmlCaptionAlign(null, null))
         assertEquals(HtmlCaptionAlign.Center, htmlCaptionAlign("", ""))
