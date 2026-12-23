@@ -1806,6 +1806,8 @@ internal fun NativeMobileChatScreen(
                     onPickFile = pickFile,
                     onClearImage = { pickedImage = null },
                     onClearFile = { pickedFile = null },
+                    onPasteImage = { pickedImage = it },
+                    onPasteImageError = { onToast(it) },
                     modelLabel = modelLabel,
                     modelBadge = modelBadge,
                     onModelClick = onModelClick,
