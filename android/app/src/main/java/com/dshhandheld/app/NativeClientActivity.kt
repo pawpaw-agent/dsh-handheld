@@ -232,6 +232,10 @@ class NativeClientActivity : ComponentActivity() {
     fun setPluginBundleEnabled(packageName: String, enabled: Boolean): String =
         rpcEnvelopeRaw("pluginManager/setBundleEnabled", JSONObject().put("name", packageName).put("enabled", enabled).toString())
 
+    /** 原生插件页：读取插件包长说明（markdown/README），返回 BundleDetail envelope。 */
+    fun readPluginBundleDetail(packageName: String, language: String = "zh-CN"): String =
+        rpcEnvelopeRaw("pluginManager/readBundleDetail", JSONObject().put("name", packageName).put("language", language).toString())
+
     /** 同 [rpcRaw]，但返回完整 `result` object（可读取 `ok:false,error.details`，如归档活动检查）。 */
     fun rpcEnvelopeRaw(method: String, argsJson: String): String = authed { it.rpcEnvelope(method, argsJson) }
 

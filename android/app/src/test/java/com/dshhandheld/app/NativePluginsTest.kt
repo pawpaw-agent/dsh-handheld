@@ -141,4 +141,28 @@ class NativePluginsTest {
         assertTrue(empty.ok)
         assertTrue(empty.bundles.isEmpty())
     }
+
+    @Test
+    fun parsesBundleDetailOutcomes() {
+        val found = parsePluginBundleDetailEnvelope("""{"ok":true,"value":{"status":"found","origin":"locale","path":"docs/zh.md","markdown":"# 标题\n说明"}}""")
+        assertTrue(found.ok)
+        assertEquals("found", found.status)
+        assertEquals("locale", found.origin)
+        assertEquals("docs/zh.md", found.path)
+        assertEquals("# 标题\n说明", found.markdown)
+        val none = parsePluginBundleDetailEnvelope("""{"ok":true,"value":{"status":"none"}}""")
+        assertTrue(none.ok)
+        assertEquals("none", none.status)
+        assertEquals("", none.markdown)
+        val unknown = parsePluginBundleDetailEnvelope("""{"ok":true,"value":{"status":"weird"}}""")
+        assertFalse(unknown.ok)
+        assertEquals("invalid", unknown.errorCode)
+        val err = parsePluginBundleDetailEnvelope("""{"ok":false,"error":{"code":"plugin-manager/unknown-bundle","message":"没有该插件包"}}""")
+        assertFalse(err.ok)
+        assertEquals("plugin-manager/unknown-bundle", err.errorCode)
+        assertEquals("没有该插件包", err.errorMessage)
+        assertEquals("invalid", parsePluginBundleDetailEnvelope("x").errorCode)
+        assertEquals("invalid", parsePluginBundleDetailEnvelope("""{"ok":true}""").errorCode)
+        assertEquals("empty", parsePluginBundleDetailEnvelope(null).errorCode)
+    }
 }
