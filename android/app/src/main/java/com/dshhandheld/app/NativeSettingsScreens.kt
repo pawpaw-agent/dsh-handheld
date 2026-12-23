@@ -4321,7 +4321,7 @@ private fun GeneralPage(
 }
 
 @Composable
-private fun AppLicensesDialog(onDismiss: () -> Unit) {
+internal fun AppLicensesDialog(onDismiss: () -> Unit) {
     val p = LocalDshPalette.current
     val context = LocalContext.current
     var selected by remember { mutableStateOf<AppLicenseInfo?>(null) }

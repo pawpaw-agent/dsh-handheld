@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -285,6 +286,8 @@ internal fun NativeSessionDrawer(
     // ── 弹层 / 模态 / toast 状态 ─────────────────────────────────────────
     var viewOptionsOpen by remember { mutableStateOf(false) }
     var menuSessionId by remember { mutableStateOf<String?>(null) }
+    var morePanelOpen by remember { mutableStateOf(false) }
+    var moreLicensesOpen by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DrawerRenameTarget?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var renameBusy by remember { mutableStateOf(false) }
@@ -1255,9 +1258,9 @@ internal fun NativeSessionDrawer(
                         DrawerPanelRow(
                             iconRes = R.drawable.lucide_ic_grid,
                             label = "更多",
-                            active = false,
+                            active = morePanelOpen,
                             trailingPin = false,
-                            onClick = { showMessage("更多面板暂未开放") },
+                            onClick = { morePanelOpen = true },
                         )
                     }
 
@@ -1555,7 +1558,39 @@ internal fun NativeSessionDrawer(
             }
         }
 
-    LaunchedEffect(addWorkspaceBrowse, addWorkspaceBrowsePath, addWorkspaceBrowseReload) {
+
+        if (morePanelOpen) {
+            val version = remember(context) {
+                appVersionLabel(
+                    runCatching {
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                    }.getOrNull(),
+                )
+            }
+            DrawerMoreDialog(
+                version = version,
+                onRefresh = {
+                    morePanelOpen = false
+                    onSessionsChanged()
+                },
+                onSearch = {
+                    morePanelOpen = false
+                    viewOptionsOpen = false
+                    searchExpanded = true
+                    searchQuery = ""
+                },
+                onLicenses = {
+                    morePanelOpen = false
+                    moreLicensesOpen = true
+                },
+                onDismiss = { morePanelOpen = false },
+            )
+        }
+        if (moreLicensesOpen) {
+            AppLicensesDialog(onDismiss = { moreLicensesOpen = false })
+        }
+
+        LaunchedEffect(addWorkspaceBrowse, addWorkspaceBrowsePath, addWorkspaceBrowseReload) {
         if (!addWorkspaceBrowse) return@LaunchedEffect
         addWorkspaceBrowseLoading = true
         addWorkspaceBrowseError = null
@@ -2404,6 +2439,34 @@ private fun DrawerWorkspaceRow(
                     }
                 }
             }
+        }
+    }
+}
+
+
+@Composable
+private fun DrawerMoreDialog(
+    version: String,
+    onRefresh: () -> Unit,
+    onSearch: () -> Unit,
+    onLicenses: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2)
+                .border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Text("更多", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(2.dp))
+            Text("DSH Handheld · v" + version, color = p.textTertiary, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            DrawerMenuRow(label = "刷新会话列表", iconRes = R.drawable.lucide_ic_refresh_cw, onClick = onRefresh)
+            DrawerMenuRow(label = "搜索会话", iconRes = R.drawable.lucide_ic_search, onClick = onSearch)
+            DrawerMenuRow(label = "开源许可", iconRes = R.drawable.lucide_ic_file_text, onClick = onLicenses)
+            Spacer(Modifier.height(8.dp))
+            MobButton("关闭", onClick = onDismiss, primary = false, modifier = Modifier.fillMaxWidth())
         }
     }
 }
