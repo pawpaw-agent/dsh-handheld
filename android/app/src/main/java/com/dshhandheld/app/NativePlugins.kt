@@ -228,11 +228,16 @@ internal fun parsePluginBundleListEnvelope(raw: String?): PluginBundleListOutcom
     return PluginBundleListOutcome(ok = true, bundles = result)
 }
 
-/** 插件包搜索：大小写不敏感匹配标题/包名/说明，空白查询返回全部。 */
+/** 插件包在 GUI 列表中的默认可见性：listedByDefault，或已安装/已启用（对齐 Web 对 selected/profile-installed 的保留）。 */
+internal fun isPluginBundleVisible(bundle: NativePluginBundle): Boolean =
+    bundle.listedByDefault || bundle.installed || bundle.enabled
+
+/** 插件包搜索：先按可见性过滤，再大小写不敏感匹配标题/包名/说明，空白查询返回全部可见项。 */
 internal fun filterPluginBundles(bundles: List<NativePluginBundle>, query: String): List<NativePluginBundle> {
+    val visible = bundles.filter(::isPluginBundleVisible)
     val needle = query.trim().lowercase()
-    if (needle.isEmpty()) return bundles
-    return bundles.filter { bundle ->
+    if (needle.isEmpty()) return visible
+    return visible.filter { bundle ->
         bundle.title.lowercase().contains(needle) ||
             bundle.name.lowercase().contains(needle) ||
             bundle.description.lowercase().contains(needle)

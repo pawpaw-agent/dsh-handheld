@@ -259,4 +259,22 @@ class NativePluginsTest {
         assertEquals("该包不是插件包。", pluginInspectProblemLabel("not-a-bundle"))
         assertEquals("无法安装该规格。", pluginInspectProblemLabel("other"))
     }
+
+    @Test
+    fun filtersPluginBundlesByVisibility() {
+        val outcome = parsePluginBundleListEnvelope("""{"ok":true,"value":[
+          {"name":"hidden","listedByDefault":false,"installed":false,"enabled":false},
+          {"name":"installed","listedByDefault":false,"installed":true,"enabled":false},
+          {"name":"enabled","listedByDefault":false,"installed":false,"enabled":true},
+          {"name":"listed","listedByDefault":true,"installed":false,"enabled":false}
+        ]}""")
+        assertTrue(outcome.ok)
+        assertEquals(4, outcome.bundles.size)
+        assertEquals(listOf("installed", "enabled", "listed"), filterPluginBundles(outcome.bundles, "").map { it.name })
+        assertTrue(isPluginBundleVisible(outcome.bundles[0]).not())
+        assertTrue(isPluginBundleVisible(outcome.bundles[1]))
+        assertTrue(filterPluginBundles(outcome.bundles, "hidden").isEmpty())
+        assertEquals(listOf("installed"), filterPluginBundles(outcome.bundles, "INSTALLED").map { it.name })
+        assertEquals(listOf("listed"), filterPluginBundles(outcome.bundles, "listed").map { it.name })
+    }
 }
