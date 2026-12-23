@@ -17,7 +17,11 @@ internal data class ToolDiff(
 
 internal enum class ToolDiffLineKind { Context, Add, Remove }
 
-internal data class ToolDiffLine(val kind: ToolDiffLineKind, val text: String)
+internal data class ToolDiffLine(
+    val kind: ToolDiffLineKind,
+    val text: String,
+    val wordRanges: List<IntRange> = emptyList(),
+)
 
 internal data class ToolDiffStats(val added: Int, val removed: Int)
 
@@ -137,6 +141,31 @@ internal fun visibleToolDiffRows(rows: List<ToolDiffLine>, expanded: Boolean): L
 
 internal fun hiddenToolDiffRowCount(rows: List<ToolDiffLine>, expanded: Boolean): Int =
     rows.size - visibleToolDiffRows(rows, expanded).size
+
+/** 在行级 diff 基础上为连续删除/新增块逐行配对，计算词级变更区间（复用 wordDiffRanges）。 */
+internal fun toolDiffStyledRows(oldText: String?, newText: String): List<ToolDiffLine> {
+    val rows = toolDiffRows(oldText, newText)
+    if (rows.isEmpty()) return rows
+    val out = rows.toMutableList()
+    var i = 0
+    while (i < rows.size) {
+        if (rows[i].kind == ToolDiffLineKind.Context) {
+            i++
+            continue
+        }
+        val start = i
+        while (i < rows.size && rows[i].kind != ToolDiffLineKind.Context) i++
+        val removes = (start until i).filter { rows[it].kind == ToolDiffLineKind.Remove }
+        val adds = (start until i).filter { rows[it].kind == ToolDiffLineKind.Add }
+        val pairs = minOf(removes.size, adds.size)
+        for (k in 0 until pairs) {
+            val (oldRanges, newRanges) = wordDiffRanges(rows[removes[k]].text, rows[adds[k]].text)
+            out[removes[k]] = out[removes[k]].copy(wordRanges = oldRanges)
+            out[adds[k]] = out[adds[k]].copy(wordRanges = newRanges)
+        }
+    }
+    return out
+}
 
 internal fun toolDiffStats(rows: List<ToolDiffLine>): ToolDiffStats = ToolDiffStats(
     added = rows.count { it.kind == ToolDiffLineKind.Add },
