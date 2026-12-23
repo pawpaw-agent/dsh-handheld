@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -1590,6 +1591,7 @@ private fun NativeFilePreviewContent(
     var autoRefresh by remember(path) { mutableStateOf(true) }
     var findOpen by remember(path) { mutableStateOf(false) }
     var findQuery by remember(path) { mutableStateOf("") }
+    var findTarget by remember(path) { mutableIntStateOf(-1) }
     var markdownLightbox by remember(path) { mutableStateOf<MarkdownLightboxImage?>(null) }
     var officeFontNotice by remember(path) { mutableStateOf<List<String>?>(null) }
     val imageContext = remember(activity, sessionId, path) {
@@ -1757,10 +1759,14 @@ private fun NativeFilePreviewContent(
 
     val findSupported = (renderer == FileRenderer.CODE || renderer == FileRenderer.TEXT) && state is PreviewState.Text
     val findText = (state as? PreviewState.Text)?.text.orEmpty()
+    val findMatches = remember(findText, findQuery) { previewFindLineIndices(findText, findQuery) }
+    val findEffectiveTarget = if (findMatches.isEmpty()) -1 else findTarget.coerceIn(0, findMatches.lastIndex)
+    val findScrollLine = if (findEffectiveTarget >= 0) findMatches[findEffectiveTarget] else -1
     LaunchedEffect(renderer, path) {
         if (renderer != FileRenderer.CODE && renderer != FileRenderer.TEXT) {
             findOpen = false
             findQuery = ""
+            findTarget = -1
         }
     }
     Box(modifier.fillMaxSize().background(p.bgBase).testTag("native-file-preview")) {
@@ -1775,16 +1781,33 @@ private fun NativeFilePreviewContent(
                 findEnabled = findSupported,
                 onFind = {
                     findOpen = !findOpen
-                    if (!findOpen) findQuery = ""
+                    if (!findOpen) {
+                        findQuery = ""
+                        findTarget = -1
+                    }
                 },
             )
             FilesHairline(p.borderL2)
             if (findOpen && findSupported) {
                 PreviewFindBar(
                     query = findQuery,
-                    matchCount = if (findQuery.isBlank()) -1 else previewFindMatchCount(findText, findQuery),
-                    onQueryChange = { findQuery = it.take(200) },
-                    onClose = { findOpen = false; findQuery = "" },
+                    position = findEffectiveTarget,
+                    total = findMatches.size,
+                    onQueryChange = {
+                        findQuery = it.take(200)
+                        findTarget = 0
+                    },
+                    onPrev = {
+                        if (findMatches.isNotEmpty()) {
+                            findTarget = (findEffectiveTarget - 1 + findMatches.size) % findMatches.size
+                        }
+                    },
+                    onNext = {
+                        if (findMatches.isNotEmpty()) {
+                            findTarget = (findEffectiveTarget + 1) % findMatches.size
+                        }
+                    },
+                    onClose = { findOpen = false; findQuery = ""; findTarget = -1 },
                 )
                 FilesHairline(p.borderL2)
             }
@@ -1818,6 +1841,7 @@ private fun NativeFilePreviewContent(
                             onLoadMore = onLoadMore,
                             wrap = wrap,
                             findQuery = if (findOpen && findSupported) findQuery else "",
+                            findScrollLine = if (findOpen && findSupported) findScrollLine else -1,
                         )
                         FileRenderer.MARKDOWN -> MarkdownPreviewBody(
                             text = s.text,
@@ -1849,6 +1873,7 @@ private fun NativeFilePreviewContent(
                             code = false,
                             onLoadMore = onLoadMore,
                             findQuery = if (findOpen && findSupported) findQuery else "",
+                            findScrollLine = if (findOpen && findSupported) findScrollLine else -1,
                         )
                     }
                 }
@@ -1924,13 +1949,16 @@ private fun PreviewHeader(
 @Composable
 private fun PreviewFindBar(
     query: String,
-    matchCount: Int,
+    position: Int,
+    total: Int,
     onQueryChange: (String) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
     onClose: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(
@@ -1951,15 +1979,23 @@ private fun PreviewFindBar(
                 }
             },
         )
-        if (matchCount >= 0) {
-            Spacer(Modifier.width(8.dp))
+        if (query.isNotBlank()) {
+            Spacer(Modifier.width(6.dp))
             Text(
-                if (matchCount == 0) "无匹配" else matchCount.toString() + " 处匹配",
-                color = if (matchCount == 0) p.error else p.textSecondary,
+                when {
+                    total == 0 -> "无匹配"
+                    position >= 0 -> (position + 1).toString() + "/" + total + " 行"
+                    else -> total.toString() + " 行"
+                },
+                color = if (total == 0) p.error else p.textSecondary,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
                 maxLines = 1,
             )
+            if (total > 0) {
+                FilesIconAction(R.drawable.lucide_ic_chevron_up, "上一处", onPrev, iconSize = 18.dp)
+                FilesIconAction(R.drawable.lucide_ic_chevron_down, "下一处", onNext, iconSize = 18.dp)
+            }
         }
         FilesIconAction(R.drawable.lucide_ic_x, "关闭查找", onClose, iconSize = 18.dp)
     }
@@ -2083,10 +2119,23 @@ private fun PreviewSwitchRow(label: String, subtitle: String, checked: Boolean, 
 }
 
 @Composable
-private fun TextPreviewBody(state: PreviewState.Text, code: Boolean, onLoadMore: () -> Unit, findQuery: String = "") {
+private fun TextPreviewBody(
+    state: PreviewState.Text,
+    code: Boolean,
+    onLoadMore: () -> Unit,
+    findQuery: String = "",
+    findScrollLine: Int = -1,
+) {
     val p = LocalDshPalette.current
     val vertical = rememberScrollState()
     val horizontal = rememberScrollState()
+    val density = LocalDensity.current
+    val lineHeightPx = with(density) { (if (code) 20.sp else 23.sp).toPx() }
+    LaunchedEffect(findQuery, findScrollLine, state.text) {
+        if (findQuery.isNotBlank() && findScrollLine >= 0) {
+            vertical.animateScrollTo((findScrollLine * lineHeightPx).toInt().coerceIn(0, vertical.maxValue))
+        }
+    }
     val findHighlight = p.accent.copy(alpha = 0.28f)
     val shownText = remember(state.text, findQuery, findHighlight) {
         if (findQuery.isBlank()) {

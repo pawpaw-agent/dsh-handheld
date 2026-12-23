@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -167,11 +168,16 @@ internal fun CodePreviewBody(
     onLoadMore: () -> Unit,
     wrap: Boolean,
     findQuery: String = "",
+    findScrollLine: Int = -1,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
     val highlighted = rememberCodeHighlights(text, syntax, p.dark)
     val lines = remember(highlighted) { splitHighlightedLines(highlighted) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(findScrollLine, lines.size) {
+        if (findScrollLine in lines.indices) listState.animateScrollToItem(findScrollLine)
+    }
     val digits = lines.size.toString().length.coerceAtLeast(1)
     val gutterWidth = (digits * 8 + 16).dp
     val codeStyle = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 20.sp, color = p.textPrimary)
@@ -201,6 +207,7 @@ internal fun CodePreviewBody(
                     codeStyle = codeStyle,
                     wrap = true,
                     findQuery = findQuery,
+                    state = listState,
                     eof = eof,
                     loadingMore = loadingMore,
                     moreError = moreError,
@@ -220,6 +227,7 @@ internal fun CodePreviewBody(
                         codeStyle = codeStyle,
                         wrap = false,
                         findQuery = findQuery,
+                        state = listState,
                         eof = eof,
                         loadingMore = loadingMore,
                         moreError = moreError,
@@ -240,6 +248,7 @@ private fun CodeLinesList(
     codeStyle: TextStyle,
     wrap: Boolean,
     findQuery: String = "",
+    state: LazyListState,
     eof: Boolean,
     loadingMore: Boolean,
     moreError: String?,
@@ -248,7 +257,7 @@ private fun CodeLinesList(
 ) {
     val p = LocalDshPalette.current
     val findHighlight = p.accent.copy(alpha = 0.28f)
-    LazyColumn(modifier = modifier, contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp)) {
+    LazyColumn(state = state, modifier = modifier, contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp)) {
         itemsIndexed(lines) { index, line ->
             val shownLine = remember(line, findQuery, findHighlight) {
                 if (findQuery.isBlank()) {

@@ -14,4 +14,12 @@ internal fun previewFindRanges(text: String, query: String): List<IntRange> {
     return ranges
 }
 
+/** 含匹配的行下标（0 起，按行顺序）；用于逐行高亮跳转与 x/N 行位置显示。 */
+internal fun previewFindLineIndices(text: String, query: String): List<Int> {
+    if (query.isEmpty() || query.isBlank() || text.isEmpty()) return emptyList()
+    return text.lines().mapIndexedNotNull { index, line ->
+        if (previewFindRanges(line, query).isNotEmpty()) index else null
+    }
+}
+
 internal fun previewFindMatchCount(text: String, query: String): Int = previewFindRanges(text, query).size

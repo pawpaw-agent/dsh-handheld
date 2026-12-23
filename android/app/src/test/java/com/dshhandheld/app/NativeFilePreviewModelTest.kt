@@ -144,4 +144,14 @@ class NativeFilePreviewModelTest {
         assertEquals(3, previewFindMatchCount("aA a", "a"))
         assertEquals(0, previewFindMatchCount("abc", ""))
     }
+
+    @Test
+    fun findsPreviewLineIndicesForNavigation() {
+        assertEquals(emptyList<Int>(), previewFindLineIndices("", "a"))
+        assertEquals(emptyList<Int>(), previewFindLineIndices("a\nb", ""))
+        assertEquals(listOf(0, 2), previewFindLineIndices("alpha\nbeta\nALPHA beta\na", "alpha"))
+        assertEquals(listOf(1), previewFindLineIndices("xx\n颜色\nyy", "颜色"))
+        assertEquals(emptyList<Int>(), previewFindLineIndices("abc\ndef", "xyz"))
+        assertEquals(listOf(0), previewFindLineIndices("aaaa", "aa"))
+    }
 }
