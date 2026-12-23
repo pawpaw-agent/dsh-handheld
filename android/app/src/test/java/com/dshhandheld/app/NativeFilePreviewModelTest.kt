@@ -129,6 +129,9 @@ class NativeFilePreviewModelTest {
         assertTrue(markdown.copyPath)
         assertTrue(markdown.download)
         assertFalse(markdown.wrap)
+        assertTrue(text.share)
+        assertTrue(binary.share)
+        assertTrue(markdown.share)
     }
 
     @Test

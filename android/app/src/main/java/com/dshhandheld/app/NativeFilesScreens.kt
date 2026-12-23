@@ -335,6 +335,25 @@ internal fun NativeFilesPanel(
             Toast.makeText(context, "已复制路径", Toast.LENGTH_SHORT).show()
         }.onFailure { Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show() }
     }
+    fun startShare(target: FileActionTarget) {
+        scope.launch {
+            actionBusy = true
+            try {
+                val file = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, target.path, context) }
+                val ok = withContext(Dispatchers.IO) { NativeFileStore.share(context, file, target.name) }
+                if (ok) {
+                    actionTarget = null
+                } else {
+                    Toast.makeText(context, "没有可用的分享目标", Toast.LENGTH_SHORT).show()
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Toast.makeText(context, friendlyFileError(t.message, "分享失败"), Toast.LENGTH_SHORT).show()
+            } finally {
+                actionBusy = false
+            }
+        }
+    }
     fun startCopyImage(target: FileActionTarget) {
         scope.launch {
             actionBusy = true
@@ -532,6 +551,7 @@ internal fun NativeFilesPanel(
                 onDownload = { startDownload(target) },
                 onCopyImage = { startCopyImage(target) },
                 onCopyPath = { copyFilePath(target.path); actionTarget = null },
+                onShare = { startShare(target) },
             )
         }
     }
@@ -1456,6 +1476,7 @@ private fun FileActionDialog(
     onDownload: () -> Unit,
     onCopyImage: () -> Unit,
     onCopyPath: () -> Unit,
+    onShare: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
@@ -1485,6 +1506,12 @@ private fun FileActionDialog(
                 iconRes = R.drawable.lucide_ic_link,
                 enabled = !busy,
                 onClick = onCopyPath,
+            )
+            FileActionItem(
+                label = "分享",
+                iconRes = R.drawable.lucide_ic_share,
+                enabled = !busy,
+                onClick = onShare,
             )
             if (image) {
                 FileActionItem(
@@ -1625,6 +1652,23 @@ private fun NativeFilePreviewContent(
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 Toast.makeText(context, friendlyFileError(t.message, "保存失败"), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun sharePreviewFile() {
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { downloadToCache(activity, sessionId, path, context) }
+                val ok = withContext(Dispatchers.IO) { NativeFileStore.share(context, file, displayName) }
+                if (ok) {
+                    moreOpen = false
+                } else {
+                    Toast.makeText(context, "没有可用的分享目标", Toast.LENGTH_SHORT).show()
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Toast.makeText(context, friendlyFileError(t.message, "分享失败"), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1933,6 +1977,7 @@ private fun NativeFilePreviewContent(
             onCopyText = { (state as? PreviewState.Text)?.text?.let { copyText(it) } },
             onCopyPath = { copyPreviewPath() },
             onCopyImage = { copyPreviewImage() },
+            onShare = { sharePreviewFile() },
             onOpenWith = { openPreviewWith() },
             onDownload = { downloadPreview() },
             onDismiss = { moreOpen = false },
@@ -2072,6 +2117,7 @@ private fun PreviewMoreDialog(
     onCopyText: () -> Unit,
     onCopyPath: () -> Unit,
     onCopyImage: () -> Unit,
+    onShare: () -> Unit,
     onOpenWith: () -> Unit,
     onDownload: () -> Unit,
     onDismiss: () -> Unit,
@@ -2099,6 +2145,9 @@ private fun PreviewMoreDialog(
             }
             if (caps.copyImage) {
                 PreviewOptionRow("复制图片", R.drawable.lucide_ic_copy, onClick = onCopyImage)
+            }
+            if (caps.share) {
+                PreviewOptionRow("分享", R.drawable.lucide_ic_share, onClick = onShare)
             }
             if (caps.openWith) {
                 PreviewOptionRow("用其他应用打开", R.drawable.lucide_ic_external_link, onClick = onOpenWith)
