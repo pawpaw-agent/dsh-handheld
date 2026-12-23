@@ -182,4 +182,28 @@ class NativeAgentTeamTest {
         val cyclic = listOf(node("a", "b"), node("b", "a"))
         assertEquals(listOf("b", "a"), subagentStopTargets("a", cyclic, setOf("a", "b")))
     }
+
+    @Test
+    fun filtersAgentTeamTasksBySearchQuery() {
+        fun task(id: String, subject: String, description: String = "", ownerName: String = "", ownerId: String = "", status: String = "pending") =
+            NativeAgentTeamTask(id, 1, subject, description, status, ownerId, ownerName, emptyList(), true)
+        val tasks = listOf(
+            task("t1", "整理移动端截图", "上传到文档", "Alice", "agent-a", "in_progress"),
+            task("t2", "修复构建脚本", "清理缓存", "Bob", "agent-b", "completed"),
+            task("t3", "补充测试", "", "", "agent-c", "pending"),
+        )
+        assertEquals(tasks, filterAgentTeamTasks(tasks, ""))
+        assertEquals(tasks, filterAgentTeamTasks(tasks, "  "))
+        assertEquals(listOf(tasks[0]), filterAgentTeamTasks(tasks, "截图"))
+        assertEquals(listOf(tasks[0]), filterAgentTeamTasks(tasks, "上传到文档"))
+        assertEquals(listOf(tasks[1]), filterAgentTeamTasks(tasks, "bob"))
+        assertEquals(listOf(tasks[1]), filterAgentTeamTasks(tasks, "AGENT-B"))
+        assertEquals(listOf(tasks[1]), filterAgentTeamTasks(tasks, "已完成"))
+        assertEquals(listOf(tasks[2]), filterAgentTeamTasks(tasks, "agent-c"))
+        assertEquals(listOf(tasks[0]), filterAgentTeamTasks(tasks, "进行中"))
+        assertEquals(3, filterAgentTeamTasks(tasks, "agent").size)
+        val blocked = task("t4", "等待依赖", "", "Carol", "agent-d").copy(ready = false)
+        assertEquals(listOf(blocked), filterAgentTeamTasks(listOf(blocked), "阻塞"))
+        assertTrue(filterAgentTeamTasks(tasks, "missing").isEmpty())
+    }
 }
