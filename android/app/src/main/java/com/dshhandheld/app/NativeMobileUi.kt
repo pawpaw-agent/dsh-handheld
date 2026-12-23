@@ -354,6 +354,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     var sharedDraft by remember { mutableStateOf<SharedDraftRequest?>(null) }
     var newConversationRequestId by remember { mutableStateOf<Long?>(null) }
     var openPluginsRequestId by remember { mutableStateOf<Long?>(null) }
+    var didRestoreLastSession by remember { mutableStateOf(false) }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -455,6 +456,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                     if (next != current) selectedSession = next
                 } else if (event.name == "api-session/removed" && event.args.optString(0) == current.sessionId) {
                     selectedSession = null
+                    hostApp?.clearLastSessionId()
                 }
             }
             // 新增/移除会改变 workspace 归属、archived/pinned；events/ready 表示事件流重连，可能漏过通知。
@@ -532,6 +534,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         drawerOpen = false
         rightTab = null
         jobsOpen = false
+        hostApp?.rememberLastSessionId(item.sessionId)
         markSessionRead(item.sessionId)
     }
     fun openSessionReference(sessionId: String) {
@@ -589,6 +592,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         jobsOpen = false
         rightTab = null
         picker = null
+        hostApp?.clearLastSessionId()
         newConversationRequestId = null
         hostApp?.clearNewConversationRequest(id)
     }
@@ -621,6 +625,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             jobsOpen = false
             rightTab = null
             picker = null
+            hostApp?.clearLastSessionId()
         }
     }
     LaunchedEffect(pendingNotificationSessionId, loading) {
@@ -638,6 +643,29 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         }
         pendingNotificationSessionId = null
         hostApp?.clearOpenSessionRequest(sessionId)
+    }
+    // 冷启动/回到原生页：未带通知/分享/新会话/插件直达请求时，恢复上次打开的会话；归档/删除则清空偏好回首页。
+    LaunchedEffect(loading, loadError, sessions, archivedIds, pendingNotificationSessionId, sharedDraft, newConversationRequestId, openPluginsRequestId, hostApp) {
+        if (didRestoreLastSession || loading || loadError != null) return@LaunchedEffect
+        didRestoreLastSession = true
+        val blocked = pendingNotificationSessionId != null || sharedDraft != null || newConversationRequestId != null || openPluginsRequestId != null ||
+            hostApp?.openSessionRequest?.value != null || hostApp?.sharedDraftRequest?.value != null ||
+            hostApp?.newConversationRequest?.value != null || hostApp?.openPluginsRequest?.value != null
+        if (blocked || selectedSession != null) return@LaunchedEffect
+        val stored = hostApp?.lastSessionId().orEmpty()
+        if (stored.isBlank()) return@LaunchedEffect
+        if (stored in archivedIds) {
+            hostApp?.clearLastSessionId()
+            return@LaunchedEffect
+        }
+        var target = restoredLastSession(stored, sessions, archivedIds, blocked = false)
+        if (target == null) {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { activity.loadSessions(includeSubagents = true) }.getOrNull()
+            }
+            target = restoredLastSession(stored, loaded.orEmpty(), archivedIds, blocked = false)
+        }
+        if (target != null) selectSession(target) else hostApp?.clearLastSessionId()
     }
     // 子智能体会话：解析父会话（用于聊天页顶部来源面包屑与「返回父会话」；父会话可能也是子智能体）。
     LaunchedEffect(selectedSession?.sessionId, selectedSession?.origin, selectedSession?.parentSessionId, loading) {
@@ -707,7 +735,12 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             selectedSession != null -> {
                 val current = selectedSession
                 val parent = subagentParent
-                if (current?.origin == "subagent" && parent != null) selectSession(parent) else selectedSession = null
+                if (current?.origin == "subagent" && parent != null) {
+                    selectSession(parent)
+                } else {
+                    selectedSession = null
+                    hostApp?.clearLastSessionId()
+                }
             }
         }
     }
@@ -798,7 +831,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                         modelChoice = resolved
                                     }
                                 },
-                                onBackHome = { selectedSession = null },
+                                onBackHome = { selectedSession = null; hostApp?.clearLastSessionId() },
                                 subagentParentTitle = chatParent?.let { mobileSessionParentTitle(it) }.orEmpty(),
                                 onOpenSubagentParent = chatParent?.let { parent -> { selectSession(parent) } },
                             )
@@ -892,7 +925,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                             error = loadError,
                             activity = activity,
                             onDismiss = { drawerOpen = false },
-                            onNewChat = { drawerOpen = false; selectedSession = null; rightTab = null },
+                            onNewChat = { drawerOpen = false; selectedSession = null; rightTab = null; hostApp?.clearLastSessionId() },
                             onOpenSession = { item -> selectSession(item) },
                             onOpenAutomation = { drawerOpen = false; automationOpen = true },
                             onOpenPlugins = { drawerOpen = false; pluginsOpen = true },
