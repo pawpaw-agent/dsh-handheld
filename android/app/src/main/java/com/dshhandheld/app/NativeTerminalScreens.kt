@@ -1070,17 +1070,18 @@ private fun TerminalTabBody(
     var copyHint by remember(engine.terminalId) { mutableStateOf<String?>(null) }
     var findOpen by remember(engine.terminalId) { mutableStateOf(false) }
     var findQuery by remember(engine.terminalId) { mutableStateOf("") }
+    var findCaseSensitive by remember(engine.terminalId) { mutableStateOf(false) }
     var findCursor by remember(engine.terminalId) { mutableIntStateOf(0) }
     var flingJob by remember(engine.terminalId) { mutableStateOf<Job?>(null) }
     var handBackBusy by remember(engine.terminalId) { mutableStateOf(false) }
     var handBackConfirm by remember(engine.terminalId) { mutableStateOf(false) }
     var handBackError by remember(engine.terminalId) { mutableStateOf<String?>(null) }
     val renderVersion by engine.renderVersion.collectAsState()
-    val findMatches = remember(findQuery, renderVersion, ui.screenEpoch, findOpen, engine.terminalId) {
+    val findMatches = remember(findQuery, findCaseSensitive, renderVersion, ui.screenEpoch, findOpen, engine.terminalId) {
         if (!findOpen || findQuery.isBlank()) emptyList()
-        else terminalFindMatches(engine.transcriptLines(), findQuery)
+        else terminalFindMatches(engine.transcriptLines(), findQuery, ignoreCase = !findCaseSensitive)
     }
-    LaunchedEffect(findQuery, findOpen) { findCursor = 0 }
+    LaunchedEffect(findQuery, findCaseSensitive, findOpen) { findCursor = 0 }
     var gridSize by remember(engine.terminalId) { mutableStateOf(IntSize.Zero) }
     val renderPalette = remember(p.dark) {
         TerminalRenderPalette(
@@ -1393,6 +1394,15 @@ private fun TerminalTabBody(
                                 fontSize = 12.sp,
                                 modifier = Modifier.widthIn(min = 30.dp),
                             )
+                            Box(
+                                Modifier.height(28.dp).clip(RoundedCornerShape(8.dp))
+                                    .background(if (findCaseSensitive) p.accent.copy(alpha = 0.18f) else Color.Transparent)
+                                    .clickable { findCaseSensitive = !findCaseSensitive }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("Aa", color = if (findCaseSensitive) p.accent else p.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
                             MobIconButton(
                                 iconRes = R.drawable.lucide_ic_chevron_left,
                                 contentDescription = "上一处",
@@ -1412,7 +1422,7 @@ private fun TerminalTabBody(
                             MobIconButton(
                                 iconRes = R.drawable.lucide_ic_x,
                                 contentDescription = "关闭查找",
-                                onClick = { findOpen = false; findQuery = ""; findCursor = 0 },
+                                onClick = { findOpen = false; findQuery = ""; findCaseSensitive = false; findCursor = 0 },
                                 size = 28.dp,
                                 iconSize = 14.dp,
                             )
