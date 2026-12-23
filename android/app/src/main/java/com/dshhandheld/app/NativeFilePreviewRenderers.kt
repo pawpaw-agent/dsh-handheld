@@ -740,9 +740,21 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                 )
             }
         }
-        "pre" -> SelectionContainer {
-            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.codeBg).padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text(el.wholeText(), color = p.textPrimary, fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 19.sp)
+        "pre" -> {
+            val style = parseHtmlStyleAttribute(el.attr("style"))
+            val bg = style.background?.let { Color(it) } ?: p.codeBg
+            val textColor = style.color?.let { Color(it) } ?: p.textPrimary
+            SelectionContainer {
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(bg).padding(
+                        start = (style.paddingLeftDp ?: 12f).dp,
+                        end = (style.paddingRightDp ?: 12f).dp,
+                        top = (style.paddingTopDp ?: 10f).dp,
+                        bottom = (style.paddingBottomDp ?: 10f).dp,
+                    ),
+                ) {
+                    Text(el.wholeText(), color = textColor, fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 19.sp)
+                }
             }
         }
         "blockquote" -> {
@@ -818,10 +830,18 @@ private fun HtmlDetailsBlock(el: Element, onOpenUrl: (String) -> Unit, imageCont
     }
     var expanded by remember(el.outerHtml()) { mutableStateOf(el.hasAttr("open")) }
     val blockStyle = parseHtmlStyleAttribute(el.attr("style"))
+    val detailsBg = blockStyle.background?.let { Color(it) }
+    val detailsShape = RoundedCornerShape(10.dp)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-            .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clip(detailsShape)
+            .then(if (detailsBg != null) Modifier.background(detailsBg, detailsShape) else Modifier)
+            .border(0.5.dp, p.borderL2, detailsShape)
+            .padding(
+                start = (blockStyle.paddingLeftDp ?: 10f).dp,
+                end = (blockStyle.paddingRightDp ?: 10f).dp,
+                top = (blockStyle.paddingTopDp ?: 6f).dp,
+                bottom = (blockStyle.paddingBottomDp ?: 6f).dp,
+            ),
     ) {
         if (summary != null) {
             Row(
