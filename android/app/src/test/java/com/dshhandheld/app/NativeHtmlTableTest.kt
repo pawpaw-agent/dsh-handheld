@@ -352,6 +352,29 @@ class NativeHtmlTableTest {
     }
 
     @Test
+    fun listStyleTypeMapsBulletsAndInherits() {
+        assertEquals("•", htmlListBullet(null))
+        assertEquals("•", htmlListBullet("disc"))
+        assertEquals("◦", htmlListBullet("circle"))
+        assertEquals("▪", htmlListBullet("square"))
+        assertEquals("", htmlListBullet("none"))
+        assertEquals("◦", htmlListBullet(" CIRCLE "))
+        assertEquals("•", htmlListBullet("decimal"))
+        assertEquals("disc", parseHtmlStyleAttribute("list-style-type: disc").listStyleType)
+        assertEquals("circle", parseHtmlStyleAttribute("list-style-type: CIRCLE").listStyleType)
+        assertEquals("square", parseHtmlStyleAttribute("list-style-type: square").listStyleType)
+        assertEquals("none", parseHtmlStyleAttribute("list-style-type: none").listStyleType)
+        assertNull(parseHtmlStyleAttribute("list-style-type: decimal").listStyleType)
+        assertEquals(
+            "circle",
+            mergeHtmlInlineStyle(
+                parseHtmlStyleAttribute("list-style-type: disc"),
+                parseHtmlStyleAttribute("list-style-type: circle"),
+            ).listStyleType,
+        )
+    }
+
+    @Test
     fun htmlQuoteBarDefaultsAndUsesLeftBorder() {
         val plain = htmlQuoteBar(parseHtmlStyleAttribute(""))
         assertTrue(plain.visible)
