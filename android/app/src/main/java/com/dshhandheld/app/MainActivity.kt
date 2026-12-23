@@ -109,12 +109,14 @@ class MainActivity : ComponentActivity() {
         if ((application as? DshApp)?.liveTunnel() != null) openWorkspace()
     }
 
-    /** 接收其他应用的 ACTION_SEND 文本/图片，暂存为原生首页草稿；清除 extra 防止重建重放。 */
+    /** 接收其他应用的 ACTION_SEND 文本/图片或 PROCESS_TEXT 文本，暂存为原生首页草稿；清除 extra 防止重建重放。 */
     private fun handleShareIntent(intent: Intent?): Boolean {
-        if (intent?.action != Intent.ACTION_SEND) return false
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+        if (intent == null || !isSharedDraftAction(intent.action)) return false
+        val sendText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        val processText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+        val text = sharedDraftText(intent.action, sendText, processText)
         @Suppress("DEPRECATION")
-        val stream = intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+        val stream = if (intent.action == ACTION_SHARE_SEND) intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri else null
         val image = stream?.let { uri ->
             runCatching {
                 readImageFromUri(
@@ -131,6 +133,7 @@ class MainActivity : ComponentActivity() {
         val delivered = text.isNotBlank() || image != null
         if (delivered) (application as? DshApp)?.requestSharedDraft(text, image)
         intent.removeExtra(Intent.EXTRA_TEXT)
+        if (intent.hasExtra(Intent.EXTRA_PROCESS_TEXT)) intent.removeExtra(Intent.EXTRA_PROCESS_TEXT)
         @Suppress("DEPRECATION")
         intent.removeExtra(Intent.EXTRA_STREAM)
         return delivered
