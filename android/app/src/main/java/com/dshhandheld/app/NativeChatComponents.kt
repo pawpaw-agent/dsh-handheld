@@ -267,6 +267,8 @@ internal fun ImageLightboxDialog(
     onCopy: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
     onSave: (() -> Unit)? = null,
+    errorMessage: String? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
     val alpha = remember { Animatable(0f) }
@@ -349,6 +351,18 @@ internal fun ImageLightboxDialog(
                         )
                     } else if (loading) {
                         CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(errorMessage ?: "图片不可用", color = Color(0xFFE0E0E4), fontSize = 13.sp)
+                            if (onRetry != null) {
+                                Text(
+                                    "重试",
+                                    color = p.accent,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onRetry).padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
                     }
                     if (bitmap != null) {
                         Row(
@@ -434,13 +448,20 @@ internal fun ChatImageLightbox(
     onDismiss: () -> Unit,
 ) {
     var bitmap by remember(ref.attachmentJson) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(sessionId, ref.attachmentJson) {
-        bitmap = runCatching { activity.loadImage(sessionId, ref.attachmentJson) }.getOrNull()
+    var failed by remember(ref.attachmentJson) { mutableStateOf(false) }
+    var reloadKey by remember(ref.attachmentJson) { mutableStateOf(0) }
+    LaunchedEffect(sessionId, ref.attachmentJson, reloadKey) {
+        failed = false
+        val loaded = runCatching { activity.loadImage(sessionId, ref.attachmentJson) }.getOrNull()
+        bitmap = loaded
+        failed = loaded == null
     }
     ShareableImageLightboxDialog(
         bitmap = bitmap?.asImageBitmap(),
         alt = ref.name.ifBlank { "图片预览" },
-        loading = bitmap == null,
+        loading = bitmap == null && !failed,
+        errorMessage = if (failed) "图片加载失败" else null,
+        onRetry = if (failed) ({ reloadKey++ }) else null,
         onDismiss = onDismiss,
     )
 }
@@ -455,6 +476,8 @@ internal fun ShareableImageLightboxDialog(
     alt: String,
     loading: Boolean = false,
     onDismiss: () -> Unit,
+    errorMessage: String? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -477,6 +500,8 @@ internal fun ShareableImageLightboxDialog(
         alt = alt,
         loading = loading,
         onDismiss = onDismiss,
+        errorMessage = errorMessage,
+        onRetry = onRetry,
         onCopy = {
             preparePng { file ->
                 val ok = NativeFileStore.copyImageToClipboard(context, file, file.name)
