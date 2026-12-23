@@ -108,4 +108,16 @@ class NativeHtmlTableTest {
         assertEquals(0, htmlTableSpanHeight(heights, row = 5, rowSpan = 1))
         assertEquals(0, htmlTableSpanHeight(emptyList(), row = 0, rowSpan = 1))
     }
+
+    @Test
+    fun resolvesCellVerticalAlignments() {
+        assertEquals(HtmlVerticalAlign.Top, htmlTableVerticalAlign(null, null))
+        assertEquals(HtmlVerticalAlign.Middle, htmlTableVerticalAlign("middle", null))
+        assertEquals(HtmlVerticalAlign.Middle, htmlTableVerticalAlign(" CENTER ", null))
+        assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign("bottom", "top"))
+        assertEquals(HtmlVerticalAlign.Middle, htmlTableVerticalAlign(null, "middle"))
+        assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign("", "bottom"))
+        assertEquals(HtmlVerticalAlign.Top, htmlTableVerticalAlign("baseline", null))
+        assertEquals(HtmlVerticalAlign.Top, htmlTableVerticalAlign("weird", "weird"))
+    }
 }

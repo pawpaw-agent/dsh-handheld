@@ -1026,6 +1026,13 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
     val headerRows = remember(rows) {
         rows.map { tr -> tr.children().any { it.tagName().equals("th", ignoreCase = true) } }
     }
+    val verticalAligns = remember(rows, layout) {
+        layout.placements.map { place ->
+            val tr = rows.getOrNull(place.row)
+            val cell = tr?.children()?.getOrNull(place.cellIndex)
+            htmlTableVerticalAlign(cell?.attr("valign"), tr?.attr("valign"))
+        }
+    }
     val horizontal = rememberScrollState()
     Column(Modifier.fillMaxWidth()) {
         if (caption != null && caption.text().isNotBlank()) {
@@ -1112,8 +1119,14 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                         }
                         layout.placements.forEachIndexed { idx, place ->
                             val x = (cellWidth * place.col).roundToInt()
-                            val y = yOffsets[place.row]
-                            naturalMeasure[idx].place(x, y)
+                            val spanHeight = backgroundMeasure[idx].height
+                            val naturalHeight = naturalMeasure[idx].height
+                            val alignOffset = when (verticalAligns.getOrElse(idx) { HtmlVerticalAlign.Top }) {
+                                HtmlVerticalAlign.Top -> 0
+                                HtmlVerticalAlign.Middle -> (spanHeight - naturalHeight) / 2
+                                HtmlVerticalAlign.Bottom -> spanHeight - naturalHeight
+                            }.coerceAtLeast(0)
+                            naturalMeasure[idx].place(x, yOffsets[place.row] + alignOffset)
                         }
                     }
                 }
