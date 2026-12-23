@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -92,6 +93,7 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -939,8 +941,49 @@ private fun HtmlHeading(
 }
 
 @Composable
+private fun HtmlTableCellBody(
+    cell: Element?,
+    header: Boolean,
+    onOpenUrl: (String) -> Unit,
+    imageContext: MarkdownImageContext?,
+) {
+    if (cell == null || cell.hasAttr("hidden") || parseHtmlStyleAttribute(cell.attr("style")).hidden) return
+    val p = LocalDshPalette.current
+    val images = cell.select("img")
+    val cellAlign = htmlTextAlign(cell) ?: TextAlign.Start
+    if (images.isEmpty()) {
+        Text(
+            text = htmlInlineAnnotated(cell, p, onOpenUrl),
+            color = if (header) p.textPrimary else p.textSecondary,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+            textAlign = cellAlign,
+        )
+    } else {
+        val withoutImages = cell.clone().also { clone -> clone.select("img").remove() }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (withoutImages.text().isNotBlank()) {
+                Text(
+                    text = htmlInlineAnnotated(withoutImages, p, onOpenUrl),
+                    color = if (header) p.textPrimary else p.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                    textAlign = cellAlign,
+                )
+            }
+            images.forEach { image ->
+                HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
+            }
+        }
+    }
+}
+
+@Composable
 private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: MarkdownImageContext?) {
     val p = LocalDshPalette.current
+    val density = LocalDensity.current
     val caption = el.children().firstOrNull { it.tagName().equals("caption", ignoreCase = true) }
         ?.takeIf { !it.hasAttr("hidden") && !parseHtmlStyleAttribute(it.attr("style")).hidden }
     val rows = el.select("tr").filterNot { it.hasAttr("hidden") || parseHtmlStyleAttribute(it.attr("style")).hidden }
@@ -952,7 +995,9 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
     }
     val layout = layoutHtmlTable(specs)
     if (layout.colCount == 0) return
-    val placementsByRow = remember(layout) { layout.placements.groupBy { it.row } }
+    val headerRows = remember(rows) {
+        rows.map { tr -> tr.children().any { it.tagName().equals("th", ignoreCase = true) } }
+    }
     val horizontal = rememberScrollState()
     Column(Modifier.fillMaxWidth()) {
         if (caption != null && caption.text().isNotBlank()) {
@@ -965,52 +1010,82 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
             )
         }
         Box(Modifier.fillMaxWidth().horizontalScroll(horizontal)) {
-            Column(Modifier.clip(RoundedCornerShape(10.dp)).border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp))) {
-                rows.forEachIndexed { rowIndex, tr ->
-                    val header = tr.children().any { it.tagName().equals("th", ignoreCase = true) }
-                    Row(Modifier.background(if (header) p.bgSidebar else Color.Transparent)) {
-                        val cells = tr.children()
-                        var cursor = 0
-                        placementsByRow[rowIndex].orEmpty().forEach { place ->
-                            if (place.col > cursor) Spacer(Modifier.width(150.dp * (place.col - cursor)))
-                            val cell = cells.getOrNull(place.cellIndex)
+            Box(
+                Modifier.width(150.dp * layout.colCount).clip(RoundedCornerShape(10.dp))
+                    .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)),
+            ) {
+                // 自定义 Layout：按布局 placement 绝对定位单元格，并将 rowspan 单元格实测高度分摊到所跨逻辑行，
+                // 使跨行单元格的边框/背景/内容真正贯穿多行（对齐浏览器 rowspan 拉伸语义）。
+                Layout(
+                    modifier = Modifier.fillMaxWidth(),
+                    content = {
+                        // 前一半子项是每格背景/边框（span 尺寸，最终高度算出后测量并铺在底层）；
+                        // 后一半是单元格内容（自然高度，先测量用于推导行高，再叠在背景之上）。
+                        layout.placements.forEach { place ->
+                            val header = headerRows.getOrElse(place.row) { false }
                             Box(
-                                Modifier.width(150.dp * place.colSpan).border(0.5.dp, p.borderL1)
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            ) {
-                                if (cell != null && !cell.hasAttr("hidden") && !parseHtmlStyleAttribute(cell.attr("style")).hidden) {
-                                    val images = cell.select("img")
-                                    val cellAlign = htmlTextAlign(cell) ?: TextAlign.Start
-                                    if (images.isEmpty()) {
-                                        Text(
-                                            text = htmlInlineAnnotated(cell, p, onOpenUrl),
-                                            color = if (header) p.textPrimary else p.textSecondary,
-                                            fontSize = 13.sp,
-                                            lineHeight = 19.sp,
-                                            fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-                                            textAlign = cellAlign,
-                                        )
-                                    } else {
-                                        val withoutImages = cell.clone().also { clone -> clone.select("img").remove() }
-                                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            if (withoutImages.text().isNotBlank()) {
-                                                Text(
-                                                    text = htmlInlineAnnotated(withoutImages, p, onOpenUrl),
-                                                    color = if (header) p.textPrimary else p.textSecondary,
-                                                    fontSize = 13.sp,
-                                                    lineHeight = 19.sp,
-                                                    fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-                                                    textAlign = cellAlign,
-                                                )
-                                            }
-                                            images.forEach { image ->
-                                                HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
-                                            }
-                                        }
-                                    }
-                                }
+                                Modifier.background(if (header) p.bgSidebar else Color.Transparent)
+                                    .border(0.5.dp, p.borderL1),
+                            )
+                        }
+                        layout.placements.forEach { place ->
+                            val header = headerRows.getOrElse(place.row) { false }
+                            Box(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                HtmlTableCellBody(
+                                    cell = rows.getOrNull(place.row)?.children()?.getOrNull(place.cellIndex),
+                                    header = header,
+                                    onOpenUrl = onOpenUrl,
+                                    imageContext = imageContext,
+                                )
                             }
-                            cursor = place.col + place.colSpan
+                        }
+                    },
+                ) { measurables, constraints ->
+                    val cellWidth = with(density) { 150.dp.toPx() }
+                    val totalWidth = (cellWidth * layout.colCount).roundToInt()
+                    val width = if (constraints.hasBoundedWidth) {
+                        totalWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+                    } else {
+                        totalWidth
+                    }
+                    val cellCount = layout.placements.size
+                    val naturalMeasure = layout.placements.mapIndexed { idx, place ->
+                        val w = (cellWidth * place.colSpan).roundToInt()
+                        measurables[cellCount + idx].measure(
+                            Constraints(minWidth = w, maxWidth = w, minHeight = 0, maxHeight = Constraints.Infinity),
+                        )
+                    }
+                    val naturalHeights = layout.placements.mapIndexed { idx, place -> place to naturalMeasure[idx].height }.toMap()
+                    val rowHeights = htmlTableRowHeights(rows.size, layout.placements, naturalHeights)
+                    val yOffsets = IntArray(rows.size + 1)
+                    for (row in 0 until rows.size) yOffsets[row + 1] = yOffsets[row] + rowHeights[row]
+                    val backgroundMeasure = layout.placements.mapIndexed { idx, place ->
+                        val w = (cellWidth * place.colSpan).roundToInt()
+                        val h = htmlTableSpanHeight(rowHeights, place.row, place.rowSpan)
+                            .coerceAtLeast(naturalMeasure[idx].height)
+                        measurables[idx].measure(
+                            Constraints(minWidth = w, maxWidth = w, minHeight = h, maxHeight = h),
+                        )
+                    }
+                    val contentHeight = maxOf(
+                        yOffsets[rows.size],
+                        layout.placements.indices.maxOfOrNull { idx ->
+                            yOffsets[layout.placements[idx].row] + backgroundMeasure[idx].height
+                        } ?: yOffsets[rows.size],
+                        layout.placements.indices.maxOfOrNull { idx ->
+                            yOffsets[layout.placements[idx].row] + naturalMeasure[idx].height
+                        } ?: yOffsets[rows.size],
+                    )
+                    layout(width, contentHeight) {
+                        layout.placements.forEachIndexed { idx, place ->
+                            val x = (cellWidth * place.col).roundToInt()
+                            val y = yOffsets[place.row]
+                            backgroundMeasure[idx].place(x, y)
+                        }
+                        layout.placements.forEachIndexed { idx, place ->
+                            val x = (cellWidth * place.col).roundToInt()
+                            val y = yOffsets[place.row]
+                            naturalMeasure[idx].place(x, y)
                         }
                     }
                 }
