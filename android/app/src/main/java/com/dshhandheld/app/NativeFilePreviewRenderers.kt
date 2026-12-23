@@ -745,9 +745,14 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                 Text(el.wholeText(), color = p.textPrimary, fontFamily = DshCodeFontFamily, fontSize = 12.5.sp, lineHeight = 19.sp)
             }
         }
-        "blockquote" -> Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
-            Box(Modifier.width(2.dp).fillMaxHeight().background(p.borderL3))
-            Box(Modifier.padding(start = 10.dp).weight(1f)) { HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = parseHtmlStyleAttribute(el.attr("style"))) }
+        "blockquote" -> {
+            val style = parseHtmlStyleAttribute(el.attr("style"))
+            HtmlBlockStyledBox(style) {
+                Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+                    Box(Modifier.width(2.dp).fillMaxHeight().background(p.borderL3))
+                    Box(Modifier.padding(start = 10.dp).weight(1f)) { HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = style) }
+                }
+            }
         }
         "ul", "ol" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val ordered = el.tagName().equals("ol", ignoreCase = true)
@@ -785,8 +790,12 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
             modifier = Modifier.fillMaxWidth(),
         )
         "hr" -> Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
-        "div", "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption" ->
-            HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = parseHtmlStyleAttribute(el.attr("style")))
+        "div", "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption" -> {
+            val style = parseHtmlStyleAttribute(el.attr("style"))
+            HtmlBlockStyledBox(style) {
+                HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = style)
+            }
+        }
         "img" -> HtmlBlockImage(el, imageContext, linkUrl = htmlAnchorHref(el), onOpenUrl = onOpenUrl)
         "a", "span", "strong", "b", "em", "i", "u", "s", "code", "del", "ins", "mark", "kbd", "samp", "var", "abbr", "cite", "q", "small", "sub", "sup" ->
             Text(buildAnnotatedString { htmlInline(el, p, this, onOpenUrl) }, color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
@@ -1020,6 +1029,26 @@ private fun HtmlTableCellBody(
             }
         }
     }
+}
+
+/** HTML 块容器的安全盒样式：将 inline/CSS 级联后的 background 与 padding 真正铺满块区域（未设置时零开销直通）。 */
+@Composable
+private fun HtmlBlockStyledBox(style: HtmlInlineStyle, content: @Composable () -> Unit) {
+    val p = LocalDshPalette.current
+    val bg = style.background?.let { Color(it) }
+    val top = style.paddingTopDp ?: 0f
+    val right = style.paddingRightDp ?: 0f
+    val bottom = style.paddingBottomDp ?: 0f
+    val left = style.paddingLeftDp ?: 0f
+    if (bg == null && top == 0f && right == 0f && bottom == 0f && left == 0f) {
+        content()
+        return
+    }
+    Box(
+        Modifier.fillMaxWidth()
+            .then(if (bg != null) Modifier.background(bg) else Modifier)
+            .padding(top.dp, right.dp, bottom.dp, left.dp),
+    ) { content() }
 }
 
 @Composable
