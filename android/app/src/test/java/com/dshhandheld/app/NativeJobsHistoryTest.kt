@@ -106,4 +106,26 @@ class NativeJobsHistoryTest {
         assertTrue(shouldAutoRefreshScheduleHistory(5, pageLimit = 5))
         assertFalse(shouldAutoRefreshScheduleHistory(6, pageLimit = 5))
     }
+
+    @Test
+    fun filtersJobViewsBySearchQuery() {
+        fun job(id: String, kind: String, label: String, status: String, progress: String? = null, detail: String? = null, exitCode: Int? = null) =
+            NativeJobView(id, kind, label, status, progress, detail, exitCode)
+        val views = listOf(
+            job("job-1", "bash", "构建 APK", "running", progress = "2/4"),
+            job("job-2", "run_code", "运行测试", "completed", detail = "全部通过"),
+            job("job-3", "bash", "清理缓存", "failed", exitCode = 2),
+        )
+        assertEquals(views, filterJobViews(views, ""))
+        assertEquals(views, filterJobViews(views, "  "))
+        assertEquals(listOf(views[0]), filterJobViews(views, "构建"))
+        assertEquals(listOf(views[0]), filterJobViews(views, "2/4"))
+        assertEquals(listOf(views[1]), filterJobViews(views, "RUN_CODE"))
+        assertEquals(listOf(views[1]), filterJobViews(views, "全部通过"))
+        assertEquals(listOf(views[1]), filterJobViews(views, "已完成"))
+        assertEquals(listOf(views[0]), filterJobViews(views, "运行中"))
+        assertEquals(listOf(views[2]), filterJobViews(views, "已失败"))
+        assertEquals(listOf(views[0], views[2]), filterJobViews(views, "bash"))
+        assertTrue(filterJobViews(views, "missing").isEmpty())
+    }
 }
