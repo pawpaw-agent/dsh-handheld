@@ -1068,11 +1068,19 @@ private fun TerminalTabBody(
     var selectionBase by remember(engine.terminalId) { mutableStateOf<TerminalSelection?>(null) }
     var selectionVersion by remember(engine.terminalId) { mutableIntStateOf(-1) }
     var copyHint by remember(engine.terminalId) { mutableStateOf<String?>(null) }
+    var findOpen by remember(engine.terminalId) { mutableStateOf(false) }
+    var findQuery by remember(engine.terminalId) { mutableStateOf("") }
+    var findCursor by remember(engine.terminalId) { mutableIntStateOf(0) }
     var flingJob by remember(engine.terminalId) { mutableStateOf<Job?>(null) }
     var handBackBusy by remember(engine.terminalId) { mutableStateOf(false) }
     var handBackConfirm by remember(engine.terminalId) { mutableStateOf(false) }
     var handBackError by remember(engine.terminalId) { mutableStateOf<String?>(null) }
     val renderVersion by engine.renderVersion.collectAsState()
+    val findMatches = remember(findQuery, renderVersion, ui.screenEpoch, findOpen, engine.terminalId) {
+        if (!findOpen || findQuery.isBlank()) emptyList()
+        else terminalFindMatches(engine.transcriptLines(), findQuery)
+    }
+    LaunchedEffect(findQuery, findOpen) { findCursor = 0 }
     var gridSize by remember(engine.terminalId) { mutableStateOf(IntSize.Zero) }
     val renderPalette = remember(p.dark) {
         TerminalRenderPalette(
@@ -1181,6 +1189,18 @@ private fun TerminalTabBody(
         selection = null
         selectionBase = null
         copyHint = if (copied) "已复制 ${text.length} 个字符" else "复制失败"
+    }
+
+    fun jumpToFind(index: Int) {
+        if (findMatches.isEmpty()) return
+        val size = findMatches.size
+        val next = ((index % size) + size) % size
+        findCursor = next
+        val match = findMatches[next]
+        scroll = engine.scrollOffsetForTranscriptLine(match.lineIndex)
+        selection = null
+        selectionBase = null
+        copyHint = "第 " + (next + 1) + "/" + size + " 处 · 行 " + (match.lineIndex + 1)
     }
 
     fun copyAllHistory() {
@@ -1338,6 +1358,66 @@ private fun TerminalTabBody(
                         onFontZoom = onFontZoom,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    if (selection == null && !findOpen) {
+                        MobIconButton(
+                            iconRes = R.drawable.lucide_ic_search,
+                            contentDescription = "查找终端文本",
+                            onClick = { findOpen = true },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                            tint = p.textSecondary,
+                            background = p.layer2,
+                            size = 30.dp,
+                            iconSize = 15.dp,
+                        )
+                    }
+                    if (selection == null && findOpen) {
+                        Row(
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 8.dp, end = 8.dp)
+                                .widthIn(max = 420.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(p.layer2).border(1.dp, p.borderL3, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MobTextField(
+                                value = findQuery,
+                                onValueChange = { findQuery = it },
+                                placeholder = "查找终端文本",
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                textSize = 13,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (findMatches.isEmpty()) "0" else (findCursor.coerceIn(0, findMatches.lastIndex) + 1).toString() + "/" + findMatches.size,
+                                color = p.textTertiary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.widthIn(min = 30.dp),
+                            )
+                            MobIconButton(
+                                iconRes = R.drawable.lucide_ic_chevron_left,
+                                contentDescription = "上一处",
+                                onClick = { jumpToFind(findCursor - 1) },
+                                enabled = findMatches.isNotEmpty(),
+                                size = 28.dp,
+                                iconSize = 14.dp,
+                            )
+                            MobIconButton(
+                                iconRes = R.drawable.lucide_ic_chevron_right,
+                                contentDescription = "下一处",
+                                onClick = { jumpToFind(findCursor + 1) },
+                                enabled = findMatches.isNotEmpty(),
+                                size = 28.dp,
+                                iconSize = 14.dp,
+                            )
+                            MobIconButton(
+                                iconRes = R.drawable.lucide_ic_x,
+                                contentDescription = "关闭查找",
+                                onClick = { findOpen = false; findQuery = ""; findCursor = 0 },
+                                size = 28.dp,
+                                iconSize = 14.dp,
+                            )
+                        }
+                    }
                     selection?.let { current ->
                         val selectedUrl = remember(current, renderVersion, scroll) {
                             terminalUrlFromSelection(engine.snapshot(renderPalette, scroll).selectedText(current))
