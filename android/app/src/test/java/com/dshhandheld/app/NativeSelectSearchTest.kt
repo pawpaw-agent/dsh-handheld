@@ -52,4 +52,21 @@ class NativeSelectSearchTest {
         assertEquals(listOf(presets[1]), filterSelectOptions("标准", presets) { listOf(it.name, it.id) })
         assertTrue(filterSelectOptions("missing", presets) { listOf(it.name, it.id) }.isEmpty())
     }
+
+    @Test
+    fun filtersProviderRowsBySearchQuery() {
+        val rows = listOf(
+            ProviderRowUi("deepseek", "DeepSeek", "llm", emptyList(), true, true, false, "DEEPSEEK_API_KEY", "", true),
+            ProviderRowUi("custom|openai", "OpenAI 兼容", "customProviders", listOf("customProviders", "openai"), false, true, false, null, "customProviders.openai.apiKey", true),
+            ProviderRowUi("deepseek-account", "DeepSeek 账号", "", emptyList(), false, false, true, null, "", false),
+        )
+        assertEquals(rows, filterProviderRows(rows, ""))
+        assertEquals(rows, filterProviderRows(rows, "   "))
+        assertEquals(listOf(rows[0]), filterProviderRows(rows, "deepseek_api"))
+        assertEquals(listOf(rows[1]), filterProviderRows(rows, "OPENAI 兼容"))
+        assertEquals(listOf(rows[1]), filterProviderRows(rows, "customProviders.openai"))
+        assertEquals(listOf(rows[2]), filterProviderRows(rows, "账号"))
+        assertEquals(listOf(rows[0]), filterProviderRows(rows, "DEEPSEEK").filter { !it.isAccount })
+        assertTrue(filterProviderRows(rows, "missing").isEmpty())
+    }
 }
