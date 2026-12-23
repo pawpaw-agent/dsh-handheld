@@ -746,9 +746,16 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
             val style = parseHtmlStyleAttribute(el.attr("style"))
             val bg = style.background?.let { Color(it) } ?: p.codeBg
             val textColor = style.color?.let { Color(it) } ?: p.textPrimary
+            val border = htmlBlockBorder(style)
+            val hasBorder = border.top() > 0f || border.right() > 0f || border.bottom() > 0f || border.left() > 0f
+            val borderModifier = when {
+                !hasBorder -> Modifier
+                border.isUniform() && border.uniformStyle() == "solid" -> Modifier.border(border.top().dp, border.uniformColor()?.let { Color(it) } ?: p.borderL1, RoundedCornerShape(10.dp))
+                else -> Modifier.drawHtmlBlockBorder(border, p.borderL1)
+            }
             SelectionContainer {
                 Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(bg).padding(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(bg).then(borderModifier).padding(
                         start = (style.paddingLeftDp ?: 12f).dp,
                         end = (style.paddingRightDp ?: 12f).dp,
                         top = (style.paddingTopDp ?: 10f).dp,
@@ -891,10 +898,18 @@ private fun HtmlDetailsBlock(el: Element, onOpenUrl: (String) -> Unit, imageCont
     val blockStyle = parseHtmlStyleAttribute(el.attr("style"))
     val detailsBg = blockStyle.background?.let { Color(it) }
     val detailsShape = RoundedCornerShape(10.dp)
+    val detailsBorder = htmlBlockBorder(blockStyle)
+    val hasDetailsBorder = detailsBorder.top() > 0f || detailsBorder.right() > 0f || detailsBorder.bottom() > 0f || detailsBorder.left() > 0f
+    val detailsBorderModifier = when {
+        !hasDetailsBorder -> Modifier.border(0.5.dp, p.borderL2, detailsShape)
+        detailsBorder.isUniform() && detailsBorder.uniformStyle() == "solid" ->
+            Modifier.border(detailsBorder.top().dp, detailsBorder.uniformColor()?.let { Color(it) } ?: p.borderL1, detailsShape)
+        else -> Modifier.drawHtmlBlockBorder(detailsBorder, p.borderL1)
+    }
     Column(
         Modifier.fillMaxWidth().clip(detailsShape)
             .then(if (detailsBg != null) Modifier.background(detailsBg, detailsShape) else Modifier)
-            .border(0.5.dp, p.borderL2, detailsShape)
+            .then(detailsBorderModifier)
             .padding(
                 start = (blockStyle.paddingLeftDp ?: 10f).dp,
                 end = (blockStyle.paddingRightDp ?: 10f).dp,
