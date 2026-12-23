@@ -926,19 +926,22 @@ private fun HtmlDetailsBlock(el: Element, onOpenUrl: (String) -> Unit, imageCont
             ),
     ) {
         if (summary != null) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 36.dp).clickable { expanded = !expanded }.padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(if (expanded) "▾" else "▸", color = p.textSecondary, fontSize = 12.sp, modifier = Modifier.width(16.dp))
-                Text(
-                    htmlInlineAnnotated(summary, p, onOpenUrl),
-                    color = p.textPrimary,
-                    fontSize = 14.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
+            val summaryStyle = parseHtmlStyleAttribute(summary.attr("style"))
+            HtmlBlockStyledBox(summaryStyle) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 36.dp).clickable { expanded = !expanded }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (expanded) "▾" else "▸", color = p.textSecondary, fontSize = 12.sp, modifier = Modifier.width(16.dp))
+                    Text(
+                        htmlInlineAnnotated(summary, p, onOpenUrl),
+                        color = p.textPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
             if (expanded) {
                 Box(Modifier.padding(top = 4.dp, bottom = 4.dp)) {
