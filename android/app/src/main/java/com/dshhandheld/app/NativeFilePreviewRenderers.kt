@@ -1075,34 +1075,10 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         }
     }
     val horizontal = rememberScrollState()
+    val captionAtBottom = caption != null && caption.text().isNotBlank() && htmlCaptionAtBottom(caption.attr("style"))
     Column(Modifier.fillMaxWidth()) {
-        if (caption != null && caption.text().isNotBlank()) {
-            val captionStyle = parseHtmlStyleAttribute(caption.attr("style"))
-            val captionAlign = when (htmlCaptionAlign(caption.attr("style"), caption.attr("align"))) {
-                HtmlCaptionAlign.Start -> androidx.compose.ui.text.style.TextAlign.Start
-                HtmlCaptionAlign.Center -> androidx.compose.ui.text.style.TextAlign.Center
-                HtmlCaptionAlign.End -> androidx.compose.ui.text.style.TextAlign.End
-            }
-            val captionBg = captionStyle.background?.let { Color(it) }
-            Box(
-                Modifier.fillMaxWidth()
-                    .then(if (captionBg != null) Modifier.background(captionBg) else Modifier)
-                    .padding(
-                        start = (captionStyle.paddingLeftDp ?: 2f).dp,
-                        end = (captionStyle.paddingRightDp ?: 2f).dp,
-                        top = (captionStyle.paddingTopDp ?: 0f).dp,
-                        bottom = (captionStyle.paddingBottomDp ?: 6f).dp,
-                    ),
-            ) {
-                Text(
-                    text = htmlInlineAnnotated(caption, p, onOpenUrl),
-                    color = p.textSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    textAlign = captionAlign,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+        if (caption != null && caption.text().isNotBlank() && !captionAtBottom) {
+            HtmlTableCaptionBlock(caption = caption, atBottom = false, onOpenUrl = onOpenUrl)
         }
         Box(Modifier.fillMaxWidth().horizontalScroll(horizontal)) {
             Box(
@@ -1238,6 +1214,40 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                 }
             }
         }
+        if (caption != null && caption.text().isNotBlank() && captionAtBottom) {
+            HtmlTableCaptionBlock(caption = caption, atBottom = true, onOpenUrl = onOpenUrl)
+        }
+    }
+}
+
+@Composable
+private fun HtmlTableCaptionBlock(caption: Element, atBottom: Boolean, onOpenUrl: (String) -> Unit) {
+    val p = LocalDshPalette.current
+    val captionStyle = parseHtmlStyleAttribute(caption.attr("style"))
+    val captionAlign = when (htmlCaptionAlign(caption.attr("style"), caption.attr("align"))) {
+        HtmlCaptionAlign.Start -> androidx.compose.ui.text.style.TextAlign.Start
+        HtmlCaptionAlign.Center -> androidx.compose.ui.text.style.TextAlign.Center
+        HtmlCaptionAlign.End -> androidx.compose.ui.text.style.TextAlign.End
+    }
+    val captionBg = captionStyle.background?.let { Color(it) }
+    Box(
+        Modifier.fillMaxWidth()
+            .then(if (captionBg != null) Modifier.background(captionBg) else Modifier)
+            .padding(
+                start = (captionStyle.paddingLeftDp ?: 2f).dp,
+                end = (captionStyle.paddingRightDp ?: 2f).dp,
+                top = (captionStyle.paddingTopDp ?: if (atBottom) 6f else 0f).dp,
+                bottom = (captionStyle.paddingBottomDp ?: if (atBottom) 0f else 6f).dp,
+            ),
+    ) {
+        Text(
+            text = htmlInlineAnnotated(caption, p, onOpenUrl),
+            color = p.textSecondary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            textAlign = captionAlign,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
