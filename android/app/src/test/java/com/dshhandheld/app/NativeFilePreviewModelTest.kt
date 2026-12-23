@@ -102,4 +102,32 @@ class NativeFilePreviewModelTest {
         assertEquals(listOf("Carol", "Bob", "Alice"), desc.drop(1).map { it[0] })
         assertEquals(listOf("name", "age"), asc.first())
     }
+
+    @Test
+    fun exposesPreviewMenuCapabilitiesAcrossRenderers() {
+        val text = previewMenuCapabilities(FileRenderer.CODE, isTextState = true)
+        assertTrue(text.copyContent)
+        assertTrue(text.copyPath)
+        assertTrue(text.download)
+        assertTrue(text.wrap)
+        assertTrue(text.autoRefresh)
+        assertFalse(text.copyImage)
+        assertTrue(text.openWith)
+        val image = previewMenuCapabilities(FileRenderer.IMAGE, isTextState = false)
+        assertFalse(image.copyContent)
+        assertTrue(image.copyPath)
+        assertTrue(image.download)
+        assertFalse(image.wrap)
+        assertTrue(image.copyImage)
+        val binary = previewMenuCapabilities(FileRenderer.BINARY, isTextState = false)
+        assertFalse(binary.copyContent)
+        assertTrue(binary.copyPath)
+        assertTrue(binary.download)
+        assertFalse(binary.copyImage)
+        val markdown = previewMenuCapabilities(FileRenderer.MARKDOWN, isTextState = true)
+        assertTrue(markdown.copyContent)
+        assertTrue(markdown.copyPath)
+        assertTrue(markdown.download)
+        assertFalse(markdown.wrap)
+    }
 }
