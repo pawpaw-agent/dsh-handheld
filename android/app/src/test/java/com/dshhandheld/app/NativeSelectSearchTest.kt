@@ -69,4 +69,20 @@ class NativeSelectSearchTest {
         assertEquals(listOf(rows[0]), filterProviderRows(rows, "DEEPSEEK").filter { !it.isAccount })
         assertTrue(filterProviderRows(rows, "missing").isEmpty())
     }
+
+    @Test
+    fun filtersAgentPresetsByNameIdOrDescription() {
+        val presets = listOf(
+            AgentPresetUi("standard", true, null, null, null, true),
+            AgentPresetUi("ptc", false, null, null, null, true),
+            AgentPresetUi("custom-reviewer", false, "代码审查", "检查变更", null, false),
+        )
+        assertEquals(presets, filterAgentPresets(presets, ""))
+        assertEquals(presets, filterAgentPresets(presets, "   "))
+        assertEquals(listOf(presets[0], presets[1]), filterAgentPresets(presets, "标准模式"))
+        assertEquals(listOf(presets[1]), filterAgentPresets(presets, "PTC"))
+        assertEquals(listOf(presets[2]), filterAgentPresets(presets, "审查"))
+        assertEquals(listOf(presets[2]), filterAgentPresets(presets, "检查变更"))
+        assertTrue(filterAgentPresets(presets, "missing").isEmpty())
+    }
 }
