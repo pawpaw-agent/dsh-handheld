@@ -25,6 +25,30 @@ internal data class PluginListOutcome(
     val errorMessage: String? = null,
 )
 
+internal data class NativePluginBundle(
+    val name: String,
+    val title: String,
+    val description: String,
+    val version: String = "",
+    val enabled: Boolean = false,
+    val installed: Boolean = false,
+    val official: Boolean = false,
+    val optional: Boolean = false,
+    val availability: String = "",
+    val readOnlyReason: String = "",
+    val error: String = "",
+) {
+    val readOnly: Boolean get() = readOnlyReason.isNotBlank()
+    val toggleable: Boolean get() = !readOnly && installed && availability != "missing"
+}
+
+internal data class PluginBundleListOutcome(
+    val ok: Boolean,
+    val bundles: List<NativePluginBundle> = emptyList(),
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
 internal data class PluginSetOutcome(
     val ok: Boolean,
     val application: String = "",
@@ -93,6 +117,63 @@ internal fun parsePluginListEnvelope(raw: String?): PluginListOutcome {
 }
 
 /** 插件列表搜索：大小写不敏感匹配标题/模块名/说明，空白查询返回全部。 */
+internal fun parsePluginBundleListEnvelope(raw: String?): PluginBundleListOutcome {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return PluginBundleListOutcome(false, errorCode = "empty", errorMessage = "Host 未返回插件包列表。")
+    val root = runCatching { JSONObject(text) }.getOrNull()
+        ?: return PluginBundleListOutcome(false, errorCode = "invalid", errorMessage = "插件包列表响应格式异常。")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        return PluginBundleListOutcome(
+            ok = false,
+            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+        )
+    }
+    val array = root.optJSONArray("value")
+        ?: return PluginBundleListOutcome(false, errorCode = "invalid", errorMessage = "插件包列表响应缺少 value。")
+    val result = ArrayList<NativePluginBundle>(array.length())
+    for (i in 0 until array.length()) {
+        val obj = array.optJSONObject(i) ?: continue
+        val name = obj.optString("name").trim()
+        if (name.isEmpty()) continue
+        val meta = obj.optJSONObject("meta")
+        val title = localizedPluginText(meta?.opt("title")).ifBlank { name }
+        val description = localizedPluginText(meta?.opt("description")).ifBlank { obj.optString("description").trim() }
+        val errorObj = obj.optJSONObject("error")
+        val errorMessage = errorObj?.optString("diagnostic")?.trim().orEmpty()
+            .ifBlank { errorObj?.optString("message")?.trim().orEmpty() }
+            .ifBlank { errorObj?.optString("code")?.trim().orEmpty() }
+        result.add(
+            NativePluginBundle(
+                name = name,
+                title = title,
+                description = description,
+                version = obj.optString("version").trim(),
+                enabled = obj.optBoolean("enabled", false),
+                installed = obj.optBoolean("installed", false),
+                official = obj.optBoolean("official", false),
+                optional = obj.optBoolean("optional", false),
+                availability = obj.optString("availability").trim(),
+                readOnlyReason = obj.optString("readOnlyReason").trim(),
+                error = errorMessage,
+            ),
+        )
+    }
+    return PluginBundleListOutcome(ok = true, bundles = result)
+}
+
+/** 插件包搜索：大小写不敏感匹配标题/包名/说明，空白查询返回全部。 */
+internal fun filterPluginBundles(bundles: List<NativePluginBundle>, query: String): List<NativePluginBundle> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return bundles
+    return bundles.filter { bundle ->
+        bundle.title.lowercase().contains(needle) ||
+            bundle.name.lowercase().contains(needle) ||
+            bundle.description.lowercase().contains(needle)
+    }
+}
+
 internal fun filterPluginRows(rows: List<NativePluginRow>, query: String): List<NativePluginRow> {
     val needle = query.trim().lowercase()
     if (needle.isEmpty()) return rows

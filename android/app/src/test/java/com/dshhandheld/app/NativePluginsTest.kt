@@ -89,4 +89,56 @@ class NativePluginsTest {
         assertEquals("需要重启", pluginRestartReasonLabel(""))
         assertNull(applied.errorMessage)
     }
+
+    @Test
+    fun parsesPluginBundlesAndFiltersThem() {
+        val raw = """{"ok":true,"value":[
+          {"name":"@dsh/alpha","official":true,"availability":"installation","version":"1.2.3","meta":{"title":{"zh-CN":"甲包","en":"Alpha"},"description":"甲包说明"},"enabled":true,"installed":true,"optional":false},
+          {"name":"@dsh/beta","availability":"missing","enabled":false,"installed":true,"readOnlyReason":"management-required","error":{"code":"management-required","diagnostic":"只读包"}},
+          {"name":"@dsh/gamma","description":"desc","enabled":false,"installed":false,"official":false,"optional":true},
+          {"title":"no-name","enabled":true}
+        ]}""".trimIndent()
+        val outcome = parsePluginBundleListEnvelope(raw)
+        assertTrue(outcome.ok)
+        assertEquals(3, outcome.bundles.size)
+        val alpha = outcome.bundles[0]
+        assertEquals("@dsh/alpha", alpha.name)
+        assertEquals("甲包", alpha.title)
+        assertEquals("甲包说明", alpha.description)
+        assertEquals("1.2.3", alpha.version)
+        assertTrue(alpha.enabled)
+        assertTrue(alpha.installed)
+        assertTrue(alpha.official)
+        assertTrue(alpha.toggleable)
+        val beta = outcome.bundles[1]
+        assertEquals("@dsh/beta", beta.title)
+        assertEquals("只读包", beta.error)
+        assertFalse(beta.toggleable)
+        assertTrue(beta.readOnly)
+        val gamma = outcome.bundles[2]
+        assertEquals("desc", gamma.description)
+        assertFalse(gamma.installed)
+        assertFalse(gamma.toggleable)
+        assertTrue(gamma.optional)
+        assertEquals(listOf("@dsh/alpha"), filterPluginBundles(outcome.bundles, "ALPHA").map { it.name })
+        assertTrue(filterPluginBundles(outcome.bundles, "只读包").isEmpty())
+        assertEquals(listOf("@dsh/beta"), filterPluginBundles(outcome.bundles, "@dsh/beta").map { it.name })
+        assertEquals(3, filterPluginBundles(outcome.bundles, "  ").size)
+        assertEquals(listOf("@dsh/gamma"), filterPluginBundles(outcome.bundles, "desc").map { it.name })
+    }
+
+    @Test
+    fun reportsPluginBundleErrors() {
+        val err = parsePluginBundleListEnvelope("""{"ok":false,"error":{"code":"plugin-manager/unavailable"}}""")
+        assertFalse(err.ok)
+        assertEquals("plugin-manager/unavailable", err.errorCode)
+        assertEquals("invalid", parsePluginBundleListEnvelope("no").errorCode)
+        assertEquals("empty", parsePluginBundleListEnvelope(null).errorCode)
+        val missing = parsePluginBundleListEnvelope("""{"ok":true}""")
+        assertFalse(missing.ok)
+        assertEquals("invalid", missing.errorCode)
+        val empty = parsePluginBundleListEnvelope("""{"ok":true,"value":[]}""")
+        assertTrue(empty.ok)
+        assertTrue(empty.bundles.isEmpty())
+    }
 }
