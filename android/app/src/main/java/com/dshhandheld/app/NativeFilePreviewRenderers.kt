@@ -670,7 +670,15 @@ private fun htmlAlignOf(style: HtmlInlineStyle): TextAlign? = when (style.align)
     else -> null
 }
 
-private fun htmlTextAlign(el: Element): TextAlign? = htmlAlignOf(parseHtmlStyleAttribute(el.attr("style")))
+private fun htmlTextAlign(el: Element): TextAlign? {
+    htmlAlignOf(parseHtmlStyleAttribute(el.attr("style")))?.let { return it }
+    return when (htmlLegacyAlignAttribute(el.attr("align"))) {
+        "center" -> TextAlign.Center
+        "right" -> TextAlign.End
+        "left" -> TextAlign.Start
+        else -> null
+    }
+}
 
 private fun htmlLineHeightSp(style: HtmlInlineStyle, fontSizeSp: Float, defaultScale: Float): Float =
     style.lineHeightSp ?: style.lineHeightMultiplier?.let { fontSizeSp * it } ?: (fontSizeSp * defaultScale)
@@ -974,11 +982,12 @@ private fun HtmlTableCellBody(
     header: Boolean,
     onOpenUrl: (String) -> Unit,
     imageContext: MarkdownImageContext?,
+    fallbackAlign: TextAlign? = null,
 ) {
     if (cell == null || cell.hasAttr("hidden") || parseHtmlStyleAttribute(cell.attr("style")).hidden) return
     val p = LocalDshPalette.current
     val images = cell.select("img")
-    val cellAlign = htmlTextAlign(cell) ?: TextAlign.Start
+    val cellAlign = htmlTextAlign(cell) ?: fallbackAlign ?: TextAlign.Start
     if (images.isEmpty()) {
         Text(
             text = htmlInlineAnnotated(cell, p, onOpenUrl),
@@ -1106,11 +1115,13 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                                     bottom = padding.bottomDp.dp,
                                 ),
                             ) {
+                                val row = rows.getOrNull(place.row)
                                 HtmlTableCellBody(
-                                    cell = rows.getOrNull(place.row)?.children()?.getOrNull(place.cellIndex),
+                                    cell = row?.children()?.getOrNull(place.cellIndex),
                                     header = header,
                                     onOpenUrl = onOpenUrl,
                                     imageContext = imageContext,
+                                    fallbackAlign = row?.let { htmlTextAlign(it) },
                                 )
                             }
                         }
