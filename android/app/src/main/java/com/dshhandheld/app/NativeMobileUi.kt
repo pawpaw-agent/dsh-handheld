@@ -1,7 +1,10 @@
 package com.dshhandheld.app
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.speech.RecognizerIntent
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.BackHandler
@@ -83,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
@@ -1102,6 +1106,10 @@ private fun MobileHeroScreen(
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val (pickImage, pickFile) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { img -> pickedImage = img }, onFile = { file -> pickedFile = file })
+    val voiceInput = rememberVoiceInput(
+        onTranscript = { spoken -> updateText(voiceTranscriptText(text, spoken)) },
+        onError = { error = it },
+    )
     val presetName = when (presetChoice) {
         "ptc" -> "PTC 模式"
         "standard" -> "标准模式"
@@ -1214,7 +1222,7 @@ private fun MobileHeroScreen(
                 sending = sending,
                 onSend = { send() },
                 onStop = {},
-                onVoice = { onToast("语音输入暂未支持") },
+                onVoice = { voiceInput() },
             )
             if (error != null) {
                 Spacer(Modifier.height(8.dp))
@@ -1530,6 +1538,33 @@ internal fun rememberMobileAttachmentPickers(
         }
     }
     return { imageLauncher.launch("image/*") } to { fileLauncher.launch("*/*") }
+}
+
+/** 系统语音识别（RecognizerIntent）：结果追加进当前草稿，取消/空白/无识别服务走 onError。 */
+@Composable
+internal fun rememberVoiceInput(
+    onTranscript: (String) -> Unit,
+    onError: (String) -> Unit,
+): () -> Unit {
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val results = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty()
+            val spoken = results.firstOrNull().orEmpty()
+            if (spoken.isBlank()) onError("未识别到语音内容") else onTranscript(spoken)
+        }
+    }
+    return {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出要发送的内容")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+        }
+        try {
+            launcher.launch(intent)
+        } catch (t: Throwable) {
+            onError("没有可用的语音识别服务")
+        }
+    }
 }
 
 private fun mobileDisplayName(context: Context, uri: Uri): String? = runCatching {

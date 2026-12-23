@@ -547,6 +547,10 @@ internal fun NativeMobileChatScreen(
         input = value
         composerDrafts.save(session.sessionId, value)
     }
+    val voiceInput = rememberVoiceInput(
+        onTranscript = { spoken -> updateInput(voiceTranscriptText(input, spoken)) },
+        onError = { onToast(it) },
+    )
     var pickedImage by remember(session.sessionId) { mutableStateOf<NativePickedImage?>(null) }
     var pickedFile by remember(session.sessionId) { mutableStateOf<NativePickedFile?>(null) }
     var sending by remember(session.sessionId) { mutableStateOf(false) }
@@ -1812,7 +1816,7 @@ internal fun NativeMobileChatScreen(
                     sendLabelForBusy = if (normalizeBusyEnter(busyEnterMode) == "steer") "插话发送" else "排队发送",
                     onSend = { sendNow() },
                     onStop = { stopNow() },
-                    onVoice = { onToast("语音输入暂未支持") },
+                    onVoice = { voiceInput() },
                     planModeActive = chatState.planModeActive,
                     planModePending = chatState.planModePending,
                     onExitPlanMode = { exitPlanModeNow() },
