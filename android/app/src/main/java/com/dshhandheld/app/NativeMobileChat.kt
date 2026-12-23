@@ -158,6 +158,7 @@ internal fun NativeMobileChatScreen(
     onSessionForked: (String) -> Unit = {},
     onOpenSessionReference: ((String) -> Unit)? = null,
     busyEnter: String = "queue",
+    programCallsOpen: Boolean = false,
     showCodeDiff: Boolean = true,
     subagentParentTitle: String = "",
     onOpenSubagentParent: (() -> Unit)? = null,
@@ -1603,6 +1604,7 @@ internal fun NativeMobileChatScreen(
                                         cwd = sessionCwd,
                                         home = hostHome,
                                         userQuestions = chatState.userQuestions,
+                                        programCallsOpen = programCallsOpen,
                                         onOpenFile = { rawPath -> toolPreviewPath = resolveToolPath(rawPath, sessionCwd, hostHome) },
                                         onOpenUrl = { url ->
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -1659,6 +1661,7 @@ internal fun NativeMobileChatScreen(
                                 cwd = sessionCwd,
                                 home = hostHome,
                                 userQuestions = chatState.userQuestions,
+                                programCallsOpen = programCallsOpen,
                                 onOpenFile = { rawPath -> toolPreviewPath = resolveToolPath(rawPath, sessionCwd, hostHome) },
                                 onOpenUrl = { url ->
                                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -2489,6 +2492,7 @@ internal fun ChatToolRootRow(
     onOpenFile: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
     initialExpanded: Boolean? = null,
+    programCallsOpen: Boolean = true,
 ) {
     val p = LocalDshPalette.current
     val isProgram = isToolProgramCall(row.toolName, row.subCalls)
@@ -2519,7 +2523,7 @@ internal fun ChatToolRootRow(
     val summaryError = !isProgram && (row.toolError || terminalLabel != null)
     val summaryLink = !summaryError && (rawPath != null || url != null)
     val hasDetail = if (isProgram) isCodeTool || row.subCalls.isNotEmpty() else directToolHasDetail(row.toolName, row.toolArgs, row.toolResult, row.toolImages.isNotEmpty(), row.toolDone)
-    var expanded by remember(row.key) { mutableStateOf(initialExpanded ?: isProgram) }
+    var expanded by remember(row.key) { mutableStateOf(initialExpanded ?: (isProgram && programCallsOpen)) }
     val rootRunning = !row.toolDone && !row.toolError
     val iconRes = if (isProgram) sharedActivity?.let { toolActivityIconRes(it) } ?: R.drawable.lucide_ic_hub else toolIconRes(row.toolName)
     val title = chatToolTitle(row.toolName, row.toolArgs, row.subCalls).ifBlank { "工具调用" }
