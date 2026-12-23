@@ -1588,6 +1588,8 @@ private fun NativeFilePreviewContent(
     var moreOpen by remember(path) { mutableStateOf(false) }
     var wrap by remember(path) { mutableStateOf(true) }
     var autoRefresh by remember(path) { mutableStateOf(true) }
+    var findOpen by remember(path) { mutableStateOf(false) }
+    var findQuery by remember(path) { mutableStateOf("") }
     var markdownLightbox by remember(path) { mutableStateOf<MarkdownLightboxImage?>(null) }
     var officeFontNotice by remember(path) { mutableStateOf<List<String>?>(null) }
     val imageContext = remember(activity, sessionId, path) {
@@ -1753,6 +1755,14 @@ private fun NativeFilePreviewContent(
         }
     }
 
+    val findSupported = (renderer == FileRenderer.CODE || renderer == FileRenderer.TEXT) && state is PreviewState.Text
+    val findText = (state as? PreviewState.Text)?.text.orEmpty()
+    LaunchedEffect(renderer, path) {
+        if (renderer != FileRenderer.CODE && renderer != FileRenderer.TEXT) {
+            findOpen = false
+            findQuery = ""
+        }
+    }
     Box(modifier.fillMaxSize().background(p.bgBase).testTag("native-file-preview")) {
         Column(Modifier.fillMaxSize()) {
             PreviewHeader(
@@ -1762,8 +1772,22 @@ private fun NativeFilePreviewContent(
                 showRendererMenu = renderers.size > 1,
                 onRendererMenu = { rendererMenuOpen = true },
                 onMore = { moreOpen = true },
+                findEnabled = findSupported,
+                onFind = {
+                    findOpen = !findOpen
+                    if (!findOpen) findQuery = ""
+                },
             )
             FilesHairline(p.borderL2)
+            if (findOpen && findSupported) {
+                PreviewFindBar(
+                    query = findQuery,
+                    matchCount = if (findQuery.isBlank()) -1 else previewFindMatchCount(findText, findQuery),
+                    onQueryChange = { findQuery = it.take(200) },
+                    onClose = { findOpen = false; findQuery = "" },
+                )
+                FilesHairline(p.borderL2)
+            }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (val s = state) {
                     PreviewState.Loading -> FilesLoadingState("正在读取…")
@@ -1793,6 +1817,7 @@ private fun NativeFilePreviewContent(
                             moreError = s.moreError,
                             onLoadMore = onLoadMore,
                             wrap = wrap,
+                            findQuery = if (findOpen && findSupported) findQuery else "",
                         )
                         FileRenderer.MARKDOWN -> MarkdownPreviewBody(
                             text = s.text,
@@ -1819,7 +1844,12 @@ private fun NativeFilePreviewContent(
                             imageContext = imageContext,
                         )
                         FileRenderer.SVG -> SvgPreviewBody(text = s.text, displayName = displayName)
-                        else -> TextPreviewBody(state = s, code = false, onLoadMore = onLoadMore)
+                        else -> TextPreviewBody(
+                            state = s,
+                            code = false,
+                            onLoadMore = onLoadMore,
+                            findQuery = if (findOpen && findSupported) findQuery else "",
+                        )
                     }
                 }
             }
@@ -1871,6 +1901,8 @@ private fun PreviewHeader(
     showRendererMenu: Boolean,
     onRendererMenu: () -> Unit,
     onMore: () -> Unit,
+    findEnabled: Boolean = false,
+    onFind: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(start = 2.dp, end = 4.dp),
@@ -1878,11 +1910,58 @@ private fun PreviewHeader(
     ) {
         FilesIconAction(R.drawable.lucide_ic_chevron_left, "返回", onBack)
         Spacer(Modifier.weight(1f))
+        if (findEnabled) {
+            FilesIconAction(R.drawable.lucide_ic_search, "查找内容", onFind)
+        }
         if (showRendererMenu) {
             FilesIconAction(R.drawable.lucide_ic_file_text, "切换预览方式", onRendererMenu)
         }
         FilesIconAction(R.drawable.lucide_ic_refresh_cw, "重新读取", onReload, enabled = reloadEnabled)
         FilesIconAction(R.drawable.lucide_ic_ellipsis, "更多", onMore)
+    }
+}
+
+@Composable
+private fun PreviewFindBar(
+    query: String,
+    matchCount: Int,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            modifier = Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(12.dp))
+                .background(p.inputMajor).border(1.dp, p.borderL3, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp),
+            textStyle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, color = p.textPrimary),
+            cursorBrush = SolidColor(p.accent),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text("查找内容", color = p.textTertiary, fontSize = 14.sp, maxLines = 1)
+                    }
+                    inner()
+                }
+            },
+        )
+        if (matchCount >= 0) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (matchCount == 0) "无匹配" else matchCount.toString() + " 处匹配",
+                color = if (matchCount == 0) p.error else p.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+            )
+        }
+        FilesIconAction(R.drawable.lucide_ic_x, "关闭查找", onClose, iconSize = 18.dp)
     }
 }
 
@@ -2004,10 +2083,25 @@ private fun PreviewSwitchRow(label: String, subtitle: String, checked: Boolean, 
 }
 
 @Composable
-private fun TextPreviewBody(state: PreviewState.Text, code: Boolean, onLoadMore: () -> Unit) {
+private fun TextPreviewBody(state: PreviewState.Text, code: Boolean, onLoadMore: () -> Unit, findQuery: String = "") {
     val p = LocalDshPalette.current
     val vertical = rememberScrollState()
     val horizontal = rememberScrollState()
+    val findHighlight = p.accent.copy(alpha = 0.28f)
+    val shownText = remember(state.text, findQuery, findHighlight) {
+        if (findQuery.isBlank()) {
+            AnnotatedString(state.text)
+        } else {
+            buildAnnotatedString {
+                append(state.text)
+                previewFindRanges(state.text, findQuery).forEach { range ->
+                    val start = range.first.coerceIn(0, state.text.length)
+                    val end = (range.last + 1).coerceIn(start, state.text.length)
+                    if (end > start) addStyle(SpanStyle(background = findHighlight), start, end)
+                }
+            }
+        }
+    }
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(vertical).padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
@@ -2017,7 +2111,7 @@ private fun TextPreviewBody(state: PreviewState.Text, code: Boolean, onLoadMore:
             code -> Box(Modifier.horizontalScroll(horizontal)) {
                 SelectionContainer {
                     Text(
-                        text = state.text,
+                        text = shownText,
                         color = p.textPrimary,
                         fontSize = 12.5.sp,
                         lineHeight = 20.sp,
@@ -2028,7 +2122,7 @@ private fun TextPreviewBody(state: PreviewState.Text, code: Boolean, onLoadMore:
             }
             else -> SelectionContainer {
                 Text(
-                    text = state.text,
+                    text = shownText,
                     color = p.textPrimary,
                     fontSize = 14.sp,
                     lineHeight = 23.sp,

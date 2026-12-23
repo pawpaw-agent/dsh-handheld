@@ -130,4 +130,18 @@ class NativeFilePreviewModelTest {
         assertTrue(markdown.download)
         assertFalse(markdown.wrap)
     }
+
+    @Test
+    fun findsNonOverlappingPreviewRanges() {
+        assertEquals(emptyList<IntRange>(), previewFindRanges("abc", ""))
+        assertEquals(emptyList<IntRange>(), previewFindRanges("abc", "   "))
+        assertEquals(emptyList<IntRange>(), previewFindRanges("", "a"))
+        assertEquals(listOf(0..1, 6..7), previewFindRanges("ab xx AB", "ab"))
+        assertEquals(listOf(0..1, 2..3), previewFindRanges("aaaa", "aa"))
+        assertEquals(listOf(2..3), previewFindRanges("xxAb", "ab"))
+        assertEquals(emptyList<IntRange>(), previewFindRanges("abc", "z"))
+        assertEquals(listOf(1..2), previewFindRanges("x颜色y", "颜色"))
+        assertEquals(3, previewFindMatchCount("aA a", "a"))
+        assertEquals(0, previewFindMatchCount("abc", ""))
+    }
 }
