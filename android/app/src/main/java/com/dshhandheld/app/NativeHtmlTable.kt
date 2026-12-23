@@ -5,7 +5,7 @@ import kotlin.math.max
 /**
  * HTML 预览表格的网格布局（对齐浏览器 colspan/rowspan 的基本占位语义）：
  * 按行从左到右放置单元格，跳过已被上方 rowspan 占用的列；colspan/rowspan 限制在 1..MAX_SPAN。
- * 这里只计算列数与每个单元格的起点/跨度；渲染层负责按跨度展示（rowspan 通过占位跳过实现，不拉伸行高）。
+ * 这里只计算列数与每个单元格的起点/跨度；渲染层按跨度展示，并用 htmlTableRowHeights 把跨行单元格的实测高度分配到所跨行。
  */
 internal const val HTML_TABLE_MAX_SPAN = 20
 
@@ -49,4 +49,47 @@ internal fun layoutHtmlTable(rows: List<List<HtmlTableCellSpan>>, maxSpan: Int =
         }
     }
     return HtmlTableLayout(colCount = colCount, placements = placements)
+}
+
+/**
+ * 将 rowSpan 单元格的实测高度分配到其覆盖的逻辑行，保证跨行单元格能撑满跨行区域：
+ * - 先以 rowSpan=1 单元格的实测高度取每行基础高度；
+ * - 跨行单元格若高于其覆盖行基础高度之和，把差额平均分配（整数余数从首行起 +1）；
+ * - 越界行/空表返回安全结果（行数上限为 rowCount）。
+ */
+internal fun htmlTableRowHeights(
+    rowCount: Int,
+    placements: List<HtmlTableCellPlacement>,
+    measuredHeights: Map<HtmlTableCellPlacement, Int>,
+): List<Int> {
+    if (rowCount <= 0) return emptyList()
+    val heights = IntArray(rowCount)
+    for (place in placements) {
+        if (place.rowSpan != 1 || place.row !in 0 until rowCount) continue
+        heights[place.row] = maxOf(heights[place.row], (measuredHeights[place] ?: 0).coerceAtLeast(0))
+    }
+    val spanning = placements.filter { it.rowSpan > 1 }.sortedWith(compareBy({ it.row }, { it.rowSpan }))
+    for (place in spanning) {
+        val start = place.row.coerceIn(0, rowCount - 1)
+        val end = minOf(rowCount, start + place.rowSpan)
+        if (end <= start) continue
+        val needed = (measuredHeights[place] ?: 0).coerceAtLeast(0)
+        val current = (start until end).sumOf { heights[it] }
+        val extra = needed - current
+        if (extra <= 0) continue
+        val per = extra / (end - start)
+        val remainder = extra % (end - start)
+        for (row in start until end) {
+            heights[row] += per
+            if (row - start < remainder) heights[row] += 1
+        }
+    }
+    return heights.toList()
+}
+
+/** rowSpan 单元格最终高度：覆盖行高度之和（rowSpan=1 则等于所在行高度）。 */
+internal fun htmlTableSpanHeight(rowHeights: List<Int>, row: Int, rowSpan: Int): Int {
+    if (rowHeights.isEmpty() || row !in rowHeights.indices) return 0
+    val end = minOf(rowHeights.size, row + rowSpan.coerceAtLeast(1))
+    return (row until end).sumOf { rowHeights[it] }
 }

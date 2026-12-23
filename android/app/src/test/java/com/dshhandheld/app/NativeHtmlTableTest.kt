@@ -69,4 +69,43 @@ class NativeHtmlTableTest {
         assertEquals(0, empty.colCount)
         assertEquals(0, empty.placements.size)
     }
+
+    @Test
+    fun distributesRowspanHeightsAcrossCoveredRows() {
+        val first = HtmlTableCellPlacement(0, 0, 0, 1, 2)
+        val otherA = HtmlTableCellPlacement(1, 0, 1, 1, 1)
+        val otherB = HtmlTableCellPlacement(0, 1, 1, 1, 1)
+        val third = HtmlTableCellPlacement(0, 2, 0, 1, 1)
+        val placements = listOf(first, otherA, otherB, third)
+        // rowSpan 单元格 100，两行基础各 20 -> 每行补 30 变成 50/50。
+        assertEquals(
+            listOf(50, 50, 10),
+            htmlTableRowHeights(3, placements, mapOf(first to 100, otherA to 20, otherB to 20, third to 10)),
+        )
+        // rowSpan 单元格比已覆盖行更矮时，只按单行基础高度保留。
+        assertEquals(
+            listOf(40, 30, 10),
+            htmlTableRowHeights(3, placements, mapOf(first to 10, otherA to 40, otherB to 30, third to 10)),
+        )
+        // 奇数差额按首行优先分配余数：100-30=70，两行 +35；若差额 71 -> 36/35。
+        assertEquals(
+            listOf(56, 55),
+            htmlTableRowHeights(2, listOf(first), mapOf(first to 111)),
+        )
+        assertEquals(listOf(0, 0), htmlTableRowHeights(2, listOf(first), emptyMap()))
+        // rowSpan 越界时截断到 rowCount。
+        assertEquals(listOf(50, 50), htmlTableRowHeights(2, listOf(first), mapOf(first to 100)))
+        assertEquals(emptyList<Int>(), htmlTableRowHeights(0, placements, mapOf(first to 100)))
+    }
+
+    @Test
+    fun computesSpanHeightFromRowHeights() {
+        val heights = listOf(20, 30, 40)
+        assertEquals(50, htmlTableSpanHeight(heights, row = 0, rowSpan = 2))
+        assertEquals(90, htmlTableSpanHeight(heights, row = 0, rowSpan = 3))
+        assertEquals(30, htmlTableSpanHeight(heights, row = 1, rowSpan = 1))
+        assertEquals(40, htmlTableSpanHeight(heights, row = 2, rowSpan = 5))
+        assertEquals(0, htmlTableSpanHeight(heights, row = 5, rowSpan = 1))
+        assertEquals(0, htmlTableSpanHeight(emptyList(), row = 0, rowSpan = 1))
+    }
 }
