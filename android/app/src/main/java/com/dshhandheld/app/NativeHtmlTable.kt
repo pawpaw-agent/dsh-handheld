@@ -202,6 +202,24 @@ internal data class HtmlTableCellBorder(
         topStyle() == rightStyle() && rightStyle() == bottomStyle() && bottomStyle() == leftStyle()
 }
 
+/** HTML 块容器边框：与单元格同样读取 border 简写/四边覆盖，但缺省宽度为 0（普通块无边框）。 */
+internal fun htmlBlockBorder(style: HtmlInlineStyle): HtmlTableCellBorder = HtmlTableCellBorder(
+    widthDp = style.borderWidthDp ?: 0f,
+    colorArgb = style.borderColor,
+    topWidthDp = style.borderTopWidthDp,
+    rightWidthDp = style.borderRightWidthDp,
+    bottomWidthDp = style.borderBottomWidthDp,
+    leftWidthDp = style.borderLeftWidthDp,
+    topColorArgb = style.borderTopColor,
+    rightColorArgb = style.borderRightColor,
+    bottomColorArgb = style.borderBottomColor,
+    leftColorArgb = style.borderLeftColor,
+    topStyle = style.borderTopStyle,
+    rightStyle = style.borderRightStyle,
+    bottomStyle = style.borderBottomStyle,
+    leftStyle = style.borderLeftStyle,
+)
+
 /** 表格单元格边框：取 inline style 的 border 宽度/颜色与四边覆盖，未设置回退默认 0.5dp 网格线颜色。 */
 internal fun htmlTableCellBorder(styleRaw: String?): HtmlTableCellBorder {
     val style = parseHtmlStyleAttribute(styleRaw)

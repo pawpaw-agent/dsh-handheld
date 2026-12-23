@@ -1060,13 +1060,50 @@ private fun HtmlBlockStyledBox(style: HtmlInlineStyle, content: @Composable () -
     val right = style.paddingRightDp ?: 0f
     val bottom = style.paddingBottomDp ?: 0f
     val left = style.paddingLeftDp ?: 0f
-    if (bg == null && top == 0f && right == 0f && bottom == 0f && left == 0f) {
+    val border = htmlBlockBorder(style)
+    val hasBorder = border.top() > 0f || border.right() > 0f || border.bottom() > 0f || border.left() > 0f
+    if (bg == null && !hasBorder && top == 0f && right == 0f && bottom == 0f && left == 0f) {
         content()
         return
+    }
+    val borderModifier = when {
+        !hasBorder -> Modifier
+        border.isUniform() && border.uniformStyle() == "solid" -> {
+            Modifier.border(border.top().dp, border.uniformColor()?.let { Color(it) } ?: p.borderL1)
+        }
+        else -> Modifier.drawBehind {
+            val fallback = p.borderL1
+            val topColor = border.topColor()?.let { Color(it) } ?: fallback
+            val rightColor = border.rightColor()?.let { Color(it) } ?: fallback
+            val bottomColor = border.bottomColor()?.let { Color(it) } ?: fallback
+            val leftColor = border.leftColor()?.let { Color(it) } ?: fallback
+            val topPx = border.top().dp.toPx()
+            val rightPx = border.right().dp.toPx()
+            val bottomPx = border.bottom().dp.toPx()
+            val leftPx = border.left().dp.toPx()
+            val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+            val dots = PathEffect.dashPathEffect(floatArrayOf(1.dp.toPx(), 3.dp.toPx()))
+            fun stroke(styleName: String, color: Color, start: Offset, end: Offset, width: Float) {
+                if (width <= 0f || styleName == "none") return
+                drawLine(
+                    color = color,
+                    start = start,
+                    end = end,
+                    strokeWidth = width,
+                    cap = if (styleName == "dotted") StrokeCap.Round else StrokeCap.Butt,
+                    pathEffect = if (styleName == "dashed") dash else if (styleName == "dotted") dots else null,
+                )
+            }
+            if (topPx > 0f) stroke(border.topStyle(), topColor, Offset(0f, topPx / 2f), Offset(size.width, topPx / 2f), topPx)
+            if (rightPx > 0f) stroke(border.rightStyle(), rightColor, Offset(size.width - rightPx / 2f, 0f), Offset(size.width - rightPx / 2f, size.height), rightPx)
+            if (bottomPx > 0f) stroke(border.bottomStyle(), bottomColor, Offset(0f, size.height - bottomPx / 2f), Offset(size.width, size.height - bottomPx / 2f), bottomPx)
+            if (leftPx > 0f) stroke(border.leftStyle(), leftColor, Offset(leftPx / 2f, 0f), Offset(leftPx / 2f, size.height), leftPx)
+        }
     }
     Box(
         Modifier.fillMaxWidth()
             .then(if (bg != null) Modifier.background(bg) else Modifier)
+            .then(borderModifier)
             .padding(top.dp, right.dp, bottom.dp, left.dp),
     ) { content() }
 }
