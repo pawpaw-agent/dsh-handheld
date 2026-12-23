@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,8 +83,11 @@ internal fun NativePluginsScreen(
         loading = true
         error = null
         bundleError = null
-        val pluginRaw = withContext(Dispatchers.IO) { runCatching { activity.listPlugins() }.getOrNull() }
-        val bundleRaw = withContext(Dispatchers.IO) { runCatching { activity.listPluginBundles() }.getOrNull() }
+        val (pluginRaw, bundleRaw) = coroutineScope {
+            val plugins = async(Dispatchers.IO) { runCatching { activity.listPlugins() }.getOrNull() }
+            val bundles = async(Dispatchers.IO) { runCatching { activity.listPluginBundles() }.getOrNull() }
+            plugins.await() to bundles.await()
+        }
         if (pluginRaw == null) {
             error = "无法连接 Host，请稍后重试。"
         } else {
