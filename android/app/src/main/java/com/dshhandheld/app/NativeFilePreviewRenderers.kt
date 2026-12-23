@@ -1053,6 +1053,13 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
             htmlTableCellPadding(cell?.attr("style"))
         }
     }
+    val cellBorders = remember(rows, layout) {
+        layout.placements.map { place ->
+            val tr = rows.getOrNull(place.row)
+            val cell = tr?.children()?.getOrNull(place.cellIndex)
+            htmlTableCellBorder(cell?.attr("style"))
+        }
+    }
     val horizontal = rememberScrollState()
     Column(Modifier.fillMaxWidth()) {
         if (caption != null && caption.text().isNotBlank()) {
@@ -1080,8 +1087,12 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                             val background = cellBackgrounds.getOrElse(idx) { HtmlTableCellBackground() }
                             val color = background.argb?.let { Color(it) }
                                 ?: if (background.headerTint) p.bgSidebar else Color.Transparent
+                            val border = cellBorders.getOrElse(idx) { HtmlTableCellBorder() }
+                            val borderColor = border.colorArgb?.let { Color(it) } ?: p.borderL1
                             Box(
-                                Modifier.background(color).border(0.5.dp, p.borderL1),
+                                Modifier.background(color).then(
+                                    if (border.widthDp > 0f) Modifier.border(border.widthDp.dp, borderColor) else Modifier,
+                                ),
                             )
                         }
                         layout.placements.forEachIndexed { idx, place ->

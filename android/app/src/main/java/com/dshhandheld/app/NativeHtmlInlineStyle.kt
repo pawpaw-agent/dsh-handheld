@@ -29,6 +29,9 @@ internal data class HtmlInlineStyle(
     val paddingRightDp: Float? = null,
     val paddingBottomDp: Float? = null,
     val paddingLeftDp: Float? = null,
+    /** 表格单元格边框宽度/颜色（px/pt/sp→dp 0..8；border-style none/hidden 置 0）。 */
+    val borderWidthDp: Float? = null,
+    val borderColor: Int? = null,
     /** CSS font-family 为等宽族（monospace/Menlo/Consolas 等）时使用代码字体。 */
     val monospace: Boolean = false,
     /** 绝对 letter-spacing（px/pt/sp/em/rem），限制在 -2..20sp。 */
@@ -63,6 +66,8 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         paddingRightDp = overlay.paddingRightDp ?: base.paddingRightDp,
         paddingBottomDp = overlay.paddingBottomDp ?: base.paddingBottomDp,
         paddingLeftDp = overlay.paddingLeftDp ?: base.paddingLeftDp,
+        borderWidthDp = overlay.borderWidthDp ?: base.borderWidthDp,
+        borderColor = overlay.borderColor ?: base.borderColor,
         monospace = base.monospace || overlay.monospace,
         letterSpacingSp = overlay.letterSpacingSp ?: base.letterSpacingSp,
         hidden = base.hidden || overlay.hidden,
@@ -366,6 +371,67 @@ private fun parseCssPaddingShorthand(raw: String): List<Float>? {
     return values
 }
 
+
+/** CSS border 宽度：px/sp 原值、pt×4/3、0；限制 0..8；thin=1 medium=2 thick=4（CSS 近似）。 */
+private fun parseCssBorderWidthDp(raw: String?): Float? {
+    val text = raw?.trim()?.lowercase().orEmpty()
+    when (text) {
+        "thin" -> return 1f
+        "medium" -> return 2f
+        "thick" -> return 4f
+    }
+    if (text == "0") return 0f
+    val matched = Regex("^([0-9]+(?:\\.[0-9]+)?)(px|pt|sp)$").matchEntire(text) ?: return null
+    val number = matched.groupValues[1].toFloatOrNull() ?: return null
+    val value = when (matched.groupValues[2]) {
+        "px", "sp" -> number
+        "pt" -> number * 4f / 3f
+        else -> return null
+    }
+    if (!value.isFinite()) return null
+    return value.coerceIn(0f, 8f)
+}
+
+/** 解析 border 简写：识别宽度、颜色与样式；none/hidden 使整条边框不可见（宽度 0）。 */
+private fun parseCssBorderShorthand(raw: String): Pair<Float?, Int?>? {
+    val rawTokens = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (rawTokens.isEmpty()) return null
+    val tokens = ArrayList<String>(rawTokens.size)
+    var i = 0
+    while (i < rawTokens.size) {
+        var token = rawTokens[i]
+        if (token.contains('(') && !token.contains(')')) {
+            while (i + 1 < rawTokens.size && !token.contains(')')) {
+                i++
+                token += " " + rawTokens[i]
+            }
+        }
+        tokens += token
+        i++
+    }
+    var width: Float? = null
+    var color: Int? = null
+    var styleRecognized = false
+    var none = false
+    for (token in tokens) {
+        val lower = token.lowercase()
+        when {
+            lower == "none" || lower == "hidden" -> { none = true; styleRecognized = true }
+            lower == "solid" || lower == "dashed" || lower == "dotted" || lower == "double" ||
+                lower == "groove" || lower == "ridge" || lower == "inset" || lower == "outset" -> styleRecognized = true
+            else -> {
+                val w = parseCssBorderWidthDp(token)
+                if (w != null && width == null) { width = w; continue }
+                val c = parseCssColorValue(token)
+                if (c != null && color == null) { color = c; continue }
+            }
+        }
+    }
+    if (!styleRecognized && width == null && color == null) return null
+    if (none) width = 0f
+    return width to color
+}
+
 internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
     var style = HtmlInlineStyle()
     raw.orEmpty().split(';').forEach { declaration ->
@@ -436,6 +502,17 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
             "padding-right" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingRightDp = it) }
             "padding-bottom" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingBottomDp = it) }
             "padding-left" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingLeftDp = it) }
+            "border" -> parseCssBorderShorthand(value)?.let { (width, color) ->
+                style = style.copy(
+                    borderWidthDp = width ?: style.borderWidthDp,
+                    borderColor = color ?: style.borderColor,
+                )
+            }
+            "border-width" -> parseCssBorderWidthDp(value)?.let { style = style.copy(borderWidthDp = it) }
+            "border-color" -> parseCssColorValue(value)?.let { style = style.copy(borderColor = it) }
+            "border-style" -> if (value.split(Regex("\\s+")).any { it == "none" || it == "hidden" }) {
+                style = style.copy(borderWidthDp = 0f)
+            }
         }
     }
     return style
