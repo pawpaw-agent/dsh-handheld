@@ -240,6 +240,15 @@ class NativeClientActivity : ComponentActivity() {
     fun removePluginBundle(packageName: String): String =
         rpcEnvelopeRaw("pluginManager/removeBundle", JSONObject().put("name", packageName).toString())
 
+    /** 原生插件页：安装插件包（npm 名/Git/本地路径）；approvedBuilds 非空时附带构建脚本授权。 */
+    fun installPluginBundle(spec: String, approvedBuilds: List<String> = emptyList()): String {
+        val options = JSONObject().put("enabled", true)
+        if (approvedBuilds.isNotEmpty()) {
+            options.put("approvedBuilds", JSONArray(approvedBuilds))
+        }
+        return rpcEnvelopeRaw("pluginManager/installBundle", JSONObject().put("spec", spec).put("options", options).toString())
+    }
+
     /** 同 [rpcRaw]，但返回完整 `result` object（可读取 `ok:false,error.details`，如归档活动检查）。 */
     fun rpcEnvelopeRaw(method: String, argsJson: String): String = authed { it.rpcEnvelope(method, argsJson) }
 
