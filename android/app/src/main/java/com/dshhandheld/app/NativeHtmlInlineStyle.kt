@@ -36,6 +36,10 @@ internal data class HtmlInlineStyle(
     val borderRightWidthDp: Float? = null,
     val borderBottomWidthDp: Float? = null,
     val borderLeftWidthDp: Float? = null,
+    val borderTopColor: Int? = null,
+    val borderRightColor: Int? = null,
+    val borderBottomColor: Int? = null,
+    val borderLeftColor: Int? = null,
     /** CSS font-family 为等宽族（monospace/Menlo/Consolas 等）时使用代码字体。 */
     val monospace: Boolean = false,
     /** 绝对 letter-spacing（px/pt/sp/em/rem），限制在 -2..20sp。 */
@@ -76,6 +80,10 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         borderRightWidthDp = overlay.borderRightWidthDp ?: base.borderRightWidthDp,
         borderBottomWidthDp = overlay.borderBottomWidthDp ?: base.borderBottomWidthDp,
         borderLeftWidthDp = overlay.borderLeftWidthDp ?: base.borderLeftWidthDp,
+        borderTopColor = overlay.borderTopColor ?: base.borderTopColor,
+        borderRightColor = overlay.borderRightColor ?: base.borderRightColor,
+        borderBottomColor = overlay.borderBottomColor ?: base.borderBottomColor,
+        borderLeftColor = overlay.borderLeftColor ?: base.borderLeftColor,
         monospace = base.monospace || overlay.monospace,
         letterSpacingSp = overlay.letterSpacingSp ?: base.letterSpacingSp,
         hidden = base.hidden || overlay.hidden,
@@ -409,10 +417,10 @@ private fun parseCssBorderWidthShorthand(raw: String): List<Float>? {
     return values
 }
 
-/** 解析 border 简写：识别宽度、颜色与样式；none/hidden 使整条边框不可见（宽度 0）。 */
-private fun parseCssBorderShorthand(raw: String): Pair<Float?, Int?>? {
+/** CSS 分词：空白分隔，括号内空格合并为一个 token（rgb(...) 等）。 */
+private fun splitCssValueTokens(raw: String): List<String> {
     val rawTokens = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    if (rawTokens.isEmpty()) return null
+    if (rawTokens.isEmpty()) return emptyList()
     val tokens = ArrayList<String>(rawTokens.size)
     var i = 0
     while (i < rawTokens.size) {
@@ -426,6 +434,20 @@ private fun parseCssBorderShorthand(raw: String): Pair<Float?, Int?>? {
         tokens += token
         i++
     }
+    return tokens
+}
+
+/** 解析 border-color 简写（1..4 个颜色）；任何 token 非法返回 null。 */
+private fun parseCssBorderColorShorthand(raw: String): List<Int>? {
+    val tokens = splitCssValueTokens(raw)
+    if (tokens.isEmpty() || tokens.size > 4) return null
+    return tokens.map { parseCssColorValue(it) ?: return null }
+}
+
+/** 解析 border 简写：识别宽度、颜色与样式；none/hidden 使整条边框不可见（宽度 0）。 */
+private fun parseCssBorderShorthand(raw: String): Pair<Float?, Int?>? {
+    val tokens = splitCssValueTokens(raw)
+    if (tokens.isEmpty()) return null
     var width: Float? = null
     var color: Int? = null
     var styleRecognized = false
@@ -535,15 +557,22 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
                     borderRightWidthDp = null,
                     borderBottomWidthDp = null,
                     borderLeftWidthDp = null,
+                    borderTopColor = null,
+                    borderRightColor = null,
+                    borderBottomColor = null,
+                    borderLeftColor = null,
                 )
             }
             "border-top", "border-right", "border-bottom", "border-left" -> parseCssBorderShorthand(value)?.let { (width, color) ->
                 style = style.copy(
-                    borderColor = color ?: style.borderColor,
                     borderTopWidthDp = if (key == "border-top") width ?: style.borderTopWidthDp else style.borderTopWidthDp,
                     borderRightWidthDp = if (key == "border-right") width ?: style.borderRightWidthDp else style.borderRightWidthDp,
                     borderBottomWidthDp = if (key == "border-bottom") width ?: style.borderBottomWidthDp else style.borderBottomWidthDp,
                     borderLeftWidthDp = if (key == "border-left") width ?: style.borderLeftWidthDp else style.borderLeftWidthDp,
+                    borderTopColor = if (key == "border-top") color ?: style.borderTopColor else style.borderTopColor,
+                    borderRightColor = if (key == "border-right") color ?: style.borderRightColor else style.borderRightColor,
+                    borderBottomColor = if (key == "border-bottom") color ?: style.borderBottomColor else style.borderBottomColor,
+                    borderLeftColor = if (key == "border-left") color ?: style.borderLeftColor else style.borderLeftColor,
                 )
             }
             "border-width" -> parseCssBorderWidthShorthand(value)?.let { widths ->
@@ -559,7 +588,23 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
                     borderLeftWidthDp = left,
                 )
             }
-            "border-color" -> parseCssColorValue(value)?.let { style = style.copy(borderColor = it) }
+            "border-color" -> parseCssBorderColorShorthand(value)?.let { colors ->
+                val top = colors[0]
+                val right = colors.getOrElse(1) { top }
+                val bottom = colors.getOrElse(2) { top }
+                val left = colors.getOrElse(3) { right }
+                style = style.copy(
+                    borderColor = top,
+                    borderTopColor = if (colors.size == 1) null else top,
+                    borderRightColor = if (colors.size == 1) null else right,
+                    borderBottomColor = if (colors.size == 1) null else bottom,
+                    borderLeftColor = if (colors.size == 1) null else left,
+                )
+            }
+            "border-top-color" -> parseCssColorValue(value)?.let { style = style.copy(borderTopColor = it) }
+            "border-right-color" -> parseCssColorValue(value)?.let { style = style.copy(borderRightColor = it) }
+            "border-bottom-color" -> parseCssColorValue(value)?.let { style = style.copy(borderBottomColor = it) }
+            "border-left-color" -> parseCssColorValue(value)?.let { style = style.copy(borderLeftColor = it) }
             "border-style" -> if (value.split(Regex("\\s+")).any { it == "none" || it == "hidden" }) {
                 style = style.copy(
                     borderWidthDp = 0f,

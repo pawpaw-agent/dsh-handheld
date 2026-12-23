@@ -1100,18 +1100,23 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                             val color = background.argb?.let { Color(it) }
                                 ?: if (background.headerTint) p.bgSidebar else Color.Transparent
                             val border = cellBorders.getOrElse(idx) { HtmlTableCellBorder() }
-                            val borderColor = border.colorArgb?.let { Color(it) } ?: p.borderL1
                             val borderModifier = if (border.isUniform()) {
+                                val borderColor = border.uniformColor()?.let { Color(it) } ?: p.borderL1
                                 if (border.widthDp > 0f) Modifier.border(border.widthDp.dp, borderColor) else Modifier
                             } else Modifier.drawBehind {
+                                val fallback = p.borderL1
+                                val topColor = border.topColor()?.let { Color(it) } ?: fallback
+                                val rightColor = border.rightColor()?.let { Color(it) } ?: fallback
+                                val bottomColor = border.bottomColor()?.let { Color(it) } ?: fallback
+                                val leftColor = border.leftColor()?.let { Color(it) } ?: fallback
                                 val top = border.top().dp.toPx()
                                 val right = border.right().dp.toPx()
                                 val bottom = border.bottom().dp.toPx()
                                 val left = border.left().dp.toPx()
-                                if (top > 0f) drawLine(borderColor, Offset(0f, top / 2f), Offset(size.width, top / 2f), strokeWidth = top)
-                                if (bottom > 0f) drawLine(borderColor, Offset(0f, size.height - bottom / 2f), Offset(size.width, size.height - bottom / 2f), strokeWidth = bottom)
-                                if (left > 0f) drawLine(borderColor, Offset(left / 2f, 0f), Offset(left / 2f, size.height), strokeWidth = left)
-                                if (right > 0f) drawLine(borderColor, Offset(size.width - right / 2f, 0f), Offset(size.width - right / 2f, size.height), strokeWidth = right)
+                                if (top > 0f) drawLine(topColor, Offset(0f, top / 2f), Offset(size.width, top / 2f), strokeWidth = top)
+                                if (bottom > 0f) drawLine(bottomColor, Offset(0f, size.height - bottom / 2f), Offset(size.width, size.height - bottom / 2f), strokeWidth = bottom)
+                                if (left > 0f) drawLine(leftColor, Offset(left / 2f, 0f), Offset(left / 2f, size.height), strokeWidth = left)
+                                if (right > 0f) drawLine(rightColor, Offset(size.width - right / 2f, 0f), Offset(size.width - right / 2f, size.height), strokeWidth = right)
                             }
                             Box(Modifier.background(color).then(borderModifier))
                         }
