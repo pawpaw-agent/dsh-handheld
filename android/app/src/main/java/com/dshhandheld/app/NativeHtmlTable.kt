@@ -9,6 +9,16 @@ import kotlin.math.max
  */
 internal const val HTML_TABLE_MAX_SPAN = 20
 
+/** caption 对齐：CSS 默认居中；inline text-align 优先，其次旧式 align 属性，left/start → Start，right/end → End。 */
+internal enum class HtmlCaptionAlign { Start, Center, End }
+
+internal fun htmlCaptionAlign(styleRaw: String?, alignAttr: String?): HtmlCaptionAlign =
+    when (parseHtmlStyleAttribute(styleRaw).align ?: htmlLegacyAlignAttribute(alignAttr) ?: "center") {
+        "left", "start" -> HtmlCaptionAlign.Start
+        "right", "end" -> HtmlCaptionAlign.End
+        else -> HtmlCaptionAlign.Center
+    }
+
 internal data class HtmlTableCellSpan(val colSpan: Int, val rowSpan: Int)
 
 internal data class HtmlTableCellPlacement(
