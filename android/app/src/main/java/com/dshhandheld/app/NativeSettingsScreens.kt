@@ -197,7 +197,7 @@ internal fun filterProviderRows(rows: List<ProviderRowUi>, query: String): List<
     }
 }
 
-private data class AgentPresetUi(
+internal data class AgentPresetUi(
     val id: String,
     val isDefault: Boolean,
     val name: String?,
@@ -766,11 +766,21 @@ private fun builtinPresetDescription(id: String): String? = when (id) {
     else -> null
 }
 
-private fun presetDisplayName(preset: AgentPresetUi): String =
+internal fun presetDisplayName(preset: AgentPresetUi): String =
     if (preset.isBuiltIn) builtinPresetName(preset.id) ?: preset.name ?: preset.id else preset.name ?: preset.id
 
-private fun presetDisplayDescription(preset: AgentPresetUi): String =
+internal fun presetDisplayDescription(preset: AgentPresetUi): String =
     if (preset.isBuiltIn) builtinPresetDescription(preset.id) ?: preset.description ?: "暂无描述。" else preset.description ?: "暂无描述。"
+
+/** Agent 预设搜索：名称（内置映射名/自定义名）、id、描述任一包含查询（忽略大小写）；空查询返回全部。 */
+internal fun filterAgentPresets(presets: List<AgentPresetUi>, query: String): List<AgentPresetUi> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return presets
+    return presets.filter { preset ->
+        listOf(presetDisplayName(preset), preset.id, presetDisplayDescription(preset))
+            .any { it.lowercase().contains(needle) }
+    }
+}
 
 private fun installCredentialStatusText(credential: CredentialUi?): String {
     if (credential == null) return "正在读取凭据状态…"
@@ -4735,6 +4745,7 @@ private fun PresetsPage(
     onReload: () -> Unit,
 ) {
     val p = LocalDshPalette.current
+    var presetQuery by remember { mutableStateOf("") }
     SettingsPage {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             SettingsPageTitle("Agent 预设")
@@ -4783,8 +4794,24 @@ private fun PresetsPage(
             val needsCodingTools = preset.isBuiltIn && (preset.id == "ptc" || preset.id == "minimal")
             developerTools || !needsCodingTools || preset.id == currentDefault
         }
-        val builtIns = visible.filter { it.isBuiltIn }
-        val custom = visible.filter { !it.isBuiltIn }
+        if (visible.isNotEmpty() && shouldShowSelectSearch(visible.size)) {
+            MobTextField(
+                value = presetQuery,
+                onValueChange = { presetQuery = it },
+                placeholder = "搜索 Agent 预设名称、ID 或说明",
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textSize = 14,
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+        val shown = filterAgentPresets(visible, presetQuery)
+        if (shown.isEmpty()) {
+            Text("没有匹配的 Agent 预设。", color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp)
+            return@SettingsPage
+        }
+        val builtIns = shown.filter { it.isBuiltIn }
+        val custom = shown.filter { !it.isBuiltIn }
         if (builtIns.isNotEmpty()) {
             SettingsGroup("内置") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
