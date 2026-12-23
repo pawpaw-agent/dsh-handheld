@@ -236,6 +236,10 @@ class NativeClientActivity : ComponentActivity() {
     fun readPluginBundleDetail(packageName: String, language: String = "zh-CN"): String =
         rpcEnvelopeRaw("pluginManager/readBundleDetail", JSONObject().put("name", packageName).put("language", language).toString())
 
+    /** 原生插件页：卸载一个可移除的 profile 插件包，返回 ChangeResult envelope。 */
+    fun removePluginBundle(packageName: String): String =
+        rpcEnvelopeRaw("pluginManager/removeBundle", JSONObject().put("name", packageName).toString())
+
     /** 同 [rpcRaw]，但返回完整 `result` object（可读取 `ok:false,error.details`，如归档活动检查）。 */
     fun rpcEnvelopeRaw(method: String, argsJson: String): String = authed { it.rpcEnvelope(method, argsJson) }
 

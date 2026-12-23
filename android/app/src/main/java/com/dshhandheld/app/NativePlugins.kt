@@ -34,12 +34,14 @@ internal data class NativePluginBundle(
     val installed: Boolean = false,
     val official: Boolean = false,
     val optional: Boolean = false,
+    val removable: Boolean = false,
     val availability: String = "",
     val readOnlyReason: String = "",
     val error: String = "",
 ) {
     val readOnly: Boolean get() = readOnlyReason.isNotBlank()
     val toggleable: Boolean get() = !readOnly && installed && availability != "missing"
+    val uninstallable: Boolean get() = removable && !readOnly && installed
 }
 
 internal data class PluginBundleListOutcome(
@@ -164,6 +166,7 @@ internal fun parsePluginBundleListEnvelope(raw: String?): PluginBundleListOutcom
                 installed = obj.optBoolean("installed", false),
                 official = obj.optBoolean("official", false),
                 optional = obj.optBoolean("optional", false),
+                removable = obj.optBoolean("removable", false),
                 availability = obj.optString("availability").trim(),
                 readOnlyReason = obj.optString("readOnlyReason").trim(),
                 error = errorMessage,
