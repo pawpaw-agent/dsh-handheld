@@ -40,6 +40,11 @@ internal data class HtmlInlineStyle(
     val borderRightColor: Int? = null,
     val borderBottomColor: Int? = null,
     val borderLeftColor: Int? = null,
+    /** 各边 border-style：solid/dashed/dotted/none（其余样式按 solid 近似）。 */
+    val borderTopStyle: String? = null,
+    val borderRightStyle: String? = null,
+    val borderBottomStyle: String? = null,
+    val borderLeftStyle: String? = null,
     /** CSS font-family 为等宽族（monospace/Menlo/Consolas 等）时使用代码字体。 */
     val monospace: Boolean = false,
     /** 绝对 letter-spacing（px/pt/sp/em/rem），限制在 -2..20sp。 */
@@ -84,6 +89,10 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         borderRightColor = overlay.borderRightColor ?: base.borderRightColor,
         borderBottomColor = overlay.borderBottomColor ?: base.borderBottomColor,
         borderLeftColor = overlay.borderLeftColor ?: base.borderLeftColor,
+        borderTopStyle = overlay.borderTopStyle ?: base.borderTopStyle,
+        borderRightStyle = overlay.borderRightStyle ?: base.borderRightStyle,
+        borderBottomStyle = overlay.borderBottomStyle ?: base.borderBottomStyle,
+        borderLeftStyle = overlay.borderLeftStyle ?: base.borderLeftStyle,
         monospace = base.monospace || overlay.monospace,
         letterSpacingSp = overlay.letterSpacingSp ?: base.letterSpacingSp,
         hidden = base.hidden || overlay.hidden,
@@ -444,20 +453,40 @@ private fun parseCssBorderColorShorthand(raw: String): List<Int>? {
     return tokens.map { parseCssColorValue(it) ?: return null }
 }
 
+/** 归一化 border-style token：none/hidden → none，dashed/dotted → 保留，其余合法线型按 solid 近似；非法返回 null。 */
+private fun parseCssBorderStyleToken(raw: String): String? = when (raw.trim().lowercase()) {
+    "none", "hidden" -> "none"
+    "dashed" -> "dashed"
+    "dotted" -> "dotted"
+    "solid", "double", "groove", "ridge", "inset", "outset" -> "solid"
+    else -> null
+}
+
+/** 解析 border-style 简写（1..4 个线型）；任何 token 非法返回 null。 */
+private fun parseCssBorderStyleShorthand(raw: String): List<String>? {
+    val tokens = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty() || tokens.size > 4) return null
+    return tokens.map { parseCssBorderStyleToken(it) ?: return null }
+}
+
 /** 解析 border 简写：识别宽度、颜色与样式；none/hidden 使整条边框不可见（宽度 0）。 */
-private fun parseCssBorderShorthand(raw: String): Pair<Float?, Int?>? {
+private fun parseCssBorderShorthand(raw: String): Triple<Float?, Int?, String?>? {
     val tokens = splitCssValueTokens(raw)
     if (tokens.isEmpty()) return null
     var width: Float? = null
     var color: Int? = null
+    var borderStyle: String? = null
     var styleRecognized = false
     var none = false
     for (token in tokens) {
         val lower = token.lowercase()
+        val styleToken = parseCssBorderStyleToken(lower)
         when {
-            lower == "none" || lower == "hidden" -> { none = true; styleRecognized = true }
-            lower == "solid" || lower == "dashed" || lower == "dotted" || lower == "double" ||
-                lower == "groove" || lower == "ridge" || lower == "inset" || lower == "outset" -> styleRecognized = true
+            styleToken != null -> {
+                styleRecognized = true
+                if (borderStyle == null || borderStyle == "solid") borderStyle = styleToken
+                if (styleToken == "none") none = true
+            }
             else -> {
                 val w = parseCssBorderWidthDp(token)
                 if (w != null && width == null) { width = w; continue }
@@ -467,8 +496,8 @@ private fun parseCssBorderShorthand(raw: String): Pair<Float?, Int?>? {
         }
     }
     if (!styleRecognized && width == null && color == null) return null
-    if (none) width = 0f
-    return width to color
+    if (none) { width = 0f; borderStyle = "none" }
+    return Triple(width, color, borderStyle)
 }
 
 /** 旧式 HTML align 属性（left/start、center、right/end）归一化为 inline style 的 align 值。 */
@@ -549,7 +578,7 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
             "padding-right" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingRightDp = it) }
             "padding-bottom" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingBottomDp = it) }
             "padding-left" -> parseCssPaddingToken(value)?.let { style = style.copy(paddingLeftDp = it) }
-            "border" -> parseCssBorderShorthand(value)?.let { (width, color) ->
+            "border" -> parseCssBorderShorthand(value)?.let { (width, color, borderStyle) ->
                 style = style.copy(
                     borderWidthDp = width ?: style.borderWidthDp,
                     borderColor = color ?: style.borderColor,
@@ -561,9 +590,13 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
                     borderRightColor = null,
                     borderBottomColor = null,
                     borderLeftColor = null,
+                    borderTopStyle = borderStyle,
+                    borderRightStyle = borderStyle,
+                    borderBottomStyle = borderStyle,
+                    borderLeftStyle = borderStyle,
                 )
             }
-            "border-top", "border-right", "border-bottom", "border-left" -> parseCssBorderShorthand(value)?.let { (width, color) ->
+            "border-top", "border-right", "border-bottom", "border-left" -> parseCssBorderShorthand(value)?.let { (width, color, borderStyle) ->
                 style = style.copy(
                     borderTopWidthDp = if (key == "border-top") width ?: style.borderTopWidthDp else style.borderTopWidthDp,
                     borderRightWidthDp = if (key == "border-right") width ?: style.borderRightWidthDp else style.borderRightWidthDp,
@@ -573,6 +606,10 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
                     borderRightColor = if (key == "border-right") color ?: style.borderRightColor else style.borderRightColor,
                     borderBottomColor = if (key == "border-bottom") color ?: style.borderBottomColor else style.borderBottomColor,
                     borderLeftColor = if (key == "border-left") color ?: style.borderLeftColor else style.borderLeftColor,
+                    borderTopStyle = if (key == "border-top") borderStyle ?: style.borderTopStyle else style.borderTopStyle,
+                    borderRightStyle = if (key == "border-right") borderStyle ?: style.borderRightStyle else style.borderRightStyle,
+                    borderBottomStyle = if (key == "border-bottom") borderStyle ?: style.borderBottomStyle else style.borderBottomStyle,
+                    borderLeftStyle = if (key == "border-left") borderStyle ?: style.borderLeftStyle else style.borderLeftStyle,
                 )
             }
             "border-width" -> parseCssBorderWidthShorthand(value)?.let { widths ->
@@ -605,13 +642,38 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
             "border-right-color" -> parseCssColorValue(value)?.let { style = style.copy(borderRightColor = it) }
             "border-bottom-color" -> parseCssColorValue(value)?.let { style = style.copy(borderBottomColor = it) }
             "border-left-color" -> parseCssColorValue(value)?.let { style = style.copy(borderLeftColor = it) }
-            "border-style" -> if (value.split(Regex("\\s+")).any { it == "none" || it == "hidden" }) {
+            "border-top-style" -> parseCssBorderStyleToken(value)?.let { token ->
+                val none = token == "none"
+                style = style.copy(borderTopStyle = token, borderTopWidthDp = if (none) 0f else style.borderTopWidthDp)
+            }
+            "border-right-style" -> parseCssBorderStyleToken(value)?.let { token ->
+                val none = token == "none"
+                style = style.copy(borderRightStyle = token, borderRightWidthDp = if (none) 0f else style.borderRightWidthDp)
+            }
+            "border-bottom-style" -> parseCssBorderStyleToken(value)?.let { token ->
+                val none = token == "none"
+                style = style.copy(borderBottomStyle = token, borderBottomWidthDp = if (none) 0f else style.borderBottomWidthDp)
+            }
+            "border-left-style" -> parseCssBorderStyleToken(value)?.let { token ->
+                val none = token == "none"
+                style = style.copy(borderLeftStyle = token, borderLeftWidthDp = if (none) 0f else style.borderLeftWidthDp)
+            }
+            "border-style" -> parseCssBorderStyleShorthand(value)?.let { styles ->
+                val top = styles[0]
+                val right = styles.getOrElse(1) { top }
+                val bottom = styles.getOrElse(2) { top }
+                val left = styles.getOrElse(3) { right }
+                val hasNone = styles.any { it == "none" }
                 style = style.copy(
-                    borderWidthDp = 0f,
-                    borderTopWidthDp = 0f,
-                    borderRightWidthDp = 0f,
-                    borderBottomWidthDp = 0f,
-                    borderLeftWidthDp = 0f,
+                    borderWidthDp = if (hasNone) 0f else style.borderWidthDp,
+                    borderTopWidthDp = if (hasNone) 0f else style.borderTopWidthDp,
+                    borderRightWidthDp = if (hasNone) 0f else style.borderRightWidthDp,
+                    borderBottomWidthDp = if (hasNone) 0f else style.borderBottomWidthDp,
+                    borderLeftWidthDp = if (hasNone) 0f else style.borderLeftWidthDp,
+                    borderTopStyle = top,
+                    borderRightStyle = right,
+                    borderBottomStyle = bottom,
+                    borderLeftStyle = left,
                 )
             }
         }
