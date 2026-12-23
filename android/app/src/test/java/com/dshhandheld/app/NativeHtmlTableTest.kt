@@ -352,6 +352,35 @@ class NativeHtmlTableTest {
     }
 
     @Test
+    fun htmlQuoteBarDefaultsAndUsesLeftBorder() {
+        val plain = htmlQuoteBar(parseHtmlStyleAttribute(""))
+        assertTrue(plain.visible)
+        assertEquals(2f, plain.widthDp)
+        assertNull(plain.colorArgb)
+        assertEquals("solid", plain.lineStyle)
+        val styled = htmlQuoteBar(parseHtmlStyleAttribute("border-left: 4px dashed #ff0000"))
+        assertTrue(styled.visible)
+        assertEquals(4f, styled.widthDp)
+        assertEquals(0xFFFF0000.toInt(), styled.colorArgb)
+        assertEquals("dashed", styled.lineStyle)
+        val uniform = htmlQuoteBar(parseHtmlStyleAttribute("border: 1px solid #00ff00"))
+        assertTrue(uniform.visible)
+        assertEquals(1f, uniform.widthDp)
+        assertEquals(0xFF00FF00.toInt(), uniform.colorArgb)
+        val hidden = htmlQuoteBar(parseHtmlStyleAttribute("border: none"))
+        assertFalse(hidden.visible)
+        assertEquals(0f, hidden.widthDp)
+        val zeroLeft = htmlQuoteBar(parseHtmlStyleAttribute("border-left-width: 0"))
+        assertFalse(zeroLeft.visible)
+        assertEquals(0f, zeroLeft.widthDp)
+        val widthOnly = htmlQuoteBar(parseHtmlStyleAttribute("border-left-width: 3px"))
+        assertTrue(widthOnly.visible)
+        assertEquals(3f, widthOnly.widthDp)
+        assertNull(widthOnly.colorArgb)
+        assertEquals("solid", widthOnly.lineStyle)
+    }
+
+    @Test
     fun htmlTableFillsSmallColumnTables() {
         assertEquals(300f, htmlTableWidthDp(2, 200f), 0.01f)
         assertEquals(320f, htmlTableWidthDp(2, 320f), 0.01f)

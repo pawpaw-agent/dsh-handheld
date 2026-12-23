@@ -761,9 +761,28 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         }
         "blockquote" -> {
             val style = parseHtmlStyleAttribute(el.attr("style"))
-            HtmlBlockStyledBox(style) {
+            val bar = htmlQuoteBar(style)
+            HtmlBlockStyledBox(style, skipBorderLeft = true) {
                 Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
-                    Box(Modifier.width(2.dp).fillMaxHeight().background(p.borderL3))
+                    if (bar.visible) {
+                        val barColor = bar.colorArgb?.let { Color(it) } ?: p.borderL3
+                        if (bar.lineStyle == "solid") {
+                            Box(Modifier.width(bar.widthDp.dp).fillMaxHeight().background(barColor))
+                        } else {
+                            Canvas(Modifier.width(bar.widthDp.dp).fillMaxHeight()) {
+                                val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                                val dots = PathEffect.dashPathEffect(floatArrayOf(1.dp.toPx(), 3.dp.toPx()))
+                                drawLine(
+                                    color = barColor,
+                                    start = Offset(size.width / 2f, 0f),
+                                    end = Offset(size.width / 2f, size.height),
+                                    strokeWidth = size.width.coerceAtLeast(1f),
+                                    cap = if (bar.lineStyle == "dotted") StrokeCap.Round else StrokeCap.Butt,
+                                    pathEffect = if (bar.lineStyle == "dashed") dash else if (bar.lineStyle == "dotted") dots else null,
+                                )
+                            }
+                        }
+                    }
                     Box(Modifier.padding(start = 10.dp).weight(1f)) { HtmlBlockChildren(el.childNodes(), onOpenUrl, imageContext, inheritedStyle = style) }
                 }
             }
@@ -1093,7 +1112,7 @@ private fun HtmlTableCellBody(
 
 /** HTML 块容器的安全盒样式：将 inline/CSS 级联后的 background 与 padding 真正铺满块区域（未设置时零开销直通）。 */
 @Composable
-private fun HtmlBlockStyledBox(style: HtmlInlineStyle, content: @Composable () -> Unit) {
+private fun HtmlBlockStyledBox(style: HtmlInlineStyle, skipBorderLeft: Boolean = false, content: @Composable () -> Unit) {
     val p = LocalDshPalette.current
     val bg = style.background?.let { Color(it) }
     val top = style.paddingTopDp ?: 0f
@@ -1101,44 +1120,18 @@ private fun HtmlBlockStyledBox(style: HtmlInlineStyle, content: @Composable () -
     val bottom = style.paddingBottomDp ?: 0f
     val left = style.paddingLeftDp ?: 0f
     val border = htmlBlockBorder(style)
-    val hasBorder = border.top() > 0f || border.right() > 0f || border.bottom() > 0f || border.left() > 0f
+    val hasBorder = border.top() > 0f || border.right() > 0f || border.bottom() > 0f || (border.left() > 0f && !skipBorderLeft)
     if (bg == null && !hasBorder && top == 0f && right == 0f && bottom == 0f && left == 0f) {
         content()
         return
     }
     val borderModifier = when {
         !hasBorder -> Modifier
+        skipBorderLeft -> Modifier.drawHtmlBlockBorder(border, p.borderL1, skipLeft = true)
         border.isUniform() && border.uniformStyle() == "solid" -> {
             Modifier.border(border.top().dp, border.uniformColor()?.let { Color(it) } ?: p.borderL1)
         }
-        else -> Modifier.drawBehind {
-            val fallback = p.borderL1
-            val topColor = border.topColor()?.let { Color(it) } ?: fallback
-            val rightColor = border.rightColor()?.let { Color(it) } ?: fallback
-            val bottomColor = border.bottomColor()?.let { Color(it) } ?: fallback
-            val leftColor = border.leftColor()?.let { Color(it) } ?: fallback
-            val topPx = border.top().dp.toPx()
-            val rightPx = border.right().dp.toPx()
-            val bottomPx = border.bottom().dp.toPx()
-            val leftPx = border.left().dp.toPx()
-            val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
-            val dots = PathEffect.dashPathEffect(floatArrayOf(1.dp.toPx(), 3.dp.toPx()))
-            fun stroke(styleName: String, color: Color, start: Offset, end: Offset, width: Float) {
-                if (width <= 0f || styleName == "none") return
-                drawLine(
-                    color = color,
-                    start = start,
-                    end = end,
-                    strokeWidth = width,
-                    cap = if (styleName == "dotted") StrokeCap.Round else StrokeCap.Butt,
-                    pathEffect = if (styleName == "dashed") dash else if (styleName == "dotted") dots else null,
-                )
-            }
-            if (topPx > 0f) stroke(border.topStyle(), topColor, Offset(0f, topPx / 2f), Offset(size.width, topPx / 2f), topPx)
-            if (rightPx > 0f) stroke(border.rightStyle(), rightColor, Offset(size.width - rightPx / 2f, 0f), Offset(size.width - rightPx / 2f, size.height), rightPx)
-            if (bottomPx > 0f) stroke(border.bottomStyle(), bottomColor, Offset(0f, size.height - bottomPx / 2f), Offset(size.width, size.height - bottomPx / 2f), bottomPx)
-            if (leftPx > 0f) stroke(border.leftStyle(), leftColor, Offset(leftPx / 2f, 0f), Offset(leftPx / 2f, size.height), leftPx)
-        }
+        else -> Modifier.drawHtmlBlockBorder(border, p.borderL1)
     }
     Box(
         Modifier.fillMaxWidth()
@@ -1146,6 +1139,34 @@ private fun HtmlBlockStyledBox(style: HtmlInlineStyle, content: @Composable () -
             .then(borderModifier)
             .padding(top.dp, right.dp, bottom.dp, left.dp),
     ) { content() }
+}
+
+private fun Modifier.drawHtmlBlockBorder(border: HtmlTableCellBorder, fallback: Color, skipLeft: Boolean = false): Modifier = drawBehind {
+    val topColor = border.topColor()?.let { Color(it) } ?: fallback
+    val rightColor = border.rightColor()?.let { Color(it) } ?: fallback
+    val bottomColor = border.bottomColor()?.let { Color(it) } ?: fallback
+    val leftColor = border.leftColor()?.let { Color(it) } ?: fallback
+    val topPx = border.top().dp.toPx()
+    val rightPx = border.right().dp.toPx()
+    val bottomPx = border.bottom().dp.toPx()
+    val leftPx = border.left().dp.toPx()
+    val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+    val dots = PathEffect.dashPathEffect(floatArrayOf(1.dp.toPx(), 3.dp.toPx()))
+    fun stroke(styleName: String, color: Color, start: Offset, end: Offset, width: Float) {
+        if (width <= 0f || styleName == "none") return
+        drawLine(
+            color = color,
+            start = start,
+            end = end,
+            strokeWidth = width,
+            cap = if (styleName == "dotted") StrokeCap.Round else StrokeCap.Butt,
+            pathEffect = if (styleName == "dashed") dash else if (styleName == "dotted") dots else null,
+        )
+    }
+    if (topPx > 0f) stroke(border.topStyle(), topColor, Offset(0f, topPx / 2f), Offset(size.width, topPx / 2f), topPx)
+    if (rightPx > 0f) stroke(border.rightStyle(), rightColor, Offset(size.width - rightPx / 2f, 0f), Offset(size.width - rightPx / 2f, size.height), rightPx)
+    if (bottomPx > 0f) stroke(border.bottomStyle(), bottomColor, Offset(0f, size.height - bottomPx / 2f), Offset(size.width, size.height - bottomPx / 2f), bottomPx)
+    if (leftPx > 0f && !skipLeft) stroke(border.leftStyle(), leftColor, Offset(leftPx / 2f, 0f), Offset(leftPx / 2f, size.height), leftPx)
 }
 
 @Composable
