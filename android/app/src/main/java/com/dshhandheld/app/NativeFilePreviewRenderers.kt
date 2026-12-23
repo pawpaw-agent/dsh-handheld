@@ -794,8 +794,11 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                 }
             }
         }
-        "ul", "ol" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val ordered = el.tagName().equals("ol", ignoreCase = true)
+        "ul", "ol" -> {
+            val listStyle = parseHtmlStyleAttribute(el.attr("style"))
+            HtmlBlockStyledBox(listStyle) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val ordered = el.tagName().equals("ol", ignoreCase = true)
             val reversed = ordered && el.hasAttr("reversed")
             val visibleCount = el.children().count { !it.hasAttr("hidden") && !parseHtmlStyleAttribute(it.attr("style")).hidden }
             var listNumber = when {
@@ -835,6 +838,8 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                             }
                         }
                     }
+                }
+            }
                 }
             }
         }
