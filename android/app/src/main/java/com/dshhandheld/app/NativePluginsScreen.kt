@@ -65,6 +65,9 @@ internal fun NativePluginsScreen(
     var busyEntryId by remember { mutableStateOf<String?>(null) }
     var busyBundleName by remember { mutableStateOf<String?>(null) }
     var detailBundle by remember { mutableStateOf<NativePluginBundle?>(null) }
+    var removeTarget by remember { mutableStateOf<NativePluginBundle?>(null) }
+    var removeBusy by remember { mutableStateOf(false) }
+    var removeError by remember { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var toastIsError by remember { mutableStateOf(false) }
 
@@ -163,6 +166,42 @@ internal fun NativePluginsScreen(
             }
             busyBundleName = null
             reloadKey++
+        }
+    }
+
+    fun requestRemove(bundle: NativePluginBundle) {
+        if (busyBundleName != null || removeBusy || !bundle.uninstallable) return
+        removeError = null
+        removeTarget = bundle
+    }
+
+    fun confirmRemove() {
+        val bundle = removeTarget ?: return
+        if (removeBusy) return
+        removeBusy = true
+        removeError = null
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { activity.removePluginBundle(bundle.name) }.getOrNull()
+            }
+            if (raw == null) {
+                removeError = "无法连接 Host，请稍后重试。"
+            } else {
+                val outcome = parsePluginSetEnvelope(raw)
+                if (outcome.ok) {
+                    toast = when (outcome.application) {
+                        "restart-required" -> "已卸载插件包；需要重启 Host 后生效（" + pluginRestartReasonLabel(outcome.restartReason) + "）"
+                        "overridden" -> "已卸载插件包，但被更高优先级配置覆盖，当前未生效"
+                        else -> if (outcome.changed) "已卸载插件包" else "插件包未移除"
+                    }
+                    toastIsError = false
+                    removeTarget = null
+                    reloadKey++
+                } else {
+                    removeError = outcome.errorMessage?.takeIf { it.isNotBlank() } ?: "卸载插件包失败。"
+                }
+            }
+            removeBusy = false
         }
     }
 
@@ -295,6 +334,7 @@ internal fun NativePluginsScreen(
                                 busy = busyBundleName == bundle.name,
                                 onToggle = { toggleBundle(bundle) },
                                 onDetail = { detailBundle = bundle },
+                                onRemove = { requestRemove(bundle) },
                             )
                         }
                         Spacer(Modifier.height(18.dp))
@@ -315,6 +355,66 @@ internal fun NativePluginsScreen(
         }
         detailBundle?.let { bundle ->
             PluginBundleDetailDialog(activity, bundle, onDismiss = { detailBundle = null })
+        }
+        removeTarget?.let { bundle ->
+            PluginBundleRemoveDialog(
+                bundle = bundle,
+                busy = removeBusy,
+                error = removeError,
+                onDismiss = { if (!removeBusy) { removeTarget = null; removeError = null } },
+                onConfirm = { confirmRemove() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PluginBundleRemoveDialog(
+    bundle: NativePluginBundle,
+    busy: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().widthIn(max = 460.dp).clip(RoundedCornerShape(20.dp))
+                .background(p.layer2).border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Text("卸载插件包？", color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                bundle.title + if (bundle.version.isNotBlank()) " · v" + bundle.version else "",
+                color = p.textSecondary,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "将移除该 profile 依赖并卸载它提供的插件行；如仍被当前会话或其他配置使用可能失败，重启 Host 后生效。",
+                color = p.textTertiary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            if (busy) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在卸载插件包…", color = p.textTertiary, fontSize = 12.sp)
+                }
+            }
+            error?.takeIf { it.isNotBlank() }?.let { message ->
+                Spacer(Modifier.height(8.dp))
+                Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                MobButton("取消", onClick = onDismiss, primary = false, enabled = !busy)
+                Spacer(Modifier.width(8.dp))
+                MobButton("卸载", onClick = onConfirm, primary = false, danger = true, enabled = !busy)
+            }
         }
     }
 }
@@ -400,6 +500,7 @@ private fun BundleRowCard(
     busy: Boolean,
     onToggle: () -> Unit,
     onDetail: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     val badges = buildList {
@@ -450,8 +551,6 @@ private fun BundleRowCard(
                 selected = bundle.enabled,
                 enabled = !busy && bundle.toggleable,
             )
-            Spacer(Modifier.width(4.dp))
-            MobChip(text = "详情", onClick = onDetail)
         }
         if (bundle.description.isNotBlank()) {
             Text(
@@ -479,6 +578,12 @@ private fun BundleRowCard(
             if (busy) {
                 Spacer(Modifier.width(8.dp))
                 CircularProgressIndicator(color = p.accent, strokeWidth = 1.5.dp, modifier = Modifier.size(12.dp))
+            }
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MobChip(text = "详情", onClick = onDetail)
+            if (bundle.removable) {
+                MobChip(text = "卸载", onClick = onRemove, enabled = !busy && bundle.uninstallable)
             }
         }
         if (bundle.error.isNotBlank()) {

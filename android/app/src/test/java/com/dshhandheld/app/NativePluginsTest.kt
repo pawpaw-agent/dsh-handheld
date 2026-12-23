@@ -93,7 +93,7 @@ class NativePluginsTest {
     @Test
     fun parsesPluginBundlesAndFiltersThem() {
         val raw = """{"ok":true,"value":[
-          {"name":"@dsh/alpha","official":true,"availability":"installation","version":"1.2.3","meta":{"title":{"zh-CN":"甲包","en":"Alpha"},"description":"甲包说明"},"enabled":true,"installed":true,"optional":false},
+          {"name":"@dsh/alpha","official":true,"removable":true,"availability":"installation","version":"1.2.3","meta":{"title":{"zh-CN":"甲包","en":"Alpha"},"description":"甲包说明"},"enabled":true,"installed":true,"optional":false},
           {"name":"@dsh/beta","availability":"missing","enabled":false,"installed":true,"readOnlyReason":"management-required","error":{"code":"management-required","diagnostic":"只读包"}},
           {"name":"@dsh/gamma","description":"desc","enabled":false,"installed":false,"official":false,"optional":true},
           {"title":"no-name","enabled":true}
@@ -110,6 +110,7 @@ class NativePluginsTest {
         assertTrue(alpha.installed)
         assertTrue(alpha.official)
         assertTrue(alpha.toggleable)
+        assertTrue(alpha.uninstallable)
         val beta = outcome.bundles[1]
         assertEquals("@dsh/beta", beta.title)
         assertEquals("只读包", beta.error)
@@ -119,6 +120,7 @@ class NativePluginsTest {
         assertEquals("desc", gamma.description)
         assertFalse(gamma.installed)
         assertFalse(gamma.toggleable)
+        assertFalse(gamma.uninstallable)
         assertTrue(gamma.optional)
         assertEquals(listOf("@dsh/alpha"), filterPluginBundles(outcome.bundles, "ALPHA").map { it.name })
         assertTrue(filterPluginBundles(outcome.bundles, "只读包").isEmpty())
