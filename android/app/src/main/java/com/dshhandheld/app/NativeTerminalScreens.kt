@@ -1212,6 +1212,17 @@ private fun TerminalTabBody(
         copyHint = "第 " + (next + 1) + "/" + size + " 处 · 行 " + (match.lineIndex + 1)
     }
 
+    fun copyFindLine() {
+        if (findMatches.isEmpty()) return
+        val match = findMatches[findCursor.coerceIn(0, findMatches.lastIndex)]
+        val copied = runCatching {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            manager.setPrimaryClip(ClipData.newPlainText("DSH 终端", match.line))
+            true
+        }.getOrDefault(false)
+        copyHint = if (copied) "已复制第 " + (match.lineIndex + 1) + " 行 " + match.line.length + " 个字符" else "复制失败"
+    }
+
     fun copyAllHistory() {
         val text = engine.transcriptText()
         if (text.isEmpty()) {
@@ -1411,6 +1422,14 @@ private fun TerminalTabBody(
                             ) {
                                 Text("Aa", color = if (findCaseSensitive) p.accent else p.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
+                            MobIconButton(
+                                iconRes = R.drawable.lucide_ic_copy,
+                                contentDescription = "复制匹配行",
+                                onClick = { copyFindLine() },
+                                enabled = findMatches.isNotEmpty(),
+                                size = 28.dp,
+                                iconSize = 14.dp,
+                            )
                             MobIconButton(
                                 iconRes = R.drawable.lucide_ic_chevron_left,
                                 contentDescription = "上一处",
