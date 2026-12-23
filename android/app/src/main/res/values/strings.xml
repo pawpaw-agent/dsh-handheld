@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_new_chat">新建会话</string>
+    <string name="shortcut_new_chat_long">新建 DSH 会话</string>
+</resources>

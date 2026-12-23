@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_chat"
+        android:enabled="true"
+        android:exported="false"
+        android:icon="@drawable/ic_dsh_whale"
+        android:shortcutShortLabel="@string/shortcut_new_chat"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long">
+        <intent
+            android:action="com.dshhandheld.app.action.NEW_CHAT"
+            android:targetClass="com.dshhandheld.app.MainActivity"
+            android:targetPackage="com.dshhandheld.app" />
+    </shortcut>
+</shortcuts>

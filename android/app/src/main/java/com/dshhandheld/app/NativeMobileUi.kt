@@ -350,6 +350,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     val hostApp = activity.application as? DshApp
     var pendingNotificationSessionId by remember { mutableStateOf<String?>(null) }
     var sharedDraft by remember { mutableStateOf<SharedDraftRequest?>(null) }
+    var newConversationRequestId by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -564,6 +565,26 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         hostApp?.sharedDraftRequest?.collect { request ->
             if (request != null) sharedDraft = request
         }
+    }
+    LaunchedEffect(hostApp) {
+        hostApp?.newConversationRequest?.collect { id ->
+            if (id != null) newConversationRequestId = id
+        }
+    }
+    LaunchedEffect(newConversationRequestId, loading) {
+        val id = newConversationRequestId ?: return@LaunchedEffect
+        if (loading) return@LaunchedEffect
+        selectedSession = null
+        subagentParent = null
+        drawerOpen = false
+        settingsOpen = false
+        automationOpen = false
+        pluginsOpen = false
+        jobsOpen = false
+        rightTab = null
+        picker = null
+        newConversationRequestId = null
+        hostApp?.clearNewConversationRequest(id)
     }
     LaunchedEffect(sharedDraft, loading) {
         if (sharedDraft != null && !loading) {
