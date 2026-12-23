@@ -3469,6 +3469,7 @@ private fun ToolImageResult(
     pathLabel: String,
 ) {
     val p = LocalDshPalette.current
+    val metaLabel = images.firstOrNull()?.let { parseReadImageMeta(it.attachmentJson) }?.let(::readImageMetaLabel).orEmpty()
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
         if (activity != null) {
             ChatImageGallery(activity = activity, sessionId = sessionId, images = images, alignEnd = false)
@@ -3481,6 +3482,15 @@ private fun ToolImageResult(
                 lineHeight = 17.sp,
                 fontFamily = DshCodeFontFamily,
                 modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        if (metaLabel.isNotBlank()) {
+            Text(
+                metaLabel,
+                color = p.textTertiary,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(top = if (pathLabel.isNotBlank()) 2.dp else 4.dp),
             )
         }
     }
