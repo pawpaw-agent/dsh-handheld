@@ -310,7 +310,7 @@ class NativeHtmlTableTest {
         val plain = htmlBlockBorder(parseHtmlStyleAttribute(""))
         assertTrue(plain.isUniform())
         assertEquals(0f, plain.top())
-        val styled = htmlBlockBorder(parseHtmlStyleAttribute("border: 2px dashed #ff0000; border-left-style: dotted; border-width: 2px 2px 3px 2px"))
+        val styled = htmlBlockBorder(parseHtmlStyleAttribute("border: 2px dashed #ff0000; border-left-style: dotted; border-bottom-width: 3px"))
         assertEquals(2f, styled.top())
         assertEquals(2f, styled.right())
         assertEquals(3f, styled.bottom())
@@ -318,6 +318,12 @@ class NativeHtmlTableTest {
         assertEquals("dashed", styled.topStyle())
         assertEquals(0xFFFF0000.toInt(), styled.uniformColor())
         assertFalse(styled.isUniform())
+        val longhand = htmlBlockBorder(parseHtmlStyleAttribute("border-top-width: 1px; border-left-width: 4px; border-bottom-width: 0; border-right-width: 2px"))
+        assertEquals(1f, longhand.top())
+        assertEquals(2f, longhand.right())
+        assertEquals(0f, longhand.bottom())
+        assertEquals(4f, longhand.left())
+        assertEquals(3f, htmlBlockBorder(parseHtmlStyleAttribute("border-width: 2px 2px 3px 2px")).bottom())
     }
 
     @Test

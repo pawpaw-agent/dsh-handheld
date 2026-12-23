@@ -631,6 +631,10 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
                     borderLeftWidthDp = left,
                 )
             }
+            "border-top-width" -> parseCssBorderWidthDp(value)?.let { style = style.copy(borderTopWidthDp = it) }
+            "border-right-width" -> parseCssBorderWidthDp(value)?.let { style = style.copy(borderRightWidthDp = it) }
+            "border-bottom-width" -> parseCssBorderWidthDp(value)?.let { style = style.copy(borderBottomWidthDp = it) }
+            "border-left-width" -> parseCssBorderWidthDp(value)?.let { style = style.copy(borderLeftWidthDp = it) }
             "border-color" -> parseCssBorderColorShorthand(value)?.let { colors ->
                 val top = colors[0]
                 val right = colors.getOrElse(1) { top }
