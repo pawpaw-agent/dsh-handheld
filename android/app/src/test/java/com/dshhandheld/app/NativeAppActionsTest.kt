@@ -15,5 +15,9 @@ class NativeAppActionsTest {
         assertFalse(isOpenPluginsAction("com.dshhandheld.app.action.NEW_CHAT"))
         assertFalse(isOpenPluginsAction(""))
         assertFalse(isOpenPluginsAction(null))
+        assertTrue(isOpenLastSessionAction("com.dshhandheld.app.action.OPEN_LAST_SESSION"))
+        assertFalse(isOpenLastSessionAction("com.dshhandheld.app.action.OPEN_PLUGINS"))
+        assertFalse(isOpenLastSessionAction(""))
+        assertFalse(isOpenLastSessionAction(null))
     }
 }

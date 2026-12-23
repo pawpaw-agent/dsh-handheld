@@ -638,8 +638,11 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             }
             target = loaded?.firstOrNull { it.sessionId == sessionId }
         }
-        if (target != null) selectSession(target) else {
-            toast = "未找到通知对应的会话"
+        if (target != null) {
+            selectSession(target)
+        } else {
+            toast = "未找到对应的会话"
+            if (hostApp?.lastSessionId() == sessionId) hostApp?.clearLastSessionId()
         }
         pendingNotificationSessionId = null
         hostApp?.clearOpenSessionRequest(sessionId)

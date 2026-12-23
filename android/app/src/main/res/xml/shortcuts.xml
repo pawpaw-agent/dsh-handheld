@@ -24,4 +24,16 @@
             android:targetClass="com.dshhandheld.app.MainActivity"
             android:targetPackage="com.dshhandheld.app" />
     </shortcut>
+    <shortcut
+        android:shortcutId="open_last_session"
+        android:enabled="true"
+        android:exported="false"
+        android:icon="@drawable/lucide_ic_clock"
+        android:shortcutShortLabel="@string/shortcut_open_last_session"
+        android:shortcutLongLabel="@string/shortcut_open_last_session_long">
+        <intent
+            android:action="com.dshhandheld.app.action.OPEN_LAST_SESSION"
+            android:targetClass="com.dshhandheld.app.MainActivity"
+            android:targetPackage="com.dshhandheld.app" />
+    </shortcut>
 </shortcuts>
