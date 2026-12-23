@@ -1075,13 +1075,32 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
     val horizontal = rememberScrollState()
     Column(Modifier.fillMaxWidth()) {
         if (caption != null && caption.text().isNotBlank()) {
-            Text(
-                text = htmlInlineAnnotated(caption, p, onOpenUrl),
-                color = p.textSecondary,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
-            )
+            val captionStyle = parseHtmlStyleAttribute(caption.attr("style"))
+            val captionAlign = when (htmlCaptionAlign(caption.attr("style"), caption.attr("align"))) {
+                HtmlCaptionAlign.Start -> androidx.compose.ui.text.style.TextAlign.Start
+                HtmlCaptionAlign.Center -> androidx.compose.ui.text.style.TextAlign.Center
+                HtmlCaptionAlign.End -> androidx.compose.ui.text.style.TextAlign.End
+            }
+            val captionBg = captionStyle.background?.let { Color(it) }
+            Box(
+                Modifier.fillMaxWidth()
+                    .then(if (captionBg != null) Modifier.background(captionBg) else Modifier)
+                    .padding(
+                        start = (captionStyle.paddingLeftDp ?: 2f).dp,
+                        end = (captionStyle.paddingRightDp ?: 2f).dp,
+                        top = (captionStyle.paddingTopDp ?: 0f).dp,
+                        bottom = (captionStyle.paddingBottomDp ?: 6f).dp,
+                    ),
+            ) {
+                Text(
+                    text = htmlInlineAnnotated(caption, p, onOpenUrl),
+                    color = p.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    textAlign = captionAlign,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         Box(Modifier.fillMaxWidth().horizontalScroll(horizontal)) {
             Box(

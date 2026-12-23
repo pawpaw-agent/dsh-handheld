@@ -276,4 +276,19 @@ class NativeHtmlTableTest {
         assertTrue(sameColors.isUniform())
         assertEquals(0xFFFF0000.toInt(), sameColors.uniformColor())
     }
+
+    @Test
+    fun parsesCaptionAlignment() {
+        assertEquals(HtmlCaptionAlign.Center, htmlCaptionAlign(null, null))
+        assertEquals(HtmlCaptionAlign.Center, htmlCaptionAlign("", ""))
+        assertEquals(HtmlCaptionAlign.Start, htmlCaptionAlign("text-align: left", null))
+        assertEquals(HtmlCaptionAlign.End, htmlCaptionAlign("text-align: right", null))
+        assertEquals(HtmlCaptionAlign.Center, htmlCaptionAlign("text-align: center", null))
+        assertEquals(HtmlCaptionAlign.End, htmlCaptionAlign(null, "right"))
+        assertEquals(HtmlCaptionAlign.Start, htmlCaptionAlign(null, "left"))
+        assertEquals(HtmlCaptionAlign.End, htmlCaptionAlign("text-align: right", "left"))
+        assertEquals(HtmlCaptionAlign.Start, htmlCaptionAlign("text-align: left", "right"))
+        assertEquals(HtmlCaptionAlign.End, htmlCaptionAlign("", "end"))
+        assertEquals(HtmlCaptionAlign.Start, htmlCaptionAlign("", "start"))
+    }
 }
