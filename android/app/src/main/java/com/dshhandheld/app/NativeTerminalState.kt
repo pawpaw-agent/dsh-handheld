@@ -504,6 +504,13 @@ private class TerminalEmulatorCore {
         emulator?.screen?.getTranscriptTextWithoutJoinedLines() ?: ""
     }
 
+    /** 把完整记录行号换算为窗口顶部所需 scroll 偏移（仅 scrollback 行可定位，当前屏幕/alt screen 返回 0）。 */
+    fun scrollOffsetForTranscriptLine(lineIndex: Int): Int = synchronized(lock) {
+        val e = emulator ?: return 0
+        if (e.isAlternateBufferActive()) return 0
+        terminalScrollForTranscriptLine(lineIndex, e.screen.activeTranscriptRows, e.screen.activeTranscriptRows)
+    }
+
     fun cursorKeysApplicationMode(): Boolean = synchronized(lock) {
         emulator?.isCursorKeysApplicationMode() ?: false
     }
@@ -1076,6 +1083,10 @@ internal class TerminalEngine(
     fun cursorKeysApplicationMode(): Boolean = core.cursorKeysApplicationMode()
 
     fun transcriptText(): String = terminalTranscriptForClipboard(core.transcriptText())
+
+    fun transcriptLines(): List<String> = transcriptText().let { if (it.isEmpty()) emptyList() else it.split('\n') }
+
+    fun scrollOffsetForTranscriptLine(lineIndex: Int): Int = core.scrollOffsetForTranscriptLine(lineIndex)
 
     fun snapshot(palette: TerminalRenderPalette, scrollOffset: Int): TerminalRenderSnapshot =
         core.snapshot(palette, scrollOffset)
