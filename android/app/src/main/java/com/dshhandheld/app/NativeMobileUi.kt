@@ -1213,6 +1213,8 @@ private fun MobileHeroScreen(
                 onPickFile = pickFile,
                 onClearImage = { pickedImage = null },
                 onClearFile = { pickedFile = null },
+                onPasteImage = { pickedImage = it },
+                onPasteImageError = { error = it },
                 modelLabel = modelLabel,
                 modelBadge = mobileModelBadge(modelChoice),
                 onModelClick = onModelClick,
@@ -1326,6 +1328,8 @@ internal fun MobileComposer(
     onPickFile: () -> Unit,
     onClearImage: () -> Unit,
     onClearFile: () -> Unit,
+    onPasteImage: ((NativePickedImage) -> Unit)? = null,
+    onPasteImageError: (String) -> Unit = {},
     modelLabel: String,
     modelBadge: String,
     onModelClick: () -> Unit,
@@ -1353,6 +1357,8 @@ internal fun MobileComposer(
     onRetryCommands: () -> Unit = {},
 ) {
     val p = LocalDshPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var attachMenu by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(28.dp)
     val hasDraft = text.isNotBlank() || pickedImage != null || pickedFile != null
@@ -1437,6 +1443,21 @@ internal fun MobileComposer(
                         Text("添加", color = p.textTertiary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
                     }
                     AttachMenuItem(R.drawable.lucide_ic_image, "添加图片", "从相册选择图片发送") { attachMenu = false; onPickImage() }
+                    if (onPasteImage != null) {
+                        AttachMenuItem(R.drawable.lucide_ic_copy, "粘贴图片", "从剪贴板读取图片发送") {
+                            attachMenu = false
+                            scope.launch {
+                                try {
+                                    val picked = withContext(Dispatchers.IO) { readClipboardImage(context) }
+                                    onPasteImage.invoke(picked)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    onPasteImageError(t.message ?: "粘贴图片失败")
+                                }
+                            }
+                        }
+                    }
                     AttachMenuItem(R.drawable.lucide_ic_file_text, "添加文件", "选择文件上传并发送") { attachMenu = false; onPickFile() }
                     if (showCommandsSection) {
                         Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).height(1.dp).background(p.borderL2))
@@ -1506,14 +1527,13 @@ internal fun rememberMobileAttachmentPickers(
                 try {
                     val picked = withContext(Dispatchers.IO) {
                         val resolver = context.contentResolver
-                        val mime = resolver.getType(uri)?.lowercase() ?: "image/jpeg"
-                        if (mime !in setOf("image/png", "image/jpeg", "image/webp", "image/gif")) throw IllegalArgumentException("不支持的图片类型：$mime")
+                        val rawMime = resolver.getType(uri)?.lowercase() ?: "image/jpeg"
+                        val mime = normalizePickedImageMime(rawMime)
+                            ?: throw IllegalArgumentException("不支持的图片类型：$rawMime")
                         val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("无法读取所选图片")
                         if (bytes.size > 4 * 1024 * 1024) throw IllegalArgumentException("图片超过 4MB 上限")
-                        val rawName = mobileDisplayName(context, uri)?.take(100)
-                        val ext = mime.substringAfter('/', "jpeg").let { if (it == "jpeg") "jpg" else it.take(5) }
-                        val looksLikeMediaId = rawName != null && rawName.contains('.') && rawName.substringBeforeLast('.').isNotEmpty() && rawName.substringBeforeLast('.').all { it.isDigit() }
-                        val name = if (rawName.isNullOrBlank() || looksLikeMediaId) "image.$ext" else rawName
+                        val rawName = mobileDisplayName(context, uri)
+                        val name = pickedImageFileName(rawName, mime, "image")
                         NativePickedImage(mime, Base64.encodeToString(bytes, Base64.NO_WRAP), name)
                     }
                     onImage(picked)
@@ -1567,7 +1587,7 @@ internal fun rememberVoiceInput(
     }
 }
 
-private fun mobileDisplayName(context: Context, uri: Uri): String? = runCatching {
+internal fun mobileDisplayName(context: Context, uri: Uri): String? = runCatching {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
     }
