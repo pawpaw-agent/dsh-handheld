@@ -102,7 +102,7 @@ import kotlin.math.floor
 
 // ── Jobs 数据模型 ─────────────────────────────────────────────────────────
 
-private data class NativeJobView(
+internal data class NativeJobView(
     val id: String,
     val kind: String,
     val label: String,
@@ -116,6 +116,16 @@ private data class NativeJobView(
     val outputEarliest: Int = 0,
 ) {
     val live: Boolean get() = status == "running" || status == "stopping"
+}
+
+/** 后台任务搜索：id/kind/label/status/进度/详情/状态中文标签任一包含查询（忽略大小写）；空查询返回全部。 */
+internal fun filterJobViews(jobs: List<NativeJobView>, query: String): List<NativeJobView> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return jobs
+    return jobs.filter { job ->
+        listOf(job.id, job.kind, job.label, job.status, job.progress.orEmpty(), job.detail.orEmpty(), jobStatusLabel(job, effectiveJobStatus(job)))
+            .any { it.lowercase().contains(needle) }
+    }
 }
 
 private fun jobStr(obj: JSONObject?, key: String): String {
@@ -1334,6 +1344,7 @@ internal fun NativeJobsPanel(activity: NativeClientActivity, sessionId: String, 
     val p = LocalDshPalette.current
     val scope = rememberCoroutineScope()
     var jobs by remember(sessionId) { mutableStateOf<List<NativeJobView>>(emptyList()) }
+    var jobQuery by remember(sessionId) { mutableStateOf("") }
     var loaded by remember(sessionId) { mutableStateOf(false) }
     var listError by remember(sessionId) { mutableStateOf<String?>(null) }
     var reloadKey by remember(sessionId) { mutableIntStateOf(0) }
@@ -1479,6 +1490,18 @@ internal fun NativeJobsPanel(activity: NativeClientActivity, sessionId: String, 
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.borderL2))
 
+        val activeQuery = if (jobs.size >= 4) jobQuery else ""
+        if (jobs.size >= 4) {
+            MobTextField(
+                value = jobQuery,
+                onValueChange = { jobQuery = it },
+                placeholder = "搜索后台任务标签、状态或详情",
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                singleLine = true,
+                textSize = 13,
+            )
+        }
+        val shownJobs = filterJobViews(jobs, activeQuery)
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
                 !loaded && listError == null -> {
@@ -1529,6 +1552,17 @@ internal fun NativeJobsPanel(activity: NativeClientActivity, sessionId: String, 
                         Text("在会话中运行的后台任务会显示在这里", color = p.textTertiary, fontSize = 12.sp, textAlign = TextAlign.Center)
                     }
                 }
+                shownJobs.isEmpty() -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text("没有匹配的后台任务。", color = p.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Text("请调整搜索关键词或清空搜索框", color = p.textTertiary, fontSize = 12.sp, textAlign = TextAlign.Center)
+                    }
+                }
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -1557,7 +1591,7 @@ internal fun NativeJobsPanel(activity: NativeClientActivity, sessionId: String, 
                                 }
                             }
                         }
-                        items(jobs, key = { it.id }) { job ->
+                        items(shownJobs, key = { it.id }) { job ->
                             JobRow(
                                 activity = activity,
                                 sessionId = sessionId,
