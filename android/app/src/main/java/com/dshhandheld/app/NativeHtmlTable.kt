@@ -202,6 +202,17 @@ internal data class HtmlTableCellBorder(
         topStyle() == rightStyle() && rightStyle() == bottomStyle() && bottomStyle() == leftStyle()
 }
 
+/** HTML 表格宽度：1–4 列在视口足够宽时铺满（最大列宽优先），超过 4 列维持每列 150dp 横向滚动。 */
+internal fun htmlTableWidthDp(columnCount: Int, viewportWidthDp: Float, preferredCellDp: Float = 150f): Float {
+    val columns = columnCount.coerceAtLeast(1)
+    val natural = columns * preferredCellDp
+    if (columnCount !in 1..4 || !viewportWidthDp.isFinite()) return natural
+    return maxOf(natural, viewportWidthDp)
+}
+
+internal fun htmlTableCellWidthDp(columnCount: Int, viewportWidthDp: Float, preferredCellDp: Float = 150f): Float =
+    htmlTableWidthDp(columnCount, viewportWidthDp, preferredCellDp) / columnCount.coerceAtLeast(1)
+
 /** HTML <ol start="N">：缺省/非法值回退 1，限制在 1..1000000 防止异常超大行号。 */
 internal fun htmlOrderedListStart(raw: String?): Int =
     raw?.trim()?.toIntOrNull()?.coerceIn(1, 1_000_000) ?: 1

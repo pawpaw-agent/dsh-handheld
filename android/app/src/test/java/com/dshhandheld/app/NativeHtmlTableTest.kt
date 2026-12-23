@@ -352,6 +352,22 @@ class NativeHtmlTableTest {
     }
 
     @Test
+    fun htmlTableFillsSmallColumnTables() {
+        assertEquals(300f, htmlTableWidthDp(2, 200f), 0.01f)
+        assertEquals(320f, htmlTableWidthDp(2, 320f), 0.01f)
+        assertEquals(360f, htmlTableWidthDp(2, 360f), 0.01f)
+        assertEquals(600f, htmlTableWidthDp(3, 600f), 0.01f)
+        assertEquals(600f, htmlTableWidthDp(4, 360f), 0.01f)
+        assertEquals(750f, htmlTableWidthDp(5, 1000f), 0.01f)
+        assertEquals(150f, htmlTableWidthDp(0, 300f), 0.01f)
+        assertEquals(180f, htmlTableCellWidthDp(2, 360f), 0.01f)
+        assertEquals(150f, htmlTableCellWidthDp(2, 200f), 0.01f)
+        assertEquals(150f, htmlTableCellWidthDp(5, 1000f), 0.01f)
+        assertEquals(300f, htmlTableWidthDp(2, Float.NaN), 0.01f)
+        assertEquals(600f, htmlTableWidthDp(4, Float.POSITIVE_INFINITY), 0.01f)
+    }
+
+    @Test
     fun orderedListStartDefaultsAndClamps() {
         assertEquals(1, htmlOrderedListStart(null))
         assertEquals(1, htmlOrderedListStart(""))
