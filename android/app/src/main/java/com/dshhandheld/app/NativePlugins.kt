@@ -49,6 +49,16 @@ internal data class PluginBundleListOutcome(
     val errorMessage: String? = null,
 )
 
+internal data class PluginBundleDetailOutcome(
+    val ok: Boolean,
+    val status: String = "",
+    val origin: String = "",
+    val path: String = "",
+    val markdown: String = "",
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
 internal data class PluginSetOutcome(
     val ok: Boolean,
     val application: String = "",
@@ -181,6 +191,36 @@ internal fun filterPluginRows(rows: List<NativePluginRow>, query: String): List<
         row.title.lowercase().contains(needle) ||
             row.moduleName.lowercase().contains(needle) ||
             row.description.lowercase().contains(needle)
+    }
+}
+
+/** 解析 pluginManager/readBundleDetail：status=found（origin/path/markdown）或 none。 */
+internal fun parsePluginBundleDetailEnvelope(raw: String?): PluginBundleDetailOutcome {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return PluginBundleDetailOutcome(false, errorCode = "empty", errorMessage = "Host 未返回插件包详情。")
+    val root = runCatching { JSONObject(text) }.getOrNull()
+        ?: return PluginBundleDetailOutcome(false, errorCode = "invalid", errorMessage = "插件包详情响应格式异常。")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        return PluginBundleDetailOutcome(
+            ok = false,
+            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+        )
+    }
+    val value = root.optJSONObject("value")
+        ?: return PluginBundleDetailOutcome(false, errorCode = "invalid", errorMessage = "插件包详情响应缺少 value。")
+    val status = value.optString("status").trim()
+    return when (status) {
+        "found" -> PluginBundleDetailOutcome(
+            ok = true,
+            status = "found",
+            origin = value.optString("origin").trim(),
+            path = value.optString("path").trim(),
+            markdown = value.optString("markdown"),
+        )
+        "none" -> PluginBundleDetailOutcome(ok = true, status = "none")
+        else -> PluginBundleDetailOutcome(false, errorCode = "invalid", errorMessage = "插件包详情状态未知：$status")
     }
 }
 

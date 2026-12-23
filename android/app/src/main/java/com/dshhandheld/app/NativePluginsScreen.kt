@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -61,6 +64,7 @@ internal fun NativePluginsScreen(
     var reloadKey by remember { mutableIntStateOf(0) }
     var busyEntryId by remember { mutableStateOf<String?>(null) }
     var busyBundleName by remember { mutableStateOf<String?>(null) }
+    var detailBundle by remember { mutableStateOf<NativePluginBundle?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var toastIsError by remember { mutableStateOf(false) }
 
@@ -290,6 +294,7 @@ internal fun NativePluginsScreen(
                                 bundle = bundle,
                                 busy = busyBundleName == bundle.name,
                                 onToggle = { toggleBundle(bundle) },
+                                onDetail = { detailBundle = bundle },
                             )
                         }
                         Spacer(Modifier.height(18.dp))
@@ -308,6 +313,84 @@ internal fun NativePluginsScreen(
                     .clip(RoundedCornerShape(12.dp)).background(bg).padding(horizontal = 14.dp, vertical = 9.dp),
             )
         }
+        detailBundle?.let { bundle ->
+            PluginBundleDetailDialog(activity, bundle, onDismiss = { detailBundle = null })
+        }
+    }
+}
+
+@Composable
+private fun PluginBundleDetailDialog(
+    activity: NativeClientActivity,
+    bundle: NativePluginBundle,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    var outcome by remember(bundle.name) { mutableStateOf<PluginBundleDetailOutcome?>(null) }
+    var loading by remember(bundle.name) { mutableStateOf(true) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    LaunchedEffect(bundle.name, reloadKey, activity.clientGeneration) {
+        loading = true
+        val raw = withContext(Dispatchers.IO) { runCatching { activity.readPluginBundleDetail(bundle.name) }.getOrNull() }
+        outcome = if (raw == null) {
+            PluginBundleDetailOutcome(false, errorCode = "network", errorMessage = "无法连接 Host，请稍后重试。")
+        } else parsePluginBundleDetailEnvelope(raw)
+        loading = false
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = 560.dp).clip(RoundedCornerShape(20.dp))
+                .background(p.layer2).border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("插件包详情", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        bundle.title + if (bundle.version.isNotBlank()) " · v" + bundle.version else "",
+                        color = p.textTertiary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                MobIconButton(R.drawable.lucide_ic_x, "关闭", onDismiss, size = 32.dp, iconSize = 16.dp)
+            }
+            Spacer(Modifier.height(10.dp))
+            val current = outcome
+            when {
+                loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在读取插件包说明…", color = p.textTertiary, fontSize = 12.sp)
+                }
+                current?.ok == true && current.status == "none" -> Text("此插件包没有说明文档。", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+                current?.ok == true && current.status == "found" -> Column(
+                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                ) {
+                    val source = listOf(
+                        if (current.origin == "locale") "本地化说明" else if (current.origin == "readme") "README" else current.origin,
+                        current.path,
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    if (source.isNotBlank()) {
+                        Text(source, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    MobileMarkdown(current.markdown, Modifier.fillMaxWidth())
+                }
+                else -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            current?.errorMessage?.takeIf { it.isNotBlank() } ?: "加载插件包详情失败。",
+                            color = p.error,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        )
+                        MobButton("重试", onClick = { reloadKey++ }, primary = false, enabled = !loading)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -316,6 +399,7 @@ private fun BundleRowCard(
     bundle: NativePluginBundle,
     busy: Boolean,
     onToggle: () -> Unit,
+    onDetail: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     val badges = buildList {
@@ -366,6 +450,8 @@ private fun BundleRowCard(
                 selected = bundle.enabled,
                 enabled = !busy && bundle.toggleable,
             )
+            Spacer(Modifier.width(4.dp))
+            MobChip(text = "详情", onClick = onDetail)
         }
         if (bundle.description.isNotBlank()) {
             Text(
