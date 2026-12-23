@@ -11,5 +11,9 @@ class NativeAppActionsTest {
         assertFalse(isNewChatAction("android.intent.action.MAIN"))
         assertFalse(isNewChatAction(""))
         assertFalse(isNewChatAction(null))
+        assertTrue(isOpenPluginsAction("com.dshhandheld.app.action.OPEN_PLUGINS"))
+        assertFalse(isOpenPluginsAction("com.dshhandheld.app.action.NEW_CHAT"))
+        assertFalse(isOpenPluginsAction(""))
+        assertFalse(isOpenPluginsAction(null))
     }
 }

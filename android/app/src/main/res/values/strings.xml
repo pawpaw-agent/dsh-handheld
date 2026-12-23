@@ -2,4 +2,6 @@
 <resources>
     <string name="shortcut_new_chat">新建会话</string>
     <string name="shortcut_new_chat_long">新建 DSH 会话</string>
+    <string name="shortcut_open_plugins">插件管理</string>
+    <string name="shortcut_open_plugins_long">打开 DSH 插件管理</string>
 </resources>
