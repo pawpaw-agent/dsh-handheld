@@ -253,6 +253,10 @@ class NativeClientActivity : ComponentActivity() {
         return rpcEnvelopeRaw("pluginManager/updateBundle", JSONObject().put("name", packageName).put("version", version).put("options", options).toString())
     }
 
+    /** 原生插件页：安装前预检 spec（接受的 kind/name/version/bundle 或拒绝原因）。 */
+    fun inspectPluginBundle(spec: String): String =
+        rpcEnvelopeRaw("pluginManager/inspect", JSONObject().put("spec", spec).put("options", JSONObject()).toString())
+
     /** 原生插件页：安装插件包（npm 名/Git/本地路径）；approvedBuilds 非空时附带构建脚本授权。 */
     fun installPluginBundle(spec: String, approvedBuilds: List<String> = emptyList()): String {
         val options = JSONObject().put("enabled", true)
