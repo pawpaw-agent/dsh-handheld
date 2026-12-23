@@ -2104,9 +2104,10 @@ private fun ChatUserRow(
     onOpenSessionRef: ((String) -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
+    val uriHandler = LocalUriHandler.current
     val hasAttachments = row.images.isNotEmpty() || row.files.isNotEmpty()
     val referenceSegments = remember(row.text) { readableSessionReferenceSegments(row.text) }
-    val referenceText = remember(referenceSegments, p.accent, onOpenSessionRef) {
+    val referenceText = remember(referenceSegments, p.accent, onOpenSessionRef, uriHandler) {
         buildAnnotatedString {
             referenceSegments.forEach { segment ->
                 val target = segment.sessionId
@@ -2119,6 +2120,21 @@ private fun ChatUserRow(
                     pushLink(link)
                     append(segment.text)
                     pop()
+                } else if (segment.sessionId == null) {
+                    webLinkSegments(segment.text).forEach { piece ->
+                        if (piece.url != null) {
+                            val link = LinkAnnotation.Url(
+                                url = piece.url,
+                                styles = TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline)),
+                                linkInteractionListener = { runCatching { uriHandler.openUri(piece.url) }; Unit },
+                            )
+                            pushLink(link)
+                            append(piece.text)
+                            pop()
+                        } else {
+                            append(piece.text)
+                        }
+                    }
                 } else {
                     append(segment.text)
                 }
