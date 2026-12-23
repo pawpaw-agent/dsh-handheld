@@ -34,6 +34,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -2153,13 +2154,15 @@ private fun ChatUserRow(
                 )
             }
             if (row.text.isNotBlank()) {
-                Text(
-                    referenceText,
-                    color = p.textPrimary,
-                    fontSize = 14.sp,
-                    lineHeight = 24.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(p.userBubble).padding(horizontal = 16.dp, vertical = 10.dp),
-                )
+                SelectionContainer {
+                    Text(
+                        referenceText,
+                        color = p.textPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 24.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(p.userBubble).padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
             }
         }
         if (row.text.isNotBlank() || hasAttachments) {
@@ -2189,14 +2192,16 @@ private fun ChatContextRow(row: ChatRow) {
             onClick = { if (expandable) expanded = !expanded },
         )
         if (expanded && expandable) {
-            Text(
-                row.contextBody.take(6000),
-                color = p.textTertiary,
-                fontSize = 11.5.sp,
-                lineHeight = 17.sp,
-                fontFamily = DshCodeFontFamily,
-                modifier = Modifier.fillMaxWidth().padding(start = 22.dp, top = 4.dp, bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(p.selector).padding(horizontal = 10.dp, vertical = 8.dp),
-            )
+            SelectionContainer {
+                Text(
+                    row.contextBody.take(6000),
+                    color = p.textTertiary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 17.sp,
+                    fontFamily = DshCodeFontFamily,
+                    modifier = Modifier.fillMaxWidth().padding(start = 22.dp, top = 4.dp, bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(p.selector).padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
         }
     }
 }
