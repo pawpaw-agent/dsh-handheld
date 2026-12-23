@@ -89,6 +89,22 @@ internal data class NativePluginVersion(
     val incompatible: Boolean = false,
 )
 
+internal data class PluginInspectOutcome(
+    val ok: Boolean,
+    val status: String = "",
+    val kind: String = "",
+    val name: String = "",
+    val version: String = "",
+    val description: String = "",
+    val bundle: Boolean? = null,
+    val registry: String = "",
+    val host: String = "",
+    val problem: String = "",
+    val reason: String = "",
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
 internal data class PluginVersionListOutcome(
     val ok: Boolean,
     val status: String = "",
@@ -326,6 +342,57 @@ internal fun parsePluginSetEnvelope(raw: String?): PluginSetOutcome {
     val value = root.optJSONObject("value")
         ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件状态响应缺少 value。")
     return parsePluginChangeResult(value)
+}
+
+internal fun parsePluginInspectEnvelope(raw: String?): PluginInspectOutcome {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return PluginInspectOutcome(false, errorCode = "empty", errorMessage = "Host 未返回安装预检。")
+    val root = runCatching { JSONObject(text) }.getOrNull()
+        ?: return PluginInspectOutcome(false, errorCode = "invalid", errorMessage = "安装预检响应格式异常。")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        return PluginInspectOutcome(
+            ok = false,
+            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+        )
+    }
+    val value = root.optJSONObject("value")
+        ?: return PluginInspectOutcome(false, errorCode = "invalid", errorMessage = "安装预检响应缺少 value。")
+    return when (val status = value.optString("status").trim()) {
+        "accepted" -> PluginInspectOutcome(
+            ok = true,
+            status = "accepted",
+            kind = value.optString("kind").trim(),
+            name = value.optString("name").trim(),
+            version = value.optString("version").trim(),
+            description = value.optString("description").trim(),
+            bundle = when {
+                !value.has("bundle") -> null
+                value.opt("bundle") == JSONObject.NULL -> null
+                else -> value.optBoolean("bundle", false)
+            },
+            registry = value.optString("registry").trim(),
+            host = value.optString("host").trim(),
+        )
+        "refused" -> PluginInspectOutcome(
+            ok = true,
+            status = "refused",
+            problem = value.optString("problem").trim(),
+            reason = value.optString("reason").trim(),
+        )
+        else -> PluginInspectOutcome(false, errorCode = "invalid", errorMessage = "安装预检状态未知：$status")
+    }
+}
+
+internal fun pluginInspectProblemLabel(problem: String): String = when (problem.trim().lowercase()) {
+    "invalid-spec" -> "安装规格无效。"
+    "already-installed" -> "该插件包已安装。"
+    "not-found" -> "没有找到该包。"
+    "not-a-package" -> "该规格不是有效包。"
+    "not-a-bundle" -> "该包不是插件包。"
+    "network" -> "访问 registry/来源网络失败。"
+    else -> "无法安装该规格。"
 }
 
 internal fun parsePluginVersionListEnvelope(raw: String?): PluginVersionListOutcome {

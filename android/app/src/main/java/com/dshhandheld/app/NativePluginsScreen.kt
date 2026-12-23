@@ -75,6 +75,7 @@ internal fun NativePluginsScreen(
     var installBusy by remember { mutableStateOf(false) }
     var installError by remember { mutableStateOf<String?>(null) }
     var installPendingBuilds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var installInspect by remember { mutableStateOf<PluginInspectOutcome?>(null) }
     var updateBundle by remember { mutableStateOf<NativePluginBundle?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var toastIsError by remember { mutableStateOf(false) }
@@ -225,6 +226,37 @@ internal fun NativePluginsScreen(
         if (installBusy) return
         installBusy = true
         installError = null
+        if (installInspect == null && approvedBuilds.isEmpty()) {
+            scope.launch {
+                val raw = withContext(Dispatchers.IO) { runCatching { activity.inspectPluginBundle(spec) }.getOrNull() }
+                if (raw == null) {
+                    installError = "无法连接 Host，请稍后重试。"
+                } else {
+                    val parsed = parsePluginInspectEnvelope(raw)
+                    when {
+                        parsed.ok && parsed.status == "accepted" && parsed.bundle == false -> {
+                            installInspect = null
+                            installError = "该包未声明 dsh.bundle 插件包补丁，无法作为插件包安装。"
+                        }
+                        parsed.ok && parsed.status == "accepted" -> {
+                            installInspect = parsed
+                        }
+                        parsed.ok && parsed.status == "refused" -> {
+                            installInspect = null
+                            val label = pluginInspectProblemLabel(parsed.problem)
+                            val reason = parsed.reason
+                            installError = if (reason.isBlank()) label else label + " " + reason
+                        }
+                        else -> {
+                            installInspect = null
+                            installError = parsed.errorMessage?.takeIf { it.isNotBlank() } ?: "安装预检失败。"
+                        }
+                    }
+                }
+                installBusy = false
+            }
+            return
+        }
         scope.launch {
             val raw = withContext(Dispatchers.IO) {
                 runCatching { activity.installPluginBundle(spec, approvedBuilds) }.getOrNull()
@@ -245,6 +277,7 @@ internal fun NativePluginsScreen(
                     toastIsError = false
                     installOpen = false
                     installSpec = ""
+                    installInspect = null
                     reloadKey++
                 } else {
                     installError = outcome.errorMessage?.takeIf { it.isNotBlank() } ?: "安装插件包失败。"
@@ -266,6 +299,7 @@ internal fun NativePluginsScreen(
                     installOpen = true
                     installError = null
                     installPendingBuilds = emptyList()
+                    installInspect = null
                 }, size = 38.dp, iconSize = 18.dp, enabled = !loading)
                 MobIconButton(R.drawable.lucide_ic_refresh_cw, "刷新插件列表", { reloadKey++ }, size = 38.dp, iconSize = 17.dp, enabled = !loading)
             }
@@ -394,6 +428,7 @@ internal fun NativePluginsScreen(
                                     installSpec = bundle.installTargetSpec
                                     installError = null
                                     installPendingBuilds = emptyList()
+                                    installInspect = null
                                     installOpen = true
                                 },
                             )
@@ -446,9 +481,10 @@ internal fun NativePluginsScreen(
         if (installOpen) {
             PluginBundleInstallDialog(
                 spec = installSpec,
-                onSpecChange = { installSpec = it; installError = null; installPendingBuilds = emptyList() },
+                onSpecChange = { installSpec = it; installError = null; installPendingBuilds = emptyList(); installInspect = null },
                 busy = installBusy,
                 pendingBuilds = installPendingBuilds,
+                inspect = installInspect,
                 error = installError,
                 onDismiss = {
                     if (!installBusy) {
@@ -661,6 +697,7 @@ private fun PluginBundleInstallDialog(
     onSpecChange: (String) -> Unit,
     busy: Boolean,
     pendingBuilds: List<String>,
+    inspect: PluginInspectOutcome?,
     error: String?,
     onDismiss: () -> Unit,
     onInstall: () -> Unit,
@@ -690,12 +727,29 @@ private fun PluginBundleInstallDialog(
                 enabled = !busy,
                 textSize = 14,
             )
+            if (inspect?.ok == true && inspect.status == "accepted") {
+                Spacer(Modifier.height(8.dp))
+                val summary = buildList {
+                    inspect.name.ifBlank { spec }.takeIf { it.isNotBlank() }?.let { add(it) }
+                    if (inspect.version.isNotBlank()) add("v" + inspect.version)
+                    if (inspect.kind.isNotBlank()) add(inspect.kind)
+                    when (inspect.bundle) {
+                        true -> add("插件包")
+                        null -> add("包类型未确认")
+                        false -> add("未声明插件包")
+                    }
+                }.joinToString(" · ")
+                Text("预检通过：" + summary, color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+                if (inspect.description.isNotBlank()) {
+                    Text(inspect.description, color = p.textTertiary, fontSize = 11.5.sp, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
             if (busy) {
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("正在安装插件包…", color = p.textTertiary, fontSize = 12.sp)
+                    Text("正在处理插件包…", color = p.textTertiary, fontSize = 12.sp)
                 }
             }
             if (pendingBuilds.isNotEmpty()) {
@@ -723,7 +777,8 @@ private fun PluginBundleInstallDialog(
                 MobButton("取消", onClick = onDismiss, primary = false, enabled = !busy)
                 Spacer(Modifier.width(8.dp))
                 if (pendingBuilds.isEmpty()) {
-                    MobButton("安装", onClick = onInstall, primary = true, enabled = !busy && spec.isNotBlank())
+                    val inspected = inspect?.ok == true && inspect.status == "accepted"
+                    MobButton(if (inspected) "确认安装" else "检查安装包", onClick = onInstall, primary = true, enabled = !busy && spec.isNotBlank())
                 } else {
                     MobButton("批准并安装", onClick = onApprove, primary = true, enabled = !busy)
                 }
