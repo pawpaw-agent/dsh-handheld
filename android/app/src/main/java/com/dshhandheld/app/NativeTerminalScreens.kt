@@ -1183,6 +1183,22 @@ private fun TerminalTabBody(
         copyHint = if (copied) "已复制 ${text.length} 个字符" else "复制失败"
     }
 
+    fun copyAllHistory() {
+        val text = engine.transcriptText()
+        if (text.isEmpty()) {
+            copyHint = "没有可复制的终端记录"
+            return
+        }
+        val copied = runCatching {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            manager.setPrimaryClip(ClipData.newPlainText("DSH 终端历史", text))
+            true
+        }.getOrDefault(false)
+        selection = null
+        selectionBase = null
+        copyHint = if (copied) "已复制 ${text.length} 个字符" else "复制失败"
+    }
+
     // Termux 式惯性滚动：手指抬起后按速度衰减，遇边界停止；任何新拖动/选区会取消它。
     fun flingScroll(velocityY: Float) {
         if (abs(velocityY) < 450f || engine.maxScroll() <= 0) return
@@ -1334,6 +1350,7 @@ private fun TerminalTabBody(
                                 copyHint = if (opened.isSuccess) "已打开链接" else "无法打开链接"
                             },
                             onCopy = { copySelection(current) },
+                            onCopyAll = { copyAllHistory() },
                             onPaste = {
                                 selection = null
                                 selectionBase = null
@@ -1840,6 +1857,7 @@ private fun cursorGlyph(snapshot: TerminalRenderSnapshot, row: Int, col: Int): S
 @Composable
 private fun TerminalSelectionBar(
     onCopy: () -> Unit,
+    onCopyAll: () -> Unit,
     onPaste: () -> Unit,
     onSelectAll: () -> Unit,
     onCancel: () -> Unit,
@@ -1849,7 +1867,7 @@ private fun TerminalSelectionBar(
 ) {
     val p = LocalDshPalette.current
     Row(
-        modifier = modifier.clip(RoundedCornerShape(14.dp))
+        modifier = modifier.horizontalScroll(rememberScrollState()).clip(RoundedCornerShape(14.dp))
             .background(p.layer2).border(1.dp, p.borderL3, RoundedCornerShape(14.dp))
             .padding(horizontal = 2.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1858,6 +1876,7 @@ private fun TerminalSelectionBar(
             SelectionAction("打开链接", "terminal-open-url") { onOpenUrl(link) }
         }
         SelectionAction("复制", "terminal-copy", onCopy)
+        SelectionAction("复制全部", "terminal-copy-all", onCopyAll)
         SelectionAction("粘贴", "terminal-paste", onPaste)
         SelectionAction("全选", "terminal-select-all", onSelectAll)
         SelectionAction("取消", "terminal-cancel-selection", onCancel)

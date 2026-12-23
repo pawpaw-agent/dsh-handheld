@@ -499,6 +499,11 @@ private class TerminalEmulatorCore {
         }
     }
 
+    /** 完整终端记录文本（scrollback + 当前屏幕），用于「复制全部」；不改变终端状态。 */
+    fun transcriptText(): String = synchronized(lock) {
+        emulator?.screen?.getTranscriptTextWithoutJoinedLines() ?: ""
+    }
+
     fun cursorKeysApplicationMode(): Boolean = synchronized(lock) {
         emulator?.isCursorKeysApplicationMode() ?: false
     }
@@ -1069,6 +1074,8 @@ internal class TerminalEngine(
     fun maxScroll(): Int = core.maxScroll()
 
     fun cursorKeysApplicationMode(): Boolean = core.cursorKeysApplicationMode()
+
+    fun transcriptText(): String = terminalTranscriptForClipboard(core.transcriptText())
 
     fun snapshot(palette: TerminalRenderPalette, scrollOffset: Int): TerminalRenderSnapshot =
         core.snapshot(palette, scrollOffset)
