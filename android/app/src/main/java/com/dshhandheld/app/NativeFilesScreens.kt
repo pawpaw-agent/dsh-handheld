@@ -1594,6 +1594,7 @@ private fun NativeFilePreviewContent(
     var findOpen by remember(path) { mutableStateOf(false) }
     var findQuery by remember(path) { mutableStateOf("") }
     var findTarget by remember(path) { mutableIntStateOf(-1) }
+    var findReturnRenderer by remember(path) { mutableStateOf<FileRenderer?>(null) }
     var markdownLightbox by remember(path) { mutableStateOf<MarkdownLightboxImage?>(null) }
     var officeFontNotice by remember(path) { mutableStateOf<List<String>?>(null) }
     val imageContext = remember(activity, sessionId, path) {
@@ -1770,7 +1771,16 @@ private fun NativeFilePreviewContent(
             findOpen = false
             findQuery = ""
             findTarget = -1
+            findReturnRenderer = null
         }
+    }
+    fun closeFind() {
+        findOpen = false
+        findQuery = ""
+        findTarget = -1
+        val previous = findReturnRenderer
+        findReturnRenderer = null
+        if (previous != null && previous != renderer) renderer = previous
     }
     Box(modifier.fillMaxSize().background(p.bgBase).testTag("native-file-preview")) {
         Column(Modifier.fillMaxSize()) {
@@ -1784,12 +1794,13 @@ private fun NativeFilePreviewContent(
                 findEnabled = findEntryAvailable,
                 onFind = {
                     if (findOpen) {
-                        findOpen = false
-                        findQuery = ""
-                        findTarget = -1
+                        closeFind()
                     } else {
                         val targetRenderer = previewFindRenderer(renderer)
-                        if (targetRenderer != renderer) renderer = targetRenderer
+                        if (targetRenderer != renderer) {
+                            findReturnRenderer = renderer
+                            renderer = targetRenderer
+                        }
                         findOpen = true
                         findTarget = -1
                     }
@@ -1815,7 +1826,7 @@ private fun NativeFilePreviewContent(
                             findTarget = (findEffectiveTarget + 1) % findMatches.size
                         }
                     },
-                    onClose = { findOpen = false; findQuery = ""; findTarget = -1 },
+                    onClose = { closeFind() },
                 )
                 FilesHairline(p.borderL2)
             }
@@ -1904,7 +1915,10 @@ private fun NativeFilePreviewContent(
         PreviewRendererDialog(
             renderers = renderers,
             selected = renderer,
-            onSelect = { renderer = it },
+            onSelect = {
+                renderer = it
+                findReturnRenderer = null
+            },
             onDismiss = { rendererMenuOpen = false },
         )
     }
