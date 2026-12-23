@@ -31,4 +31,12 @@ class NativeImagePickTest {
         assertEquals("a.b.png", pickedImageFileName("a.b.png", "image/png"))
         assertEquals("photo.jpg", pickedImageFileName("photo.jpg", "image/jpeg", "pasted-image"))
     }
+
+    @Test
+    fun namesCameraCapturesByTimestamp() {
+        assertEquals("photo_0.jpg", cameraPhotoName(0L))
+        assertEquals("photo_1735000000000.jpg", cameraPhotoName(1735000000000L))
+        assertEquals("photo_1735000000000.jpg", pickedImageFileName(cameraPhotoName(1735000000000L), "image/jpeg", "photo"))
+        assertEquals("photo.jpg", pickedImageFileName(null, "image/jpeg", "photo"))
+    }
 }

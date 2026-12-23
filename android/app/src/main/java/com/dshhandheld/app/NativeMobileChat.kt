@@ -586,7 +586,7 @@ internal fun NativeMobileChatScreen(
     var forceScrollTick by remember(session.sessionId) { mutableIntStateOf(0) }
     var handledForceTick by remember(session.sessionId) { mutableIntStateOf(0) }
     val  turnTails = remember(chatState.rows) { deriveTurnTails(chatState.rows) }
-    val (pickImage, pickFile) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { pickedImage = it }, onFile = { pickedFile = it })
+    val (pickImage, pickFile, takePhoto) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { pickedImage = it }, onFile = { pickedFile = it })
 
     // 列表尾部 spacer 可见 ≈ 已贴底（大 Markdown 行内部滚动时 tail 不可见，不会误判）。
     fun chatAtBottom(): Boolean {
@@ -1805,6 +1805,7 @@ internal fun NativeMobileChatScreen(
                     pickedFile = pickedFile,
                     onPickImage = pickImage,
                     onPickFile = pickFile,
+                    onTakePhoto = takePhoto,
                     onClearImage = { pickedImage = null },
                     onClearFile = { pickedFile = null },
                     onPasteImage = { pickedImage = it },
