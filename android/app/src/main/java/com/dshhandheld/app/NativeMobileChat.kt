@@ -2799,13 +2799,13 @@ private fun ToolDetailBody(
         }
         toolName == "grep" -> {
             val card = if (!isError) parseGrepMeta(toolMeta) else null
-            if (card != null) ToolGrepCard(card, onOpenFile)
+            if (card != null) ToolGrepCard(card, result, onOpenFile)
             else if (result.isNotBlank()) ToolIoCard(output = result.take(12000), errorOutput = isError)
             else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
         }
         toolName == "glob" -> {
             val card = if (!isError) parseGlobMeta(toolMeta) else null
-            if (card != null) ToolGlobCard(card, onOpenFile)
+            if (card != null) ToolGlobCard(card, result, onOpenFile)
             else if (result.isNotBlank()) ToolIoCard(output = result.take(12000), errorOutput = isError)
             else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
         }
@@ -2875,7 +2875,7 @@ private fun ToolAskQuestionCard(
 }
 
 @Composable
-private fun ToolGrepCard(card: GrepCard, onOpenFile: (String) -> Unit) {
+private fun ToolGrepCard(card: GrepCard, result: String, onOpenFile: (String) -> Unit) {
     val p = LocalDshPalette.current
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(grepSearchSummary(card), color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
@@ -2920,11 +2920,12 @@ private fun ToolGrepCard(card: GrepCard, onOpenFile: (String) -> Unit) {
                 }
             }
         }
+        ToolSearchRecovery(searchCardRecovery(card.truncated, result))
     }
 }
 
 @Composable
-private fun ToolGlobCard(card: GlobCard, onOpenFile: (String) -> Unit) {
+private fun ToolGlobCard(card: GlobCard, result: String, onOpenFile: (String) -> Unit) {
     val p = LocalDshPalette.current
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(globSearchSummary(card), color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
@@ -2953,6 +2954,26 @@ private fun ToolGlobCard(card: GlobCard, onOpenFile: (String) -> Unit) {
                 }
             }
         }
+        ToolSearchRecovery(searchCardRecovery(card.truncated, result))
+    }
+}
+
+@Composable
+private fun ToolSearchRecovery(text: String) {
+    val p = LocalDshPalette.current
+    if (text.isBlank()) return
+    Box(
+        Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())
+            .clip(RoundedCornerShape(10.dp)).background(p.selector)
+            .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text.take(12000),
+            color = p.textSecondary,
+            fontSize = 11.sp,
+            lineHeight = 17.sp,
+            fontFamily = DshCodeFontFamily,
+        )
     }
 }
 

@@ -69,6 +69,9 @@ private fun parseNonNegativeInt(raw: Any?): Int? {
     return d.toInt()
 }
 
+/** 截断时附在卡片下方的恢复文本（Web search.recovery：meta.truncated 时展示 block 文本；否则空）。 */
+internal fun searchCardRecovery(truncated: Boolean, result: String): String = if (truncated) result.trim() else ""
+
 internal fun grepSearchSummary(card: GrepCard): String {
     val shown = card.files.sumOf { it.matches.size }
     return if (card.truncated) {
