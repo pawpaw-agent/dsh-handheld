@@ -801,7 +801,29 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
             fontWeight = FontWeight.Medium,
             modifier = Modifier.fillMaxWidth(),
         )
-        "hr" -> Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
+        "hr" -> {
+            val style = parseHtmlStyleAttribute(el.attr("style"))
+            val line = htmlHrLine(style)
+            if (line.visible) {
+                val color = line.colorArgb?.let { Color(it) } ?: p.borderL2
+                if (line.lineStyle == "solid") {
+                    Box(Modifier.fillMaxWidth().height(line.widthDp.dp).background(color))
+                } else {
+                    Canvas(Modifier.fillMaxWidth().height(line.widthDp.dp)) {
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                        val dots = PathEffect.dashPathEffect(floatArrayOf(1.dp.toPx(), 3.dp.toPx()))
+                        drawLine(
+                            color = color,
+                            start = Offset(0f, size.height / 2f),
+                            end = Offset(size.width, size.height / 2f),
+                            strokeWidth = size.height.coerceAtLeast(1f),
+                            cap = if (line.lineStyle == "dotted") StrokeCap.Round else StrokeCap.Butt,
+                            pathEffect = if (line.lineStyle == "dashed") dash else if (line.lineStyle == "dotted") dots else null,
+                        )
+                    }
+                }
+            }
+        }
         "div", "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption" -> {
             val style = parseHtmlStyleAttribute(el.attr("style"))
             HtmlBlockStyledBox(style) {

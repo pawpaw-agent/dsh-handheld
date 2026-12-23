@@ -202,6 +202,28 @@ internal data class HtmlTableCellBorder(
         topStyle() == rightStyle() && rightStyle() == bottomStyle() && bottomStyle() == leftStyle()
 }
 
+/** HTML <hr> 的水平线外观：优先 border-top/border 简写的宽度/颜色/线型，其次 background，否则默认 0.5dp 实线；显式 none 且无背景则隐藏。 */
+internal data class HtmlHrLine(
+    val widthDp: Float,
+    val colorArgb: Int?,
+    val lineStyle: String,
+    val visible: Boolean,
+)
+
+internal fun htmlHrLine(style: HtmlInlineStyle): HtmlHrLine {
+    val bg = style.background
+    val rawWidth = style.borderTopWidthDp ?: style.borderWidthDp
+    val width = when {
+        rawWidth != null && rawWidth > 0f -> rawWidth
+        bg != null -> 1f
+        rawWidth != null -> 0f
+        else -> 0.5f
+    }
+    val color = style.borderTopColor ?: style.borderColor ?: bg
+    val lineStyle = style.borderTopStyle ?: style.borderRightStyle ?: style.borderBottomStyle ?: style.borderLeftStyle ?: "solid"
+    return HtmlHrLine(width, color, lineStyle, width > 0f)
+}
+
 /** HTML 块容器边框：与单元格同样读取 border 简写/四边覆盖，但缺省宽度为 0（普通块无边框）。 */
 internal fun htmlBlockBorder(style: HtmlInlineStyle): HtmlTableCellBorder = HtmlTableCellBorder(
     widthDp = style.borderWidthDp ?: 0f,
