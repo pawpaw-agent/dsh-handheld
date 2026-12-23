@@ -166,6 +166,7 @@ internal fun CodePreviewBody(
     moreError: String?,
     onLoadMore: () -> Unit,
     wrap: Boolean,
+    findQuery: String = "",
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
@@ -199,6 +200,7 @@ internal fun CodePreviewBody(
                     gutterWidth = gutterWidth,
                     codeStyle = codeStyle,
                     wrap = true,
+                    findQuery = findQuery,
                     eof = eof,
                     loadingMore = loadingMore,
                     moreError = moreError,
@@ -217,6 +219,7 @@ internal fun CodePreviewBody(
                         gutterWidth = gutterWidth,
                         codeStyle = codeStyle,
                         wrap = false,
+                        findQuery = findQuery,
                         eof = eof,
                         loadingMore = loadingMore,
                         moreError = moreError,
@@ -236,6 +239,7 @@ private fun CodeLinesList(
     gutterWidth: Dp,
     codeStyle: TextStyle,
     wrap: Boolean,
+    findQuery: String = "",
     eof: Boolean,
     loadingMore: Boolean,
     moreError: String?,
@@ -243,8 +247,23 @@ private fun CodeLinesList(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDshPalette.current
+    val findHighlight = p.accent.copy(alpha = 0.28f)
     LazyColumn(modifier = modifier, contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp)) {
         itemsIndexed(lines) { index, line ->
+            val shownLine = remember(line, findQuery, findHighlight) {
+                if (findQuery.isBlank()) {
+                    line
+                } else {
+                    buildAnnotatedString {
+                        append(line)
+                        previewFindRanges(line.text, findQuery).forEach { range ->
+                            val start = range.first.coerceIn(0, line.text.length)
+                            val end = (range.last + 1).coerceIn(start, line.text.length)
+                            if (end > start) addStyle(SpanStyle(background = findHighlight), start, end)
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.Top,
@@ -259,7 +278,7 @@ private fun CodeLinesList(
                     modifier = Modifier.width(gutterWidth).padding(end = 8.dp),
                 )
                 SelectionContainer(Modifier.weight(1f)) {
-                    Text(line, style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
+                    Text(shownLine, style = codeStyle, softWrap = wrap, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
