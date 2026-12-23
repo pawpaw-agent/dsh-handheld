@@ -3044,18 +3044,20 @@ private fun ToolGrepCard(card: GrepCard, result: String, onOpenFile: (String) ->
                         modifier = Modifier.fillMaxWidth().clickable { onOpenFile(file.path) }.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                     file.matches.forEach { match ->
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp), verticalAlignment = Alignment.Top) {
-                            Text(match.lineNumber.toString(), color = p.textTertiary, fontSize = 11.sp, lineHeight = 18.sp, modifier = Modifier.width(36.dp))
-                            Text(
-                                match.line,
-                                color = p.textPrimary,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                                fontFamily = DshCodeFontFamily,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                        SelectionContainer {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp), verticalAlignment = Alignment.Top) {
+                                Text(match.lineNumber.toString(), color = p.textTertiary, fontSize = 11.sp, lineHeight = 18.sp, modifier = Modifier.width(36.dp))
+                                Text(
+                                    match.line,
+                                    color = p.textPrimary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    fontFamily = DshCodeFontFamily,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                     if (fileIndex != card.files.lastIndex) {
@@ -3160,6 +3162,7 @@ private fun ToolDiffsCard(diffs: List<ToolDiff>, cwd: String, home: String, onOp
                 }
                 Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
                 val visibleRows = visibleToolDiffRows(rows, expanded)
+                SelectionContainer {
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     visibleRows.forEach { line ->
                         val textColor = when (line.kind) {
@@ -3201,6 +3204,7 @@ private fun ToolDiffsCard(diffs: List<ToolDiff>, cwd: String, home: String, onOp
                             )
                         }
                     }
+                }
                 }
                 val hidden = hiddenToolDiffRowCount(rows, expanded)
                 if (hidden > 0) {
