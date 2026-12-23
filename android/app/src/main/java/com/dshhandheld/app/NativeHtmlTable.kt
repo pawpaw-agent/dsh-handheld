@@ -161,12 +161,22 @@ internal data class HtmlTableCellBorder(
     val rightWidthDp: Float? = null,
     val bottomWidthDp: Float? = null,
     val leftWidthDp: Float? = null,
+    val topColorArgb: Int? = null,
+    val rightColorArgb: Int? = null,
+    val bottomColorArgb: Int? = null,
+    val leftColorArgb: Int? = null,
 ) {
     fun top(): Float = topWidthDp ?: widthDp
     fun right(): Float = rightWidthDp ?: widthDp
     fun bottom(): Float = bottomWidthDp ?: widthDp
     fun left(): Float = leftWidthDp ?: widthDp
-    fun isUniform(): Boolean = top() == right() && right() == bottom() && bottom() == left()
+    fun topColor(): Int? = topColorArgb ?: colorArgb
+    fun rightColor(): Int? = rightColorArgb ?: colorArgb
+    fun bottomColor(): Int? = bottomColorArgb ?: colorArgb
+    fun leftColor(): Int? = leftColorArgb ?: colorArgb
+    fun uniformColor(): Int? = topColor()
+    fun isUniform(): Boolean = top() == right() && right() == bottom() && bottom() == left() &&
+        topColor() == rightColor() && rightColor() == bottomColor() && bottomColor() == leftColor()
 }
 
 /** 表格单元格边框：取 inline style 的 border 宽度/颜色与四边覆盖，未设置回退默认 0.5dp 网格线颜色。 */
@@ -179,5 +189,9 @@ internal fun htmlTableCellBorder(styleRaw: String?): HtmlTableCellBorder {
         rightWidthDp = style.borderRightWidthDp,
         bottomWidthDp = style.borderBottomWidthDp,
         leftWidthDp = style.borderLeftWidthDp,
+        topColorArgb = style.borderTopColor,
+        rightColorArgb = style.borderRightColor,
+        bottomColorArgb = style.borderBottomColor,
+        leftColorArgb = style.borderLeftColor,
     )
 }
