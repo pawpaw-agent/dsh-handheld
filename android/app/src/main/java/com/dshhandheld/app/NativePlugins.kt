@@ -35,6 +35,7 @@ internal data class NativePluginBundle(
     val official: Boolean = false,
     val optional: Boolean = false,
     val removable: Boolean = false,
+    val updateKind: String = "",
     val availability: String = "",
     val readOnlyReason: String = "",
     val error: String = "",
@@ -67,6 +68,32 @@ internal data class PluginSetOutcome(
     val restartReason: String = "",
     val changed: Boolean = false,
     val pendingBuilds: List<String> = emptyList(),
+    val fromVersion: String = "",
+    val toVersion: String = "",
+    val updateStep: String = "",
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
+internal data class NativePluginVersion(
+    val version: String,
+    val publishedAt: String = "",
+    val tags: List<String> = emptyList(),
+    val prerelease: Boolean = false,
+    val deprecated: String = "",
+    val bundle: Boolean = false,
+    val incompatible: Boolean = false,
+)
+
+internal data class PluginVersionListOutcome(
+    val ok: Boolean,
+    val status: String = "",
+    val installed: String = "",
+    val registry: String = "",
+    val versions: List<NativePluginVersion> = emptyList(),
+    val omitted: Int = 0,
+    val problem: String = "",
+    val reason: String = "",
     val errorCode: String? = null,
     val errorMessage: String? = null,
 )
@@ -168,6 +195,7 @@ internal fun parsePluginBundleListEnvelope(raw: String?): PluginBundleListOutcom
                 official = obj.optBoolean("official", false),
                 optional = obj.optBoolean("optional", false),
                 removable = obj.optBoolean("removable", false),
+                updateKind = obj.optString("update").trim(),
                 availability = obj.optString("availability").trim(),
                 readOnlyReason = obj.optString("readOnlyReason").trim(),
                 error = errorMessage,
@@ -252,21 +280,7 @@ internal fun pluginRestartReasonLabel(reason: String): String = when (reason.tri
     else -> reason.ifBlank { "需要重启" }
 }
 
-internal fun parsePluginSetEnvelope(raw: String?): PluginSetOutcome {
-    val text = raw?.trim().orEmpty()
-    if (text.isEmpty()) return PluginSetOutcome(false, errorCode = "empty", errorMessage = "Host 未返回结果。")
-    val root = runCatching { JSONObject(text) }.getOrNull()
-        ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件状态响应格式异常。")
-    if (!root.optBoolean("ok", false)) {
-        val error = root.optJSONObject("error")
-        return PluginSetOutcome(
-            ok = false,
-            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
-            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
-        )
-    }
-    val value = root.optJSONObject("value")
-        ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件状态响应缺少 value。")
+private fun parsePluginChangeResult(value: JSONObject): PluginSetOutcome {
     val application = value.optString("application").trim()
     val error = value.optJSONObject("error")
     val failed = application == "failed" || application == "cancelled" || error != null
@@ -286,5 +300,106 @@ internal fun parsePluginSetEnvelope(raw: String?): PluginSetOutcome {
         errorMessage = error?.optString("diagnostic")?.takeIf { it.isNotBlank() }
             ?: error?.optString("message")?.takeIf { it.isNotBlank() }
             ?: error?.optString("code")?.takeIf { it.isNotBlank() },
+    )
+}
+
+internal fun parsePluginSetEnvelope(raw: String?): PluginSetOutcome {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return PluginSetOutcome(false, errorCode = "empty", errorMessage = "Host 未返回结果。")
+    val root = runCatching { JSONObject(text) }.getOrNull()
+        ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件状态响应格式异常。")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        return PluginSetOutcome(
+            ok = false,
+            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+        )
+    }
+    val value = root.optJSONObject("value")
+        ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件状态响应缺少 value。")
+    return parsePluginChangeResult(value)
+}
+
+internal fun parsePluginVersionListEnvelope(raw: String?): PluginVersionListOutcome {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return PluginVersionListOutcome(false, errorCode = "empty", errorMessage = "Host 未返回版本列表。")
+    val root = runCatching { JSONObject(text) }.getOrNull()
+        ?: return PluginVersionListOutcome(false, errorCode = "invalid", errorMessage = "版本列表响应格式异常。")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        return PluginVersionListOutcome(
+            ok = false,
+            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+        )
+    }
+    val value = root.optJSONObject("value")
+        ?: return PluginVersionListOutcome(false, errorCode = "invalid", errorMessage = "版本列表响应缺少 value。")
+    return when (val status = value.optString("status").trim()) {
+        "listed" -> {
+            val array = value.optJSONArray("versions") ?: JSONArray()
+            val versions = ArrayList<NativePluginVersion>(array.length())
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val version = obj.optString("version").trim()
+                if (version.isEmpty()) continue
+                val tagArray = obj.optJSONArray("tags")
+                val tags = ArrayList<String>()
+                if (tagArray != null) {
+                    for (j in 0 until tagArray.length()) {
+                        tagArray.optString(j).trim().takeIf { it.isNotEmpty() }?.let { tags += it }
+                    }
+                }
+                versions += NativePluginVersion(
+                    version = version,
+                    publishedAt = obj.optString("publishedAt").trim(),
+                    tags = tags,
+                    prerelease = obj.optBoolean("prerelease", false),
+                    deprecated = obj.optString("deprecated").trim(),
+                    bundle = obj.optBoolean("bundle", false),
+                    incompatible = obj.optJSONObject("incompatible") != null,
+                )
+            }
+            PluginVersionListOutcome(
+                ok = true,
+                status = "listed",
+                installed = value.optString("installed").trim(),
+                registry = value.optString("registry").trim(),
+                versions = versions,
+                omitted = value.optInt("omitted", 0).coerceAtLeast(0),
+            )
+        }
+        "refused" -> PluginVersionListOutcome(
+            ok = true,
+            status = "refused",
+            problem = value.optString("problem").trim(),
+            reason = value.optString("reason").trim(),
+        )
+        else -> PluginVersionListOutcome(false, errorCode = "invalid", errorMessage = "版本列表状态未知：$status")
+    }
+}
+
+internal fun parsePluginUpdateEnvelope(raw: String?): PluginSetOutcome {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return PluginSetOutcome(false, errorCode = "empty", errorMessage = "Host 未返回更新结果。")
+    val root = runCatching { JSONObject(text) }.getOrNull()
+        ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件更新响应格式异常。")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        return PluginSetOutcome(
+            ok = false,
+            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+        )
+    }
+    val value = root.optJSONObject("value")
+        ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件更新响应缺少 value。")
+    val result = value.optJSONObject("result")
+        ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件更新响应缺少 result。")
+    return parsePluginChangeResult(result).copy(
+        fromVersion = value.optString("from").trim(),
+        toVersion = value.optString("to").trim(),
+        updateStep = value.optString("step").trim(),
     )
 }
