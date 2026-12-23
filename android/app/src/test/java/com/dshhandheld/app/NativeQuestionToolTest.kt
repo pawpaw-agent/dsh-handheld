@@ -127,4 +127,21 @@ class NativeQuestionToolTest {
         assertTrue(stale.closed)
         assertEquals("颜色？", resolveAskQuestionCardState(questions, "[]", false, null, false, null, true).header)
     }
+
+    @Test
+    fun parsesQuestionOptionalMetadata() {
+        val args = """{"questions":[{"id":"q1","question":"选颜色","header":"配置","detail":" 这是计划内容 ","multiSelect":true,"options":[{"label":"红色","description":"暖色"},{"label":" 蓝色 "},{"label":""},"bad"]}]}"""
+        val q = parseAskQuestionArgs(args)!!.single()
+        assertEquals("配置", q.header)
+        assertEquals("这是计划内容", q.detail)
+        assertTrue(q.multiSelect)
+        assertEquals(listOf("红色", "蓝色"), q.options.map { it.label })
+        assertEquals("暖色", q.options[0].description)
+        assertEquals("", q.options[1].description)
+        val plain = parseAskQuestionArgs("""{"questions":[{"id":"q","question":"问"}]}""")!!.single()
+        assertEquals("", plain.header)
+        assertEquals("", plain.detail)
+        assertTrue(!plain.multiSelect)
+        assertTrue(plain.options.isEmpty())
+    }
 }
