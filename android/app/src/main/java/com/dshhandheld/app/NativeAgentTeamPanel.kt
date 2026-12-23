@@ -75,6 +75,7 @@ internal fun NativeAgentTeamPanel(
     var confirmDisable by remember(sessionId) { mutableStateOf(false) }
     var expandedTaskId by remember(sessionId) { mutableStateOf<String?>(null) }
     var taskQuery by remember(sessionId) { mutableStateOf("") }
+    var subagentQuery by remember(sessionId) { mutableStateOf("") }
     var stopTarget by remember(sessionId) { mutableStateOf<NativeSessionItem?>(null) }
     var stopBusy by remember(sessionId) { mutableStateOf(false) }
     var stopError by remember(sessionId) { mutableStateOf<String?>(null) }
@@ -298,9 +299,24 @@ internal fun NativeAgentTeamPanel(
                 }
 
                 if (subagentNodes.isNotEmpty()) {
-                    TeamSectionHeader("子智能体", subagentNodes.size)
+                    if (subagentNodes.size >= 4) {
+                        MobTextField(
+                            value = subagentQuery,
+                            onValueChange = { subagentQuery = it },
+                            placeholder = "搜索子智能体名称、ID、模式或上级",
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            textSize = 13,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    val shownNodes = filterSubagentNodes(subagentNodes, subagentQuery)
+                    TeamSectionHeader("子智能体", shownNodes.size)
+                    if (shownNodes.isEmpty()) {
+                        Text("没有匹配的子智能体。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(vertical = 4.dp))
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (node in subagentNodes) {
+                        for (node in shownNodes) {
                             val item = sessions[node.entry.id]
                             SubagentRow(
                                 node = node,
