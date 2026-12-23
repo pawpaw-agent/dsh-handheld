@@ -2949,8 +2949,29 @@ private fun AskQuestionHistoryItem(question: AskQuestionToolQuestion, lines: Lis
         Text(question.question, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
         if (lines.isEmpty()) {
             Text("未回答", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+            if (question.options.isNotEmpty()) {
+                Column(Modifier.padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    question.options.forEach { option ->
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text("·", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(option.label, color = p.textSecondary, fontSize = 11.5.sp, lineHeight = 17.sp)
+                                if (option.description.isNotBlank()) {
+                                    Text(option.description, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+                                }
+                            }
+                        }
+                    }
+                    if (question.multiSelect) {
+                        Text("可多选", color = p.textTertiary, fontSize = 10.5.sp, lineHeight = 15.sp)
+                    }
+                }
+            }
         } else {
             Text(lines.joinToString("\n"), color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
+            if (question.multiSelect) {
+                Text("可多选", color = p.textTertiary, fontSize = 10.5.sp, lineHeight = 15.sp)
+            }
         }
         if (question.detail.isNotBlank()) {
             val planReview = question.detail.trimStart().startsWith("#") || question.detail.contains("##")
