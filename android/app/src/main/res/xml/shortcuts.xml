@@ -12,4 +12,16 @@
             android:targetClass="com.dshhandheld.app.MainActivity"
             android:targetPackage="com.dshhandheld.app" />
     </shortcut>
+    <shortcut
+        android:shortcutId="open_plugins"
+        android:enabled="true"
+        android:exported="false"
+        android:icon="@drawable/lucide_ic_plugin"
+        android:shortcutShortLabel="@string/shortcut_open_plugins"
+        android:shortcutLongLabel="@string/shortcut_open_plugins_long">
+        <intent
+            android:action="com.dshhandheld.app.action.OPEN_PLUGINS"
+            android:targetClass="com.dshhandheld.app.MainActivity"
+            android:targetPackage="com.dshhandheld.app" />
+    </shortcut>
 </shortcuts>

@@ -233,6 +233,18 @@ class DshApp : Application() {
         if (_newConversationRequest.value == id) _newConversationRequest.value = null
     }
 
+    /** Launcher 快捷方式「插件管理」请求（MainActivity 写入，原生页消费后清空）。 */
+    private val _openPluginsRequest = MutableStateFlow<Long?>(null)
+    internal val openPluginsRequest: StateFlow<Long?> = _openPluginsRequest.asStateFlow()
+
+    fun requestOpenPlugins() {
+        _openPluginsRequest.value = System.nanoTime()
+    }
+
+    fun clearOpenPluginsRequest(id: Long) {
+        if (_openPluginsRequest.value == id) _openPluginsRequest.value = null
+    }
+
     /** 系统分享进入的草稿内容（MainActivity 写入，原生首页消费后清空）。 */
     private val _sharedDraftRequest = MutableStateFlow<SharedDraftRequest?>(null)
     internal val sharedDraftRequest: StateFlow<SharedDraftRequest?> = _sharedDraftRequest.asStateFlow()

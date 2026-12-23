@@ -82,8 +82,9 @@ class MainActivity : ComponentActivity() {
         handleNotificationIntent(intent)
         val hadShare = handleShareIntent(intent)
         val hadNewChat = handleNewChatIntent(intent)
+        val hadPlugins = handleOpenPluginsIntent(intent)
         controller.start()
-        if ((hadShare || hadNewChat) && (application as? DshApp)?.liveTunnel() != null) openWorkspace()
+        if ((hadShare || hadNewChat || hadPlugins) && (application as? DshApp)?.liveTunnel() != null) openWorkspace()
     }
 
     private fun openWorkspace() {
@@ -105,10 +106,19 @@ class MainActivity : ComponentActivity() {
         handleNotificationIntent(intent)
         val hadShare = handleShareIntent(intent)
         val hadNewChat = handleNewChatIntent(intent)
-        if (!hadSession && !hadShare && !hadNewChat) return
+        val hadPlugins = handleOpenPluginsIntent(intent)
+        if (!hadSession && !hadShare && !hadNewChat && !hadPlugins) return
         // 隧道仍活着就直接回到原生页；隧道已断开时停留在连接屏（待重新连接成功后
-        // finishConnected 会打开原生页，期间打开的会话 id/分享草稿/新会话请求留在 DshApp 等待消费）。
+        // finishConnected 会打开原生页，期间打开的会话 id/分享草稿/新会话/插件请求留在 DshApp 等待消费）。
         if ((application as? DshApp)?.liveTunnel() != null) openWorkspace()
+    }
+
+    /** Launcher 快捷方式「插件管理」：写入 DshApp 后清 action 防止重建重放。 */
+    private fun handleOpenPluginsIntent(intent: Intent?): Boolean {
+        if (intent == null || !isOpenPluginsAction(intent.action)) return false
+        (application as? DshApp)?.requestOpenPlugins()
+        intent.action = Intent.ACTION_MAIN
+        return true
     }
 
     /** Launcher 快捷方式「新建会话」：写入 DshApp 后清 action 防止重建重放。 */
