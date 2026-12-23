@@ -221,6 +221,24 @@ class DshApp : Application() {
         _openSessionRequest.compareAndSet(sessionId, null)
     }
 
+    /** 系统分享进入的草稿内容（MainActivity 写入，原生首页消费后清空）。 */
+    private val _sharedDraftRequest = MutableStateFlow<SharedDraftRequest?>(null)
+    internal val sharedDraftRequest: StateFlow<SharedDraftRequest?> = _sharedDraftRequest.asStateFlow()
+
+    fun requestSharedDraft(text: String, image: NativePickedImage?) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() && image == null) return
+        _sharedDraftRequest.value = SharedDraftRequest(
+            id = System.nanoTime(),
+            text = trimmed,
+            image = image,
+        )
+    }
+
+    fun clearSharedDraftRequest(id: Long) {
+        if (_sharedDraftRequest.value?.id == id) _sharedDraftRequest.value = null
+    }
+
     /** 取消所有尚未发出的回合完成通知（关闭通知开关时调用）。 */
     fun cancelPendingTurnNotifications() {
         turnNotifyHandler.post {

@@ -80,7 +80,9 @@ class MainActivity : ComponentActivity() {
             },
         )
         handleNotificationIntent(intent)
+        val hadShare = handleShareIntent(intent)
         controller.start()
+        if (hadShare && (application as? DshApp)?.liveTunnel() != null) openWorkspace()
     }
 
     private fun openWorkspace() {
@@ -100,10 +102,38 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         val hadSession = intent.getStringExtra(Notifier.EXTRA_SESSION_ID).orEmpty().isNotBlank()
         handleNotificationIntent(intent)
-        if (!hadSession) return
+        val hadShare = handleShareIntent(intent)
+        if (!hadSession && !hadShare) return
         // 隧道仍活着就直接回到原生页；隧道已断开时停留在连接屏（待重新连接成功后
-        // finishConnected 会打开原生页，期间打开的会话 id 留在 DshApp 等待消费）。
+        // finishConnected 会打开原生页，期间打开的会话 id/分享草稿留在 DshApp 等待消费）。
         if ((application as? DshApp)?.liveTunnel() != null) openWorkspace()
+    }
+
+    /** 接收其他应用的 ACTION_SEND 文本/图片，暂存为原生首页草稿；清除 extra 防止重建重放。 */
+    private fun handleShareIntent(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_SEND) return false
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+        @Suppress("DEPRECATION")
+        val stream = intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+        val image = stream?.let { uri ->
+            runCatching {
+                readImageFromUri(
+                    context = this,
+                    uri = uri,
+                    rawMimeHint = intent.type?.takeIf { it.startsWith("image/") },
+                    fallbackName = "shared-image",
+                )
+            }.getOrNull()
+        }
+        if (stream != null && image == null) {
+            Toast.makeText(this, "无法读取分享的图片", Toast.LENGTH_SHORT).show()
+        }
+        val delivered = text.isNotBlank() || image != null
+        if (delivered) (application as? DshApp)?.requestSharedDraft(text, image)
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        @Suppress("DEPRECATION")
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        return delivered
     }
 
     override fun onResume() {
