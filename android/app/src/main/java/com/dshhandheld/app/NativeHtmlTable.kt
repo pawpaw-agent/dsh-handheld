@@ -206,6 +206,10 @@ internal data class HtmlTableCellBorder(
 internal fun htmlOrderedListStart(raw: String?): Int =
     raw?.trim()?.toIntOrNull()?.coerceIn(1, 1_000_000) ?: 1
 
+/** HTML <li value="N">：单项编号覆盖，缺省 null；非法值忽略，限制在 ±1,000,000。 */
+internal fun htmlOrderedListValue(raw: String?): Int? =
+    raw?.trim()?.toIntOrNull()?.coerceIn(-1_000_000, 1_000_000)
+
 /** HTML <hr> 的水平线外观：优先 border-top/border 简写的宽度/颜色/线型，其次 background，否则默认 0.5dp 实线；显式 none 且无背景则隐藏。 */
 internal data class HtmlHrLine(
     val widthDp: Float,

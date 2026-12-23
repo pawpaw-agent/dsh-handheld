@@ -363,6 +363,14 @@ class NativeHtmlTableTest {
         assertEquals(3, htmlOrderedListStart(" 3 "))
         assertEquals(1_000_000, htmlOrderedListStart("999999999"))
         assertEquals(1, htmlOrderedListStart("7.0"))
+        assertNull(htmlOrderedListValue(null))
+        assertNull(htmlOrderedListValue("abc"))
+        assertNull(htmlOrderedListValue("7.0"))
+        assertEquals(3, htmlOrderedListValue("3"))
+        assertEquals(3, htmlOrderedListValue(" 3 "))
+        assertEquals(-2, htmlOrderedListValue("-2"))
+        assertEquals(1_000_000, htmlOrderedListValue("999999999"))
+        assertEquals(-1_000_000, htmlOrderedListValue("-999999999"))
     }
 
     @Test
