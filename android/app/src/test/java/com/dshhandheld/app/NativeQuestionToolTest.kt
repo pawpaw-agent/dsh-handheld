@@ -74,4 +74,57 @@ class NativeQuestionToolTest {
         assertNull(askQuestionErrorState("OTHER"))
         assertNull(askQuestionErrorState(null))
     }
+
+    @Test
+    fun parsesUserQuestionsProjectionAndPendingResult() {
+        val wrapped = parseUserQuestionsProjection(
+            JSONObject("""{"questions":{"active":[{"callId":"c1"}],"settled":[{"callId":"c2","answers":[{"id":"q1","selected":["红色"],"custom":""}]}]}}"""),
+        )!!
+        assertTrue(wrapped.available)
+        assertEquals(setOf("c1"), wrapped.activeCallIds)
+        assertEquals(1, wrapped.settledAnswers["c2"]!!.size)
+        assertEquals("红色", wrapped.settledAnswers["c2"]!![0].selected.single())
+        val direct = parseUserQuestionsProjection(JSONObject("""{"active":[],"settled":[]}"""))!!
+        assertTrue(direct.available)
+        assertTrue(direct.activeCallIds.isEmpty())
+        assertTrue(direct.settledAnswers.isEmpty())
+        assertNull(parseUserQuestionsProjection(null))
+        assertNull(parseUserQuestionsProjection(JSONObject("""{"active":[]}""")))
+        assertNull(parseUserQuestionsProjection(JSONObject("""{"active":[{}],"settled":[]}""")))
+        assertNull(parseUserQuestionsProjection(JSONObject("""{"active":[],"settled":[{"callId":"c","answers":[{"id":"q"}]}]}""")))
+
+        assertTrue(isAskQuestionPendingResult("""{"pending":true,"callId":"c1"}"""))
+        assertTrue(!isAskQuestionPendingResult("""{"pending":true}"""))
+        assertTrue(!isAskQuestionPendingResult("""{"pending":false,"callId":"c1"}"""))
+        assertTrue(!isAskQuestionPendingResult("not json"))
+    }
+
+    @Test
+    fun resolvesProjectionAskCardStates() {
+        val questions = listOf(AskQuestionToolQuestion("q1", "颜色？"), AskQuestionToolQuestion("q2", "尺寸？"))
+        val pending = """{"pending":true,"callId":"c1"}"""
+        val active = resolveAskQuestionCardState(questions, pending, false, null, active = true, settledAnswers = null, projectionAvailable = true)
+        assertEquals("已继续工作，仍可回答", active.header)
+        assertEquals("等待中的问题仍可在输入框中回答", active.detail)
+        assertTrue(!active.closed)
+        val closed = resolveAskQuestionCardState(questions, pending, false, null, active = false, settledAnswers = emptyList(), projectionAvailable = true)
+        assertEquals("已结束", closed.header)
+        assertEquals("该问题已结束，结果见下方对话", closed.detail)
+        assertTrue(closed.closed)
+        val settled = listOf(AskQuestionToolAnswer("q1", listOf("红"), ""), AskQuestionToolAnswer("q2", emptyList(), ""))
+        val answered = resolveAskQuestionCardState(questions, pending, false, null, active = false, settledAnswers = settled, projectionAvailable = true)
+        assertEquals("已回答 1/2", answered.header)
+        assertEquals(settled, answered.answers)
+        val cancelled = resolveAskQuestionCardState(
+            questions, "error", true, askQuestionErrorState("ASK_CANCELLED"), active = false, settledAnswers = null, projectionAvailable = true,
+        )
+        assertEquals("已取消", cancelled.header)
+        assertEquals("本轮已取消，未提交回答", cancelled.detail)
+        assertEquals("提问失败", resolveAskQuestionCardState(questions, "error", true, null, false, null, true).header)
+        assertEquals("等待回答", resolveAskQuestionCardState(questions, pending, false, null, false, null, false).header)
+        val stale = resolveAskQuestionCardState(questions, pending, false, null, false, null, true)
+        assertEquals("已结束", stale.header)
+        assertTrue(stale.closed)
+        assertEquals("颜色？", resolveAskQuestionCardState(questions, "[]", false, null, false, null, true).header)
+    }
 }

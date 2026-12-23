@@ -169,6 +169,8 @@ internal data class ChatState(
     /** plan 投影：计划模式当前是否激活 / 是否有切换命令等待生效。 */
     val planModeActive: Boolean = false,
     val planModePending: Boolean = false,
+    /** userQuestions 投影：可回答（active）与已结算（settled）的问题调用；available=false 表示旧快照无此投影。 */
+    val userQuestions: UserQuestionsProjection = UserQuestionsProjection(),
 )
 
 /** 把 inbox 里一条 wire UserMessage 解析成队列/待插话 UI 模型。 */
@@ -822,6 +824,7 @@ internal class ChatAccumulator {
     private var planModeActive = false
     private var planModePending = false
     private var lastTodoItems: List<TodoToolItem>? = null
+    private var userQuestions = UserQuestionsProjection()
 
     fun seed(records: JSONArray?, projections: JSONObject?) {
         applyProjections(projections)
@@ -1141,6 +1144,7 @@ internal class ChatAccumulator {
             streaming = streamActive?.toState(settled = false) ?: streamRetained,
             planModeActive = planModeActive,
             planModePending = planModePending,
+            userQuestions = userQuestions,
         )
     }
 
@@ -1150,6 +1154,9 @@ internal class ChatAccumulator {
         values.optJSONObject("plan")?.let { plan ->
             planModeActive = plan.optBoolean("active", false)
             planModePending = plan.optBoolean("pending", false)
+        }
+        values.optJSONObject("userQuestions")?.let { projection ->
+            userQuestions = parseUserQuestionsProjection(projection) ?: UserQuestionsProjection()
         }
         values.optJSONObject("sessionStats")?.let { s ->
             hasProjectionTurns = true
