@@ -22,5 +22,11 @@ class NativeChatPresentationTest {
         assertFalse(transcriptProgramCallsOpen(null))
         assertTrue(transcriptProgramCallsOpen("verbose"))
         assertTrue(transcriptProgramCallsOpen(" VERBOSE "))
+        assertFalse(transcriptSettledReasoningPreview("compact"))
+        assertTrue(transcriptSettledReasoningPreview("standard"))
+        assertTrue(transcriptSettledReasoningPreview("detailed"))
+        assertTrue(transcriptSettledReasoningPreview("verbose"))
+        assertTrue(transcriptSettledReasoningPreview(null))
+        assertTrue(transcriptSettledReasoningPreview("unknown"))
     }
 }

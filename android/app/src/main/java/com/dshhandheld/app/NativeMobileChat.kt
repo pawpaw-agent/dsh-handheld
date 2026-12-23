@@ -159,6 +159,7 @@ internal fun NativeMobileChatScreen(
     onOpenSessionReference: ((String) -> Unit)? = null,
     busyEnter: String = "queue",
     programCallsOpen: Boolean = false,
+    settledReasoningPreview: Boolean = true,
     showCodeDiff: Boolean = true,
     subagentParentTitle: String = "",
     onOpenSubagentParent: (() -> Unit)? = null,
@@ -1596,7 +1597,7 @@ internal fun NativeMobileChatScreen(
                                     ChatRowKind.TurnHeader -> ChatTurnHeaderReveal(row.turnClosed) { ChatTurnHeaderRow(row) }
                                     ChatRowKind.User -> ChatUserRow(activity, session.sessionId, row, onCopy = { copyText("消息", it) }, onOpenSessionRef = onOpenSessionReference)
                                     ChatRowKind.Context -> ChatContextRow(row)
-                                    ChatRowKind.Reasoning -> ChatReasoningRow(activity, session.sessionId, row, cotTranslation, markdownImageContext)
+                                    ChatRowKind.Reasoning -> ChatReasoningRow(activity, session.sessionId, row, cotTranslation, markdownImageContext, settledReasoningPreview = settledReasoningPreview)
                                     ChatRowKind.Tool -> ChatToolRootRow(
                                         activity = activity,
                                         sessionId = session.sessionId,
@@ -1653,7 +1654,7 @@ internal fun NativeMobileChatScreen(
                     }
                     items(streamRows, key = { it.key }) { row ->
                         when (row.kind) {
-                            ChatRowKind.Reasoning -> ChatReasoningRow(activity, session.sessionId, row, cotTranslation, markdownImageContext, running = true)
+                            ChatRowKind.Reasoning -> ChatReasoningRow(activity, session.sessionId, row, cotTranslation, markdownImageContext, running = true, settledReasoningPreview = settledReasoningPreview)
                             ChatRowKind.Tool -> ChatToolRootRow(
                                 activity = activity,
                                 sessionId = session.sessionId,
@@ -2218,9 +2219,10 @@ private fun ChatReasoningRow(
     cotTranslation: NativeCotTranslationConfig?,
     imageContext: MarkdownImageContext?,
     running: Boolean = false,
+    settledReasoningPreview: Boolean = true,
 ) {
     var expanded by remember(row.key) { mutableStateOf(false) }
-    val summary = row.text.substringBefore('\n').replace("**", "").trim().take(240)
+    val summary = if (running || settledReasoningPreview) row.text.substringBefore('\n').replace("**", "").trim().take(240) else ""
     val config = cotTranslation
     val configKey = config?.let { it.provider + "|" + it.effectiveTargetLanguage + "|" + it.maxTextChars }
     val translationCache = remember(row.key, configKey) { mutableMapOf<String, String>() }
