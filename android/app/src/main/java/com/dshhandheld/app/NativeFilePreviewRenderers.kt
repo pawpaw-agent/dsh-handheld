@@ -71,6 +71,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1119,7 +1121,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                             val color = background.argb?.let { Color(it) }
                                 ?: if (background.headerTint) p.bgSidebar else Color.Transparent
                             val border = cellBorders.getOrElse(idx) { HtmlTableCellBorder() }
-                            val borderModifier = if (border.isUniform()) {
+                            val borderModifier = if (border.isUniform() && border.uniformStyle() == "solid") {
                                 val borderColor = border.uniformColor()?.let { Color(it) } ?: p.borderL1
                                 if (border.widthDp > 0f) Modifier.border(border.widthDp.dp, borderColor) else Modifier
                             } else Modifier.drawBehind {
@@ -1132,10 +1134,28 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                                 val right = border.right().dp.toPx()
                                 val bottom = border.bottom().dp.toPx()
                                 val left = border.left().dp.toPx()
-                                if (top > 0f) drawLine(topColor, Offset(0f, top / 2f), Offset(size.width, top / 2f), strokeWidth = top)
-                                if (bottom > 0f) drawLine(bottomColor, Offset(0f, size.height - bottom / 2f), Offset(size.width, size.height - bottom / 2f), strokeWidth = bottom)
-                                if (left > 0f) drawLine(leftColor, Offset(left / 2f, 0f), Offset(left / 2f, size.height), strokeWidth = left)
-                                if (right > 0f) drawLine(rightColor, Offset(size.width - right / 2f, 0f), Offset(size.width - right / 2f, size.height), strokeWidth = right)
+                                val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                                val dots = PathEffect.dashPathEffect(floatArrayOf(1.dp.toPx(), 3.dp.toPx()))
+                                fun stroke(style: String, color: Color, start: Offset, end: Offset, width: Float) {
+                                    if (width <= 0f || style == "none") return
+                                    val effect = when (style) {
+                                        "dashed" -> dash
+                                        "dotted" -> dots
+                                        else -> null
+                                    }
+                                    drawLine(
+                                        color = color,
+                                        start = start,
+                                        end = end,
+                                        strokeWidth = width,
+                                        cap = if (style == "dotted") StrokeCap.Round else StrokeCap.Butt,
+                                        pathEffect = effect,
+                                    )
+                                }
+                                stroke(border.topStyle(), topColor, Offset(0f, top / 2f), Offset(size.width, top / 2f), top)
+                                stroke(border.bottomStyle(), bottomColor, Offset(0f, size.height - bottom / 2f), Offset(size.width, size.height - bottom / 2f), bottom)
+                                stroke(border.leftStyle(), leftColor, Offset(left / 2f, 0f), Offset(left / 2f, size.height), left)
+                                stroke(border.rightStyle(), rightColor, Offset(size.width - right / 2f, 0f), Offset(size.width - right / 2f, size.height), right)
                             }
                             Box(Modifier.background(color).then(borderModifier))
                         }
