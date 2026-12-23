@@ -68,6 +68,11 @@ internal fun NativePluginsScreen(
     var removeTarget by remember { mutableStateOf<NativePluginBundle?>(null) }
     var removeBusy by remember { mutableStateOf(false) }
     var removeError by remember { mutableStateOf<String?>(null) }
+    var installOpen by remember { mutableStateOf(false) }
+    var installSpec by remember { mutableStateOf("") }
+    var installBusy by remember { mutableStateOf(false) }
+    var installError by remember { mutableStateOf<String?>(null) }
+    var installPendingBuilds by remember { mutableStateOf<List<String>>(emptyList()) }
     var toast by remember { mutableStateOf<String?>(null) }
     var toastIsError by remember { mutableStateOf(false) }
 
@@ -205,6 +210,44 @@ internal fun NativePluginsScreen(
         }
     }
 
+    fun runInstall(approvedBuilds: List<String> = emptyList()) {
+        val spec = installSpec.trim()
+        if (spec.isEmpty()) {
+            installError = "请输入 npm 包名、Git 地址或本地路径。"
+            return
+        }
+        if (installBusy) return
+        installBusy = true
+        installError = null
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { activity.installPluginBundle(spec, approvedBuilds) }.getOrNull()
+            }
+            if (raw == null) {
+                installError = "无法连接 Host，请稍后重试。"
+            } else {
+                val outcome = parsePluginSetEnvelope(raw)
+                if (outcome.pendingBuilds.isNotEmpty()) {
+                    installPendingBuilds = outcome.pendingBuilds
+                    installError = outcome.errorMessage?.takeIf { it.isNotBlank() } ?: "安装需要授权运行构建脚本。"
+                } else if (outcome.ok) {
+                    toast = when (outcome.application) {
+                        "restart-required" -> "已安装插件包；需要重启 Host 后生效（" + pluginRestartReasonLabel(outcome.restartReason) + "）"
+                        "overridden" -> "已安装插件包，但被更高优先级配置覆盖，当前未生效"
+                        else -> if (outcome.changed) "已安装插件包" else "安装完成，插件包状态未变化"
+                    }
+                    toastIsError = false
+                    installOpen = false
+                    installSpec = ""
+                    reloadKey++
+                } else {
+                    installError = outcome.errorMessage?.takeIf { it.isNotBlank() } ?: "安装插件包失败。"
+                }
+            }
+            installBusy = false
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(p.bgBase)) {
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -213,6 +256,11 @@ internal fun NativePluginsScreen(
             ) {
                 MobIconButton(R.drawable.lucide_ic_chevron_left, "返回", onClose, size = 40.dp, iconSize = 20.dp)
                 Text("插件", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                MobIconButton(R.drawable.lucide_ic_plus, "安装插件包", {
+                    installOpen = true
+                    installError = null
+                    installPendingBuilds = emptyList()
+                }, size = 38.dp, iconSize = 18.dp, enabled = !loading)
                 MobIconButton(R.drawable.lucide_ic_refresh_cw, "刷新插件列表", { reloadKey++ }, size = 38.dp, iconSize = 17.dp, enabled = !loading)
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
@@ -364,6 +412,102 @@ internal fun NativePluginsScreen(
                 onDismiss = { if (!removeBusy) { removeTarget = null; removeError = null } },
                 onConfirm = { confirmRemove() },
             )
+        }
+        if (installOpen) {
+            PluginBundleInstallDialog(
+                spec = installSpec,
+                onSpecChange = { installSpec = it; installError = null; installPendingBuilds = emptyList() },
+                busy = installBusy,
+                pendingBuilds = installPendingBuilds,
+                error = installError,
+                onDismiss = {
+                    if (!installBusy) {
+                        installOpen = false
+                        installError = null
+                        installPendingBuilds = emptyList()
+                    }
+                },
+                onInstall = { runInstall() },
+                onApprove = { runInstall(installPendingBuilds) },
+            )
+        }
+    }
+}
+
+
+@Composable
+private fun PluginBundleInstallDialog(
+    spec: String,
+    onSpecChange: (String) -> Unit,
+    busy: Boolean,
+    pendingBuilds: List<String>,
+    error: String?,
+    onDismiss: () -> Unit,
+    onInstall: () -> Unit,
+    onApprove: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().widthIn(max = 500.dp).clip(RoundedCornerShape(20.dp))
+                .background(p.layer2).border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Text("安装插件包", color = p.textPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "输入 npm 包名、Git 地址或本地路径（相对 Host profile 目录）。安装可能下载依赖并运行构建脚本，耗时较长。",
+                color = p.textTertiary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            MobTextField(
+                value = spec,
+                onValueChange = onSpecChange,
+                placeholder = "例如 @scope/dsh-plugin 或 git+https://…",
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                enabled = !busy,
+                textSize = 14,
+            )
+            if (busy) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在安装插件包…", color = p.textTertiary, fontSize = 12.sp)
+                }
+            }
+            if (pendingBuilds.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "该包需要授权运行以下安装脚本：" + pendingBuilds.joinToString("、"),
+                    color = p.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "批准后会在 Host profile 中执行其包安装脚本，请确认信任该来源。",
+                    color = p.textTertiary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+            error?.takeIf { it.isNotBlank() }?.let { message ->
+                Spacer(Modifier.height(8.dp))
+                Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                MobButton("取消", onClick = onDismiss, primary = false, enabled = !busy)
+                Spacer(Modifier.width(8.dp))
+                if (pendingBuilds.isEmpty()) {
+                    MobButton("安装", onClick = onInstall, primary = true, enabled = !busy && spec.isNotBlank())
+                } else {
+                    MobButton("批准并安装", onClick = onApprove, primary = true, enabled = !busy)
+                }
+            }
         }
     }
 }

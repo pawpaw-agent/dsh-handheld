@@ -66,6 +66,7 @@ internal data class PluginSetOutcome(
     val application: String = "",
     val restartReason: String = "",
     val changed: Boolean = false,
+    val pendingBuilds: List<String> = emptyList(),
     val errorCode: String? = null,
     val errorMessage: String? = null,
 )
@@ -269,11 +270,18 @@ internal fun parsePluginSetEnvelope(raw: String?): PluginSetOutcome {
     val application = value.optString("application").trim()
     val error = value.optJSONObject("error")
     val failed = application == "failed" || application == "cancelled" || error != null
+    val pendingArray = value.optJSONArray("pendingBuilds")
+    val pendingBuilds = if (pendingArray == null) emptyList() else buildList {
+        for (i in 0 until pendingArray.length()) {
+            pendingArray.optString(i).trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+        }
+    }
     return PluginSetOutcome(
         ok = !failed,
         application = application,
         restartReason = value.optString("restartReason").trim(),
         changed = value.optBoolean("changed", false),
+        pendingBuilds = pendingBuilds,
         errorCode = if (failed) error?.optString("code")?.takeIf { it.isNotBlank() } ?: application.ifBlank { "failed" } else null,
         errorMessage = error?.optString("diagnostic")?.takeIf { it.isNotBlank() }
             ?: error?.optString("message")?.takeIf { it.isNotBlank() }
