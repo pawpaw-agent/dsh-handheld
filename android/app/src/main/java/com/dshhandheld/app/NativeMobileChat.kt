@@ -3005,6 +3005,7 @@ private fun ToolDiffsCard(diffs: List<ToolDiff>, cwd: String, home: String, onOp
         diffs.forEach { diff ->
             val rows = remember(diff) { toolDiffRows(diff.oldText, diff.newText) }
             val stats = remember(rows) { toolDiffStats(rows) }
+            var expanded by remember(diff) { mutableStateOf(false) }
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.codeBg)
                     .border(0.5.dp, p.borderL1, RoundedCornerShape(10.dp)),
@@ -3033,7 +3034,7 @@ private fun ToolDiffsCard(diffs: List<ToolDiff>, cwd: String, home: String, onOp
                     }
                 }
                 Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
-                val visibleRows = rows.take(120)
+                val visibleRows = visibleToolDiffRows(rows, expanded)
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     visibleRows.forEach { line ->
                         val textColor = when (line.kind) {
@@ -3059,14 +3060,26 @@ private fun ToolDiffsCard(diffs: List<ToolDiff>, cwd: String, home: String, onOp
                         }
                     }
                 }
-                val hidden = rows.size - visibleRows.size
+                val hidden = hiddenToolDiffRowCount(rows, expanded)
                 if (hidden > 0) {
                     Text(
-                        "… 其余 " + hidden + " 行",
-                        color = p.textTertiary,
+                        "展开其余 " + hidden + " 行",
+                        color = p.accent,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
-                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { expanded = true }
+                            .padding(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 8.dp),
+                    )
+                } else if (rows.size > TOOL_DIFF_COLLAPSED_LINES && expanded) {
+                    Text(
+                        "收起",
+                        color = p.accent,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { expanded = false }
+                            .padding(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 8.dp),
                     )
                 }
             }

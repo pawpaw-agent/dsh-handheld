@@ -129,6 +129,15 @@ internal fun toolDiffRows(oldText: String?, newText: String): List<ToolDiffLine>
     return out
 }
 
+/** 折叠阈值：默认展示前 40 行（移动端比 Web 的 9 行更宽松，避免长文件反复展开）。 */
+internal const val TOOL_DIFF_COLLAPSED_LINES = 40
+
+internal fun visibleToolDiffRows(rows: List<ToolDiffLine>, expanded: Boolean): List<ToolDiffLine> =
+    if (expanded || rows.size <= TOOL_DIFF_COLLAPSED_LINES) rows else rows.take(TOOL_DIFF_COLLAPSED_LINES)
+
+internal fun hiddenToolDiffRowCount(rows: List<ToolDiffLine>, expanded: Boolean): Int =
+    rows.size - visibleToolDiffRows(rows, expanded).size
+
 internal fun toolDiffStats(rows: List<ToolDiffLine>): ToolDiffStats = ToolDiffStats(
     added = rows.count { it.kind == ToolDiffLineKind.Add },
     removed = rows.count { it.kind == ToolDiffLineKind.Remove },

@@ -88,4 +88,18 @@ class NativeToolDiffTest {
         assertTrue(toolDiffRows("a", "a").none { it.kind != ToolDiffLineKind.Context })
         assertTrue(toolDiffRows("", "").isEmpty())
     }
+
+    @Test
+    fun foldsToolDiffRowsAndCountsHidden() {
+        val rows = (1..45).map { ToolDiffLine(ToolDiffLineKind.Context, "line " + it) }
+        assertEquals(40, visibleToolDiffRows(rows, expanded = false).size)
+        assertEquals("line 1", visibleToolDiffRows(rows, expanded = false).first().text)
+        assertEquals(5, hiddenToolDiffRowCount(rows, expanded = false))
+        assertEquals(rows, visibleToolDiffRows(rows, expanded = true))
+        assertEquals(0, hiddenToolDiffRowCount(rows, expanded = true))
+        val exact = rows.take(40)
+        assertEquals(exact, visibleToolDiffRows(exact, expanded = false))
+        assertEquals(0, hiddenToolDiffRowCount(exact, expanded = false))
+        assertEquals(emptyList<ToolDiffLine>(), visibleToolDiffRows(emptyList(), expanded = false))
+    }
 }
