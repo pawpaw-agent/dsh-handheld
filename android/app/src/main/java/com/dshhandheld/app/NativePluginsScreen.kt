@@ -390,6 +390,12 @@ internal fun NativePluginsScreen(
                                 onDetail = { detailBundle = bundle },
                                 onRemove = { requestRemove(bundle) },
                                 onUpdate = { updateBundle = bundle },
+                                onInstall = {
+                                    installSpec = bundle.installTargetSpec
+                                    installError = null
+                                    installPendingBuilds = emptyList()
+                                    installOpen = true
+                                },
                             )
                         }
                         Spacer(Modifier.height(18.dp))
@@ -860,6 +866,7 @@ private fun BundleRowCard(
     onDetail: () -> Unit,
     onRemove: () -> Unit,
     onUpdate: () -> Unit,
+    onInstall: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     val badges = buildList {
@@ -943,6 +950,9 @@ private fun BundleRowCard(
             MobChip(text = "详情", onClick = onDetail)
             if (bundle.updateKind == "registry") {
                 MobChip(text = "更新", onClick = onUpdate, enabled = !busy)
+            }
+            if (bundle.installable) {
+                MobChip(text = "安装", onClick = onInstall, enabled = !busy)
             }
             if (bundle.removable) {
                 MobChip(text = "卸载", onClick = onRemove, enabled = !busy && bundle.uninstallable)

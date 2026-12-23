@@ -99,7 +99,7 @@ class NativePluginsTest {
         val raw = """{"ok":true,"value":[
           {"name":"@dsh/alpha","official":true,"removable":true,"availability":"installation","version":"1.2.3","meta":{"title":{"zh-CN":"甲包","en":"Alpha"},"description":"甲包说明"},"enabled":true,"installed":true,"optional":false},
           {"name":"@dsh/beta","availability":"missing","enabled":false,"installed":true,"readOnlyReason":"management-required","error":{"code":"management-required","diagnostic":"只读包"}},
-          {"name":"@dsh/gamma","description":"desc","enabled":false,"installed":false,"official":false,"optional":true},
+          {"name":"@dsh/gamma","description":"desc","enabled":false,"installed":false,"official":false,"optional":true,"listedByDefault":true},
           {"title":"no-name","enabled":true}
         ]}""".trimIndent()
         val outcome = parsePluginBundleListEnvelope(raw)
@@ -126,6 +126,14 @@ class NativePluginsTest {
         assertFalse(gamma.toggleable)
         assertFalse(gamma.uninstallable)
         assertTrue(gamma.optional)
+        assertFalse(gamma.installable)
+        assertTrue(gamma.listedByDefault)
+        assertEquals("", gamma.installTargetSpec)
+        val offered = parsePluginBundleListEnvelope("""{"ok":true,"value":[{"name":"@dsh/offered","official":true,"availability":"installation","installed":false,"enabled":false,"installTarget":{"spec":"@dsh/offered@2.0.0","version":"2.0.0"},"listedByDefault":true}]}""").bundles.single()
+        assertTrue(offered.installable)
+        assertEquals("@dsh/offered@2.0.0", offered.installTargetSpec)
+        assertEquals("2.0.0", offered.installTargetVersion)
+        assertFalse(offered.readOnly)
         assertEquals(listOf("@dsh/alpha"), filterPluginBundles(outcome.bundles, "ALPHA").map { it.name })
         assertTrue(filterPluginBundles(outcome.bundles, "只读包").isEmpty())
         assertEquals(listOf("@dsh/beta"), filterPluginBundles(outcome.bundles, "@dsh/beta").map { it.name })
