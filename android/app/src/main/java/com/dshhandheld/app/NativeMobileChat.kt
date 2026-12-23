@@ -2752,7 +2752,8 @@ private fun ToolDetailBody(
         }
         toolName == "read" -> {
             val content = toolReadContent(result)
-            if (content.isNotBlank()) ToolReadCard(pathLabel, content)
+            val readMeta = if (!isError) parseReadMeta(toolMeta) else null
+            if (content.isNotBlank()) ToolReadCard(pathLabel, content, readMeta)
             else if (argsJson.isNotBlank()) ToolIoCard(input = prettyJson(argsJson))
         }
         toolName == "exit_plan_mode" -> {
@@ -3355,13 +3356,16 @@ private fun ToolImageResult(
 }
 
 @Composable
-private fun ToolReadCard(pathLabel: String, content: String) {
+private fun ToolReadCard(pathLabel: String, content: String, meta: ReadCardMeta? = null) {
+    val formatted = meta?.let { formatReadCardLines(it) }.orEmpty().ifBlank { content.take(12000) }
+    val window = meta?.let { readWindowLabel(it) }
+    val banner = listOf(pathLabel, window.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
     Box(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
         ChatCodeBlock(
-            code = content.take(12000),
-            language = null,
+            code = formatted,
+            language = meta?.lang?.takeIf { it.isNotBlank() },
             style = TextStyle(fontFamily = DshCodeFontFamily, fontSize = 12.sp, lineHeight = 19.sp),
-            bannerTitle = pathLabel,
+            bannerTitle = banner,
         )
     }
 }
