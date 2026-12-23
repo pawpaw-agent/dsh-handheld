@@ -6,6 +6,9 @@ import org.junit.Test
 class NativeImagePreviewTest {
     @Test
     fun rotatesAndComputesFitMetrics() {
+        assertEquals("1200 × 800", formatImageResolution(1200, 800))
+        assertEquals("1 × 1", formatImageResolution(0, -3))
+        assertEquals("640 × 1", formatImageResolution(640, 0))
         assertEquals(90, nextImageRotation(0))
         assertEquals(180, nextImageRotation(90))
         assertEquals(0, nextImageRotation(270))
