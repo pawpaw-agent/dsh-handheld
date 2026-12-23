@@ -1072,6 +1072,14 @@ private fun TerminalTabBody(
     var findQuery by remember(engine.terminalId) { mutableStateOf("") }
     var findCaseSensitive by remember(engine.terminalId) { mutableStateOf(false) }
     var findCursor by remember(engine.terminalId) { mutableIntStateOf(0) }
+    val findFocusRequester = remember(engine.terminalId) { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(findOpen) {
+        if (findOpen) {
+            runCatching { findFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
     var flingJob by remember(engine.terminalId) { mutableStateOf<Job?>(null) }
     var handBackBusy by remember(engine.terminalId) { mutableStateOf(false) }
     var handBackConfirm by remember(engine.terminalId) { mutableStateOf(false) }
@@ -1383,7 +1391,7 @@ private fun TerminalTabBody(
                                 value = findQuery,
                                 onValueChange = { findQuery = it },
                                 placeholder = "查找终端文本",
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).focusRequester(findFocusRequester),
                                 singleLine = true,
                                 textSize = 13,
                             )
