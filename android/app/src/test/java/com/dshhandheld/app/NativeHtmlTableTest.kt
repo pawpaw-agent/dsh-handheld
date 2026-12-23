@@ -352,6 +352,20 @@ class NativeHtmlTableTest {
     }
 
     @Test
+    fun orderedListStartDefaultsAndClamps() {
+        assertEquals(1, htmlOrderedListStart(null))
+        assertEquals(1, htmlOrderedListStart(""))
+        assertEquals(1, htmlOrderedListStart("   "))
+        assertEquals(1, htmlOrderedListStart("abc"))
+        assertEquals(1, htmlOrderedListStart("0"))
+        assertEquals(1, htmlOrderedListStart("-3"))
+        assertEquals(3, htmlOrderedListStart("3"))
+        assertEquals(3, htmlOrderedListStart(" 3 "))
+        assertEquals(1_000_000, htmlOrderedListStart("999999999"))
+        assertEquals(1, htmlOrderedListStart("7.0"))
+    }
+
+    @Test
     fun parsesCaptionAlignment() {
         assertEquals(HtmlCaptionAlign.Center, htmlCaptionAlign(null, null))
         assertEquals(HtmlCaptionAlign.Center, htmlCaptionAlign("", ""))

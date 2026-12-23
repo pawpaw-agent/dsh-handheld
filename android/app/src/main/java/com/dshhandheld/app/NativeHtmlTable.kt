@@ -202,6 +202,10 @@ internal data class HtmlTableCellBorder(
         topStyle() == rightStyle() && rightStyle() == bottomStyle() && bottomStyle() == leftStyle()
 }
 
+/** HTML <ol start="N">：缺省/非法值回退 1，限制在 1..1000000 防止异常超大行号。 */
+internal fun htmlOrderedListStart(raw: String?): Int =
+    raw?.trim()?.toIntOrNull()?.coerceIn(1, 1_000_000) ?: 1
+
 /** HTML <hr> 的水平线外观：优先 border-top/border 简写的宽度/颜色/线型，其次 background，否则默认 0.5dp 实线；显式 none 且无背景则隐藏。 */
 internal data class HtmlHrLine(
     val widthDp: Float,

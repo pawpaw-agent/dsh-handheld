@@ -473,6 +473,7 @@ private fun htmlSafelist(): Safelist = Safelist()
     .addAttributes("a", "href")
     .addAttributes("img", "src", "alt")
     .addAttributes("details", "open")
+    .addAttributes("ol", "start")
     // style 属性保留给安全内联样式解析器（仅颜色/背景色/粗斜体/下划线/删除线/文本对齐）；不执行 CSS/JS。
     // class/id 仅用于安全样式表子集匹配（无 JS/CSS 引擎，不参与脚本或 DOM 查询逻辑）。
     .addAttributes(":all", "style", "class", "id", "hidden")
@@ -768,13 +769,14 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         }
         "ul", "ol" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val ordered = el.tagName().equals("ol", ignoreCase = true)
+            val listStart = if (ordered) htmlOrderedListStart(el.attr("start")) else 1
             el.children().forEachIndexed { index, li ->
                 if (li.hasAttr("hidden") || parseHtmlStyleAttribute(li.attr("style")).hidden) return@forEachIndexed
                 val images = li.select("img")
                 val withoutImages = if (images.isNotEmpty()) li.clone().also { clone -> clone.select("img").remove() } else li
                 Row(Modifier.fillMaxWidth()) {
                     Text(
-                        text = if (ordered) (index + 1).toString() + "." else "•",
+                        text = if (ordered) (listStart + index).toString() + "." else "•",
                         color = p.textTertiary,
                         fontSize = 14.sp,
                         lineHeight = 23.sp,
