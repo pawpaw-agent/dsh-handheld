@@ -52,26 +52,42 @@ internal fun NativePluginsScreen(
     val p = LocalDshPalette.current
     val scope = rememberCoroutineScope()
     var rows by remember { mutableStateOf<List<NativePluginRow>>(emptyList()) }
+    var bundles by remember { mutableStateOf<List<NativePluginBundle>>(emptyList()) }
+    var tab by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var bundleError by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var reloadKey by remember { mutableIntStateOf(0) }
     var busyEntryId by remember { mutableStateOf<String?>(null) }
+    var busyBundleName by remember { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var toastIsError by remember { mutableStateOf(false) }
 
     LaunchedEffect(reloadKey, activity.clientGeneration) {
         loading = true
         error = null
-        val raw = withContext(Dispatchers.IO) { runCatching { activity.listPlugins() }.getOrNull() }
-        if (raw == null) {
+        bundleError = null
+        val pluginRaw = withContext(Dispatchers.IO) { runCatching { activity.listPlugins() }.getOrNull() }
+        val bundleRaw = withContext(Dispatchers.IO) { runCatching { activity.listPluginBundles() }.getOrNull() }
+        if (pluginRaw == null) {
             error = "无法连接 Host，请稍后重试。"
         } else {
-            val outcome = parsePluginListEnvelope(raw)
+            val outcome = parsePluginListEnvelope(pluginRaw)
             if (outcome.ok) {
                 rows = outcome.rows
             } else {
                 error = outcome.errorMessage?.takeIf { it.isNotBlank() } ?: "加载插件列表失败。"
+            }
+        }
+        if (bundleRaw == null) {
+            bundleError = "无法连接 Host，请稍后重试。"
+        } else {
+            val outcome = parsePluginBundleListEnvelope(bundleRaw)
+            if (outcome.ok) {
+                bundles = outcome.bundles
+            } else {
+                bundleError = outcome.errorMessage?.takeIf { it.isNotBlank() } ?: "加载插件包列表失败。"
             }
         }
         loading = false
@@ -84,6 +100,7 @@ internal fun NativePluginsScreen(
     }
     BackHandler(onBack = onClose)
     val filtered = remember(rows, query) { filterPluginRows(rows, query) }
+    val filteredBundles = remember(bundles, query) { filterPluginBundles(bundles, query) }
 
     fun toggle(row: NativePluginRow) {
         if (busyEntryId != null || row.readOnly) return
@@ -115,6 +132,36 @@ internal fun NativePluginsScreen(
         }
     }
 
+    fun toggleBundle(bundle: NativePluginBundle) {
+        if (busyBundleName != null || !bundle.toggleable) return
+        busyBundleName = bundle.name
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { activity.setPluginBundleEnabled(bundle.name, !bundle.enabled) }.getOrNull()
+            }
+            if (raw == null) {
+                toast = "无法连接 Host，请稍后重试。"
+                toastIsError = true
+            } else {
+                val outcome = parsePluginSetEnvelope(raw)
+                if (outcome.ok) {
+                    val target = if (bundle.enabled) "已停用插件包" else "已启用插件包"
+                    toast = when (outcome.application) {
+                        "restart-required" -> target + "；需要重启 Host 后生效（" + pluginRestartReasonLabel(outcome.restartReason) + "）"
+                        "overridden" -> target + "，但被更高优先级配置覆盖，当前未生效"
+                        else -> if (outcome.changed) target else "插件包状态未变化"
+                    }
+                    toastIsError = false
+                } else {
+                    toast = "切换插件包失败：" + (outcome.errorMessage?.takeIf { it.isNotBlank() } ?: "请稍后重试。")
+                    toastIsError = true
+                }
+            }
+            busyBundleName = null
+            reloadKey++
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(p.bgBase)) {
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -126,19 +173,37 @@ internal fun NativePluginsScreen(
                 MobIconButton(R.drawable.lucide_ic_refresh_cw, "刷新插件列表", { reloadKey++ }, size = 38.dp, iconSize = 17.dp, enabled = !loading)
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
-                Text("当前 Host 的 Loader 插件：仅可寻址行支持启停；失败项保留启动诊断。", color = p.textTertiary, fontSize = 11.5.sp, lineHeight = 17.sp)
+                Text(
+                    if (tab == 0) "当前 Host 的 Loader 插件：仅可寻址行支持启停；失败项保留启动诊断。"
+                    else "已安装/内置/可发现的插件包：仅已安装且可管理的包支持开关。",
+                    color = p.textTertiary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 17.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MobChip("插件行", onClick = { tab = 0; query = "" }, selected = tab == 0)
+                    MobChip("插件包", onClick = { tab = 1; query = "" }, selected = tab == 1)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (tab == 0) filtered.size.toString() + "/" + rows.size.toString()
+                        else filteredBundles.size.toString() + "/" + bundles.size.toString(),
+                        color = p.textTertiary,
+                        fontSize = 11.sp,
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 MobTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = "搜索插件标题、模块或说明",
+                    placeholder = if (tab == 0) "搜索插件标题、模块或说明" else "搜索插件包名称、标题或说明",
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     textSize = 14,
                 )
                 Spacer(Modifier.height(6.dp))
             }
-            error?.let { message ->
+            (if (tab == 0) error else bundleError)?.let { message ->
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -148,44 +213,87 @@ internal fun NativePluginsScreen(
                     MobButton("重试", onClick = { reloadKey++ }, primary = false, enabled = !loading)
                 }
             }
-            when {
-                loading && rows.isEmpty() -> Column(
-                    Modifier.fillMaxSize().padding(top = 48.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.height(10.dp))
-                    Text("正在读取插件…", color = p.textTertiary, fontSize = 13.sp)
-                }
-                filtered.isEmpty() -> Column(
-                    Modifier.fillMaxSize().padding(top = 48.dp, start = 24.dp, end = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        if (rows.isEmpty()) "未读取到插件行" else "没有匹配的插件",
-                        color = p.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        if (rows.isEmpty()) "Host 未返回任何非分组 Loader 插件。" else "尝试更换搜索词，或清空搜索查看全部插件。",
-                        color = p.textTertiary,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                    )
-                }
-                else -> Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
-                ) {
-                    filtered.forEach { row ->
-                        PluginRowCard(
-                            row = row,
-                            busy = busyEntryId == row.entryId,
-                            onToggle = { toggle(row) },
+            if (tab == 0) {
+                when {
+                    loading && rows.isEmpty() -> Column(
+                        Modifier.fillMaxSize().padding(top = 48.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("正在读取插件…", color = p.textTertiary, fontSize = 13.sp)
+                    }
+                    filtered.isEmpty() -> Column(
+                        Modifier.fillMaxSize().padding(top = 48.dp, start = 24.dp, end = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            if (rows.isEmpty()) "未读取到插件行" else "没有匹配的插件",
+                            color = p.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (rows.isEmpty()) "Host 未返回任何非分组 Loader 插件。" else "尝试更换搜索词，或清空搜索查看全部插件。",
+                            color = p.textTertiary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
                         )
                     }
-                    Spacer(Modifier.height(18.dp))
+                    else -> Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
+                    ) {
+                        filtered.forEach { row ->
+                            PluginRowCard(
+                                row = row,
+                                busy = busyEntryId == row.entryId,
+                                onToggle = { toggle(row) },
+                            )
+                        }
+                        Spacer(Modifier.height(18.dp))
+                    }
+                }
+            } else {
+                when {
+                    loading && bundles.isEmpty() -> Column(
+                        Modifier.fillMaxSize().padding(top = 48.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("正在读取插件包…", color = p.textTertiary, fontSize = 13.sp)
+                    }
+                    filteredBundles.isEmpty() -> Column(
+                        Modifier.fillMaxSize().padding(top = 48.dp, start = 24.dp, end = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            if (bundles.isEmpty()) "未读取到插件包" else "没有匹配的插件包",
+                            color = p.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (bundles.isEmpty()) "Host 未返回任何插件包信息。" else "尝试更换搜索词，或清空搜索查看全部插件包。",
+                            color = p.textTertiary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                    else -> Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
+                    ) {
+                        filteredBundles.forEach { bundle ->
+                            BundleRowCard(
+                                bundle = bundle,
+                                busy = busyBundleName == bundle.name,
+                                onToggle = { toggleBundle(bundle) },
+                            )
+                        }
+                        Spacer(Modifier.height(18.dp))
+                    }
                 }
             }
         }
@@ -198,6 +306,102 @@ internal fun NativePluginsScreen(
                 fontSize = 13.sp,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp)
                     .clip(RoundedCornerShape(12.dp)).background(bg).padding(horizontal = 14.dp, vertical = 9.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BundleRowCard(
+    bundle: NativePluginBundle,
+    busy: Boolean,
+    onToggle: () -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val badges = buildList {
+        if (bundle.official) add("内置")
+        if (bundle.optional) add("可选")
+        if (bundle.installed) add("已安装") else add("未安装")
+        when (bundle.availability) {
+            "missing" -> add("文件缺失")
+            "profile" -> add("profile 安装")
+            "installation" -> add("随安装提供")
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp).clip(RoundedCornerShape(14.dp))
+            .background(p.layer2).border(0.5.dp, p.borderL2, RoundedCornerShape(14.dp)).padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                painterResource(R.drawable.lucide_ic_plugin),
+                contentDescription = null,
+                tint = if (bundle.enabled) p.accent else p.textTertiary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    bundle.title,
+                    color = p.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (bundle.name != bundle.title) {
+                    Text(
+                        bundle.name + if (bundle.version.isNotBlank()) " · v" + bundle.version else "",
+                        color = p.textTertiary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            MobChip(
+                text = if (bundle.enabled) "已启用" else "已停用",
+                onClick = onToggle,
+                selected = bundle.enabled,
+                enabled = !busy && bundle.toggleable,
+            )
+        }
+        if (bundle.description.isNotBlank()) {
+            Text(
+                bundle.description,
+                color = p.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(badges.joinToString(" · "), color = p.textTertiary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (bundle.readOnly) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "只读：" + pluginReadOnlyLabel(bundle.readOnlyReason),
+                    color = p.textTertiary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (busy) {
+                Spacer(Modifier.width(8.dp))
+                CircularProgressIndicator(color = p.accent, strokeWidth = 1.5.dp, modifier = Modifier.size(12.dp))
+            }
+        }
+        if (bundle.error.isNotBlank()) {
+            Text(
+                bundle.error,
+                color = p.error,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
     }
