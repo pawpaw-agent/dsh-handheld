@@ -1418,6 +1418,10 @@ private fun HtmlTableCaptionBlock(caption: Element, atBottom: Boolean, onOpenUrl
 
 // ── 图片 / SVG：捏合缩放、旋转、双击、适应宽度/100%、百分比 HUD ───────────
 
+/** 图片预览 HUD 的像素尺寸标签（宽 × 高，非正数按 1 处理）。 */
+internal fun formatImageResolution(width: Int, height: Int): String =
+    width.coerceAtLeast(1).toString() + " × " + height.coerceAtLeast(1)
+
 /** 顺时针旋转 90° 并归一化到 0..359。 */
 internal fun nextImageRotation(current: Int): Int = (((current % 360) + 360) % 360 + 90) % 360
 
@@ -1531,6 +1535,7 @@ private fun ZoomableBitmapPreview(
                     .horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Text(formatImageResolution(bitmap.width, bitmap.height), color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 4.dp))
                 Text(percent.toString() + "%", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 4.dp))
                 Text("适应宽度", color = p.accent, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                     zoom = widthFitZoom
