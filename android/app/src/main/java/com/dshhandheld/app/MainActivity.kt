@@ -83,8 +83,9 @@ class MainActivity : ComponentActivity() {
         val hadShare = handleShareIntent(intent)
         val hadNewChat = handleNewChatIntent(intent)
         val hadPlugins = handleOpenPluginsIntent(intent)
+        val hadLastSession = handleOpenLastSessionIntent(intent)
         controller.start()
-        if ((hadShare || hadNewChat || hadPlugins) && (application as? DshApp)?.liveTunnel() != null) openWorkspace()
+        if ((hadShare || hadNewChat || hadPlugins || hadLastSession) && (application as? DshApp)?.liveTunnel() != null) openWorkspace()
     }
 
     private fun openWorkspace() {
@@ -107,9 +108,10 @@ class MainActivity : ComponentActivity() {
         val hadShare = handleShareIntent(intent)
         val hadNewChat = handleNewChatIntent(intent)
         val hadPlugins = handleOpenPluginsIntent(intent)
-        if (!hadSession && !hadShare && !hadNewChat && !hadPlugins) return
+        val hadLastSession = handleOpenLastSessionIntent(intent)
+        if (!hadSession && !hadShare && !hadNewChat && !hadPlugins && !hadLastSession) return
         // 隧道仍活着就直接回到原生页；隧道已断开时停留在连接屏（待重新连接成功后
-        // finishConnected 会打开原生页，期间打开的会话 id/分享草稿/新会话/插件请求留在 DshApp 等待消费）。
+        // finishConnected 会打开原生页，期间打开的会话 id/分享草稿/新会话/插件/上次会话请求留在 DshApp 等待消费）。
         if ((application as? DshApp)?.liveTunnel() != null) openWorkspace()
     }
 
@@ -117,6 +119,16 @@ class MainActivity : ComponentActivity() {
     private fun handleOpenPluginsIntent(intent: Intent?): Boolean {
         if (intent == null || !isOpenPluginsAction(intent.action)) return false
         (application as? DshApp)?.requestOpenPlugins()
+        intent.action = Intent.ACTION_MAIN
+        return true
+    }
+
+    /** Launcher 快捷方式「上次会话」：有偏好记录就请求打开，否则请求新会话回首页。 */
+    private fun handleOpenLastSessionIntent(intent: Intent?): Boolean {
+        if (intent == null || !isOpenLastSessionAction(intent.action)) return false
+        val app = application as? DshApp
+        val last = app?.lastSessionId().orEmpty()
+        if (last.isNotBlank()) app?.requestOpenSession(last) else app?.requestNewConversation()
         intent.action = Intent.ACTION_MAIN
         return true
     }
