@@ -796,7 +796,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                     onOpenFiles = { if (shownSession != null) rightTab = MobileRightTab.Files else showToast("请先打开一个会话，再浏览工作区文件") },
                                     onOpenTerminal = { if (shownSession != null) rightTab = MobileRightTab.Terminal else showToast("请先打开一个会话，再新建终端") },
                                     onOpenTeam = { if (shownSession != null) rightTab = MobileRightTab.Team else showToast("请先打开一个会话，再查看智能体团队") },
-                                    onMoreTools = { showToast("插件市场/扩展页已精简，当前只保留原生核心功能") },
+                                    onMoreTools = { rightTab = null; pluginsOpen = true },
                                 )
                                 MobileRightTab.Files -> {
                                     if (shownSession != null) NativeFilesPanel(activity, shownSession.sessionId) { rightTab = null }
@@ -1304,7 +1304,7 @@ private fun MobileRightPanelStart(
                 RightGuideCard(R.drawable.lucide_ic_folder_open, "工作区文件", "浏览会话工作区的文件", enabled = hasSession, onClick = onOpenFiles)
                 RightGuideCard(R.drawable.lucide_ic_terminal, "新建终端", "在会话工作区运行命令", enabled = hasSession, onClick = onOpenTerminal)
                 RightGuideCard(R.drawable.lucide_ic_users, "智能体团队", "共享任务板与子智能体", enabled = hasSession, onClick = onOpenTeam)
-                RightGuideCard(R.drawable.lucide_ic_ellipsis, "更多工具", "", enabled = true, onClick = onMoreTools)
+                RightGuideCard(R.drawable.lucide_ic_plugin, "插件管理", "查看并管理 Host 插件与插件包", enabled = true, onClick = onMoreTools)
             }
         }
     }
