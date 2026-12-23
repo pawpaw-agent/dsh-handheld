@@ -928,8 +928,24 @@ class DshApp : Application() {
 
         /** 普通偏好文件名（开关不是凭据，不必走 SecurePrefs）。 */
         const val PREFS = "dsh-handheld"
+
+        /** 上次打开的会话 id：冷启动/重进首页时自动恢复，用户显式回首页/新会话时清空。 */
+        const val PREF_LAST_SESSION_ID = "native_last_session_id"
     }
 
     /** 普通偏好；与 MainActivity 共用同一个文件，键名见 [PREF_NOTIF_TURN]。 */
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
+
+    /** 上次打开的会话 id；未记录时返回空串。 */
+    internal fun lastSessionId(): String = prefs.getString(PREF_LAST_SESSION_ID, "").orEmpty().trim()
+
+    internal fun rememberLastSessionId(sessionId: String) {
+        val id = sessionId.trim()
+        if (id.isEmpty()) return
+        if (lastSessionId() != id) prefs.edit().putString(PREF_LAST_SESSION_ID, id).apply()
+    }
+
+    internal fun clearLastSessionId() {
+        if (prefs.contains(PREF_LAST_SESSION_ID)) prefs.edit().remove(PREF_LAST_SESSION_ID).apply()
+    }
 }
