@@ -1622,9 +1622,7 @@ internal fun rememberMobileAttachmentPickers(
             try {
                 val picked = withContext(Dispatchers.IO) {
                     try {
-                        if (file.length() > 4 * 1024 * 1024) throw IllegalArgumentException("图片超过 4MB 上限")
-                        val bytes = file.readBytes()
-                        if (bytes.isEmpty()) throw IllegalStateException("拍照结果为空")
+                        val bytes = readCameraPhoto(file)
                         NativePickedImage("image/jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP), cameraPhotoName(System.currentTimeMillis()))
                     } finally {
                         runCatching { file.delete() }
