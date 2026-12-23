@@ -389,6 +389,7 @@ internal data class PreviewMenuCapabilities(
     val autoRefresh: Boolean,
     val copyImage: Boolean,
     val openWith: Boolean,
+    val share: Boolean,
 )
 
 internal fun previewMenuCapabilities(renderer: FileRenderer, isTextState: Boolean): PreviewMenuCapabilities = PreviewMenuCapabilities(
@@ -399,6 +400,7 @@ internal fun previewMenuCapabilities(renderer: FileRenderer, isTextState: Boolea
     autoRefresh = true,
     copyImage = renderer == FileRenderer.IMAGE,
     openWith = true,
+    share = true,
 )
 
 /** 文本查找入口是否可用：CODE/TEXT 直接可用；Markdown/HTML/CSV/SVG 文本状态若有 TEXT fallback 则可用（点击查找会切到文本渲染）。 */
