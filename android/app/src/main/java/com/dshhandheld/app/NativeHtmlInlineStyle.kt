@@ -29,9 +29,13 @@ internal data class HtmlInlineStyle(
     val paddingRightDp: Float? = null,
     val paddingBottomDp: Float? = null,
     val paddingLeftDp: Float? = null,
-    /** 表格单元格边框宽度/颜色（px/pt/sp→dp 0..8；border-style none/hidden 置 0）。 */
+    /** 表格单元格边框宽度/颜色（px/pt/sp→dp 0..8；border-style none/hidden 置 0）；side 字段覆盖对应边。 */
     val borderWidthDp: Float? = null,
     val borderColor: Int? = null,
+    val borderTopWidthDp: Float? = null,
+    val borderRightWidthDp: Float? = null,
+    val borderBottomWidthDp: Float? = null,
+    val borderLeftWidthDp: Float? = null,
     /** CSS font-family 为等宽族（monospace/Menlo/Consolas 等）时使用代码字体。 */
     val monospace: Boolean = false,
     /** 绝对 letter-spacing（px/pt/sp/em/rem），限制在 -2..20sp。 */
@@ -68,6 +72,10 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         paddingLeftDp = overlay.paddingLeftDp ?: base.paddingLeftDp,
         borderWidthDp = overlay.borderWidthDp ?: base.borderWidthDp,
         borderColor = overlay.borderColor ?: base.borderColor,
+        borderTopWidthDp = overlay.borderTopWidthDp ?: base.borderTopWidthDp,
+        borderRightWidthDp = overlay.borderRightWidthDp ?: base.borderRightWidthDp,
+        borderBottomWidthDp = overlay.borderBottomWidthDp ?: base.borderBottomWidthDp,
+        borderLeftWidthDp = overlay.borderLeftWidthDp ?: base.borderLeftWidthDp,
         monospace = base.monospace || overlay.monospace,
         letterSpacingSp = overlay.letterSpacingSp ?: base.letterSpacingSp,
         hidden = base.hidden || overlay.hidden,
@@ -392,6 +400,15 @@ private fun parseCssBorderWidthDp(raw: String?): Float? {
     return value.coerceIn(0f, 8f)
 }
 
+
+/** 解析 border-width 简写（1..4 个宽度）；任何 token 非法返回 null。 */
+private fun parseCssBorderWidthShorthand(raw: String): List<Float>? {
+    val tokens = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty() || tokens.size > 4) return null
+    val values = tokens.map { parseCssBorderWidthDp(it) ?: return null }
+    return values
+}
+
 /** 解析 border 简写：识别宽度、颜色与样式；none/hidden 使整条边框不可见（宽度 0）。 */
 private fun parseCssBorderShorthand(raw: String): Pair<Float?, Int?>? {
     val rawTokens = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -514,12 +531,43 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
                 style = style.copy(
                     borderWidthDp = width ?: style.borderWidthDp,
                     borderColor = color ?: style.borderColor,
+                    borderTopWidthDp = null,
+                    borderRightWidthDp = null,
+                    borderBottomWidthDp = null,
+                    borderLeftWidthDp = null,
                 )
             }
-            "border-width" -> parseCssBorderWidthDp(value)?.let { style = style.copy(borderWidthDp = it) }
+            "border-top", "border-right", "border-bottom", "border-left" -> parseCssBorderShorthand(value)?.let { (width, color) ->
+                style = style.copy(
+                    borderColor = color ?: style.borderColor,
+                    borderTopWidthDp = if (key == "border-top") width ?: style.borderTopWidthDp else style.borderTopWidthDp,
+                    borderRightWidthDp = if (key == "border-right") width ?: style.borderRightWidthDp else style.borderRightWidthDp,
+                    borderBottomWidthDp = if (key == "border-bottom") width ?: style.borderBottomWidthDp else style.borderBottomWidthDp,
+                    borderLeftWidthDp = if (key == "border-left") width ?: style.borderLeftWidthDp else style.borderLeftWidthDp,
+                )
+            }
+            "border-width" -> parseCssBorderWidthShorthand(value)?.let { widths ->
+                val top = widths[0]
+                val right = widths.getOrElse(1) { top }
+                val bottom = widths.getOrElse(2) { top }
+                val left = widths.getOrElse(3) { right }
+                style = style.copy(
+                    borderWidthDp = top,
+                    borderTopWidthDp = top,
+                    borderRightWidthDp = right,
+                    borderBottomWidthDp = bottom,
+                    borderLeftWidthDp = left,
+                )
+            }
             "border-color" -> parseCssColorValue(value)?.let { style = style.copy(borderColor = it) }
             "border-style" -> if (value.split(Regex("\\s+")).any { it == "none" || it == "hidden" }) {
-                style = style.copy(borderWidthDp = 0f)
+                style = style.copy(
+                    borderWidthDp = 0f,
+                    borderTopWidthDp = 0f,
+                    borderRightWidthDp = 0f,
+                    borderBottomWidthDp = 0f,
+                    borderLeftWidthDp = 0f,
+                )
             }
         }
     }

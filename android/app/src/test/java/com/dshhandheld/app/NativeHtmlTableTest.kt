@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -216,5 +217,30 @@ class NativeHtmlTableTest {
         val merged = mergeHtmlInlineStyle(parseHtmlStyleAttribute("border-color: red; border-width: 1px"), parseHtmlStyleAttribute("border: 2px solid #00ff00"))
         assertEquals(2f, merged.borderWidthDp!!, 0.01f)
         assertEquals(0xFF00FF00.toInt(), merged.borderColor)
+        val perSide = parseHtmlStyleAttribute("border-top: 1px solid #ff0000; border-bottom: 3px solid #ff0000; border-left: 0")
+        assertEquals(1f, perSide.borderTopWidthDp!!, 0.01f)
+        assertEquals(3f, perSide.borderBottomWidthDp!!, 0.01f)
+        assertEquals(0f, perSide.borderLeftWidthDp!!, 0.01f)
+        assertNull(perSide.borderRightWidthDp)
+        val widths = parseHtmlStyleAttribute("border-width: 1px 2px 3px")
+        assertEquals(1f, widths.borderTopWidthDp!!, 0.01f)
+        assertEquals(2f, widths.borderRightWidthDp!!, 0.01f)
+        assertEquals(3f, widths.borderBottomWidthDp!!, 0.01f)
+        assertEquals(2f, widths.borderLeftWidthDp!!, 0.01f)
+        val borderAfterTop = parseHtmlStyleAttribute("border-top: 4px solid; border: 1px solid")
+        assertNull(borderAfterTop.borderTopWidthDp)
+        val topAfterBorder = parseHtmlStyleAttribute("border: 1px solid; border-top: 4px solid")
+        assertEquals(4f, topAfterBorder.borderTopWidthDp!!, 0.01f)
+        assertEquals(1f, topAfterBorder.borderWidthDp!!, 0.01f)
+        val noneStyle = parseHtmlStyleAttribute("border-style: none")
+        assertEquals(0f, noneStyle.borderTopWidthDp!!, 0.01f)
+        assertEquals(0f, noneStyle.borderLeftWidthDp!!, 0.01f)
+        val cellSides = htmlTableCellBorder("border: 1px solid; border-top: 2px solid")
+        assertFalse(cellSides.isUniform())
+        assertEquals(2f, cellSides.top(), 0.01f)
+        assertEquals(1f, cellSides.right(), 0.01f)
+        val uniform = htmlTableCellBorder("border: 1px solid")
+        assertTrue(uniform.isUniform())
+        assertEquals(1f, uniform.top(), 0.01f)
     }
 }
