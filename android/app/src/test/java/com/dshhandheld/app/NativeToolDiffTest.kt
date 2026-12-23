@@ -102,4 +102,25 @@ class NativeToolDiffTest {
         assertEquals(0, hiddenToolDiffRowCount(exact, expanded = false))
         assertEquals(emptyList<ToolDiffLine>(), visibleToolDiffRows(emptyList(), expanded = false))
     }
+
+    @Test
+    fun pairsWordDiffRangesWithinChangeBlocks() {
+        val rows = toolDiffStyledRows("foo bar\nkeep", "foo baz\nkeep")
+        val removed = rows.first { it.kind == ToolDiffLineKind.Remove }
+        val added = rows.first { it.kind == ToolDiffLineKind.Add }
+        assertEquals(listOf(4..6), removed.wordRanges)
+        assertEquals(listOf(4..6), added.wordRanges)
+        assertTrue(rows.filter { it.kind == ToolDiffLineKind.Context }.all { it.wordRanges.isEmpty() })
+        val same = toolDiffStyledRows("same", "same")
+        assertEquals(listOf(ToolDiffLine(ToolDiffLineKind.Context, "same")), same)
+        assertTrue(same.all { it.wordRanges.isEmpty() })
+        val uneven = toolDiffStyledRows("a\nb\nold", "a\nnew")
+        val removedLines = uneven.filter { it.kind == ToolDiffLineKind.Remove }
+        val addedLines = uneven.filter { it.kind == ToolDiffLineKind.Add }
+        assertEquals(2, removedLines.size)
+        assertTrue(removedLines[0].wordRanges.isNotEmpty())
+        assertTrue(removedLines[1].wordRanges.isEmpty())
+        assertTrue(addedLines[0].wordRanges.isNotEmpty())
+        assertTrue(toolDiffStyledRows(null, "new").flatMap { it.wordRanges }.isEmpty())
+    }
 }

@@ -3003,7 +3003,7 @@ private fun ToolDiffsCard(diffs: List<ToolDiff>, cwd: String, home: String, onOp
     val p = LocalDshPalette.current
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         diffs.forEach { diff ->
-            val rows = remember(diff) { toolDiffRows(diff.oldText, diff.newText) }
+            val rows = remember(diff) { toolDiffStyledRows(diff.oldText, diff.newText) }
             val stats = remember(rows) { toolDiffStats(rows) }
             var expanded by remember(diff) { mutableStateOf(false) }
             Column(
@@ -3047,10 +3047,27 @@ private fun ToolDiffsCard(diffs: List<ToolDiff>, cwd: String, home: String, onOp
                             ToolDiffLineKind.Remove -> "-"
                             ToolDiffLineKind.Context -> " "
                         }
+                        val highlightColor = when (line.kind) {
+                            ToolDiffLineKind.Add -> p.success.copy(alpha = 0.22f)
+                            ToolDiffLineKind.Remove -> p.error.copy(alpha = 0.22f)
+                            ToolDiffLineKind.Context -> Color.Transparent
+                        }
+                        val marked = remember(line, highlightColor) {
+                            buildAnnotatedString {
+                                append(line.text.ifEmpty { " " })
+                                if (line.wordRanges.isNotEmpty() && line.text.isNotEmpty()) {
+                                    line.wordRanges.forEach { range ->
+                                        val start = range.first.coerceIn(0, line.text.length)
+                                        val end = (range.last + 1).coerceIn(start, line.text.length)
+                                        if (end > start) addStyle(SpanStyle(background = highlightColor), start, end)
+                                    }
+                                }
+                            }
+                        }
                         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.Top) {
                             Text(prefix, color = textColor, fontSize = 11.5.sp, lineHeight = 17.sp, fontFamily = DshCodeFontFamily, modifier = Modifier.width(14.dp))
                             Text(
-                                line.text.ifEmpty { " " },
+                                marked,
                                 color = textColor,
                                 fontSize = 11.5.sp,
                                 lineHeight = 17.sp,
