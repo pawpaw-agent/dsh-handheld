@@ -97,8 +97,10 @@ internal fun htmlTableSpanHeight(rowHeights: List<Int>, row: Int, rowSpan: Int):
 internal enum class HtmlVerticalAlign { Top, Middle, Bottom }
 
 /** 解析 td/th/tr 的 HTML valign（cell 优先，其次 tr 继承；invalid/缺省为 top；baseline 按 top 处理）。 */
-internal fun htmlTableVerticalAlign(cellRaw: String?, rowRaw: String?): HtmlVerticalAlign {
-    val raw = cellRaw?.trim()?.takeIf { it.isNotEmpty() } ?: rowRaw?.trim().orEmpty()
+internal fun htmlTableVerticalAlign(cellRaw: String?, rowRaw: String?, styleRaw: String? = null): HtmlVerticalAlign {
+    val styleValue = parseHtmlStyleAttribute(styleRaw).verticalAlign.orEmpty()
+    val attrValue = cellRaw?.trim()?.takeIf { it.isNotEmpty() } ?: rowRaw?.trim().orEmpty()
+    val raw = styleValue.ifEmpty { attrValue }
     return when (raw.lowercase()) {
         "middle", "center" -> HtmlVerticalAlign.Middle
         "bottom" -> HtmlVerticalAlign.Bottom

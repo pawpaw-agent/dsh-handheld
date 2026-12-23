@@ -22,6 +22,8 @@ internal data class HtmlInlineStyle(
     val strikeThrough: Boolean = false,
     /** "left" / "center" / "right" */
     val align: String? = null,
+    /** 表格单元格 vertical-align："top" / "middle" / "bottom" */
+    val verticalAlign: String? = null,
     /** CSS font-family 为等宽族（monospace/Menlo/Consolas 等）时使用代码字体。 */
     val monospace: Boolean = false,
     /** 绝对 letter-spacing（px/pt/sp/em/rem），限制在 -2..20sp。 */
@@ -51,6 +53,7 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         underline = base.underline || overlay.underline,
         strikeThrough = base.strikeThrough || overlay.strikeThrough,
         align = overlay.align ?: base.align,
+        verticalAlign = overlay.verticalAlign ?: base.verticalAlign,
         monospace = base.monospace || overlay.monospace,
         letterSpacingSp = overlay.letterSpacingSp ?: base.letterSpacingSp,
         hidden = base.hidden || overlay.hidden,
@@ -375,6 +378,15 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
                     else -> null
                 }
                 if (align != null) style = style.copy(align = align)
+            }
+            "vertical-align" -> {
+                val value = when {
+                    value.contains("middle") || value.contains("center") -> "middle"
+                    value.contains("bottom") -> "bottom"
+                    value.contains("top") -> "top"
+                    else -> null
+                }
+                if (value != null) style = style.copy(verticalAlign = value)
             }
         }
     }

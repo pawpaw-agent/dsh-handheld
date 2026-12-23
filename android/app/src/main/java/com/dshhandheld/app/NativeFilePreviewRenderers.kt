@@ -1030,7 +1030,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         layout.placements.map { place ->
             val tr = rows.getOrNull(place.row)
             val cell = tr?.children()?.getOrNull(place.cellIndex)
-            htmlTableVerticalAlign(cell?.attr("valign"), tr?.attr("valign"))
+            htmlTableVerticalAlign(cell?.attr("valign"), tr?.attr("valign"), cell?.attr("style"))
         }
     }
     val horizontal = rememberScrollState()

@@ -119,5 +119,8 @@ class NativeHtmlTableTest {
         assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign("", "bottom"))
         assertEquals(HtmlVerticalAlign.Top, htmlTableVerticalAlign("baseline", null))
         assertEquals(HtmlVerticalAlign.Top, htmlTableVerticalAlign("weird", "weird"))
+        assertEquals(HtmlVerticalAlign.Middle, htmlTableVerticalAlign("top", "top", "vertical-align: middle"))
+        assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign(null, null, "color:red; vertical-align: bottom"))
+        assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign("bottom", null, "vertical-align: baseline"))
     }
 }
