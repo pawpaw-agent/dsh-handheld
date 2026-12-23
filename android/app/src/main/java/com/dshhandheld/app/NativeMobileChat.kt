@@ -2780,7 +2780,18 @@ private fun ToolDetailBody(
             if (command.isNotBlank() || result.isNotBlank()) ToolTerminalCard(command, result)
         }
         toolRowVariant(toolName) == ToolRowVariant.Write || toolRowVariant(toolName) == ToolRowVariant.Edit -> {
-            ToolIoCard(input = toolMutationInput(argsJson), output = result.ifBlank { null }, errorOutput = isError)
+            val diffs = resolveToolDiffs(
+                toolName = toolName,
+                argsJson = argsJson,
+                toolMeta = toolMeta,
+                isError = isError,
+                running = result.isBlank() && !isError,
+            )
+            if (diffs != null && diffs.isNotEmpty()) {
+                ToolDiffsCard(diffs, cwd, home, onOpenFile)
+            } else {
+                ToolIoCard(input = toolMutationInput(argsJson), output = result.ifBlank { null }, errorOutput = isError)
+            }
         }
         toolName == "web_search" -> {
             val card = if (!isError) parseWebSearchMeta(toolMeta) else null
@@ -2983,6 +2994,82 @@ private fun ToolSearchRecovery(text: String) {
             lineHeight = 17.sp,
             fontFamily = DshCodeFontFamily,
         )
+    }
+}
+
+@Composable
+private fun ToolDiffsCard(diffs: List<ToolDiff>, cwd: String, home: String, onOpenFile: (String) -> Unit) {
+    val p = LocalDshPalette.current
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        diffs.forEach { diff ->
+            val rows = remember(diff) { toolDiffRows(diff.oldText, diff.newText) }
+            val stats = remember(rows) { toolDiffStats(rows) }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.codeBg)
+                    .border(0.5.dp, p.borderL1, RoundedCornerShape(10.dp)),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        displayToolPath(diff.path, cwd, home),
+                        color = p.link,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = DshCodeFontFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).clickable { onOpenFile(diff.path) },
+                    )
+                    if (stats.added > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        Text("+" + stats.added, color = p.success, fontSize = 11.sp, lineHeight = 18.sp, fontFamily = DshCodeFontFamily)
+                    }
+                    if (stats.removed > 0) {
+                        Spacer(Modifier.width(4.dp))
+                        Text("-" + stats.removed, color = p.error, fontSize = 11.sp, lineHeight = 18.sp, fontFamily = DshCodeFontFamily)
+                    }
+                }
+                Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
+                val visibleRows = rows.take(120)
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    visibleRows.forEach { line ->
+                        val textColor = when (line.kind) {
+                            ToolDiffLineKind.Add -> p.success
+                            ToolDiffLineKind.Remove -> p.error
+                            ToolDiffLineKind.Context -> p.textSecondary
+                        }
+                        val prefix = when (line.kind) {
+                            ToolDiffLineKind.Add -> "+"
+                            ToolDiffLineKind.Remove -> "-"
+                            ToolDiffLineKind.Context -> " "
+                        }
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.Top) {
+                            Text(prefix, color = textColor, fontSize = 11.5.sp, lineHeight = 17.sp, fontFamily = DshCodeFontFamily, modifier = Modifier.width(14.dp))
+                            Text(
+                                line.text.ifEmpty { " " },
+                                color = textColor,
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                fontFamily = DshCodeFontFamily,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+                val hidden = rows.size - visibleRows.size
+                if (hidden > 0) {
+                    Text(
+                        "… 其余 " + hidden + " 行",
+                        color = p.textTertiary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
