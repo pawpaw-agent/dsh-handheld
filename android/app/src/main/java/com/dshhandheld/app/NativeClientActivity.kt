@@ -522,7 +522,7 @@ class NativeClientActivity : ComponentActivity() {
                 }
                 connection.getInputStream().use { input ->
                     val bytes = input.readBytes()
-                    if (bytes.size > 32 * 1024 * 1024) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bytes.size > 32 * 1024 * 1024) null else decodeBitmapBytesWithExif(bytes)
                 }
             }.getOrNull()
         }
@@ -537,7 +537,7 @@ class NativeClientActivity : ComponentActivity() {
             dest.parentFile?.mkdirs()
             try {
                 c.downloadFile(absolute, version, dest.absolutePath, 32L * 1024 * 1024)
-                BitmapFactory.decodeFile(dest.absolutePath)
+                decodeBitmapFileWithExif(dest)
             } finally {
                 runCatching { dest.delete() }
             }
@@ -550,7 +550,7 @@ class NativeClientActivity : ComponentActivity() {
         if (data.isEmpty()) null
         else {
             val bytes = Base64.decode(data, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            decodeBitmapBytesWithExif(bytes)
         }
     }
 

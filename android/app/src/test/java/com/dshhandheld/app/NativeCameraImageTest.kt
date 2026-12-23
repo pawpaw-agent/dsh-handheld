@@ -1,6 +1,8 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeCameraImageTest {
@@ -15,6 +17,20 @@ class NativeCameraImageTest {
         assertEquals(4, cameraImageSampleSize(8000, 6000, 2400))
         assertEquals(8, cameraImageSampleSize(10000, 10000, 2400))
         assertEquals(1, cameraImageSampleSize(100, 100, 100))
+    }
+
+    @Test
+    fun identifiesExifOrientationsThatSwapDimensions() {
+        assertFalse(exifOrientationSwapsDimensions(1))
+        assertTrue(exifOrientationSwapsDimensions(6))
+        assertTrue(exifOrientationSwapsDimensions(8))
+        assertTrue(exifOrientationSwapsDimensions(5))
+        assertTrue(exifOrientationSwapsDimensions(7))
+        assertFalse(exifOrientationSwapsDimensions(3))
+        assertFalse(exifOrientationSwapsDimensions(2))
+        assertFalse(exifOrientationSwapsDimensions(4))
+        assertFalse(exifOrientationSwapsDimensions(0))
+        assertFalse(exifOrientationSwapsDimensions(-1))
     }
 
     @Test
