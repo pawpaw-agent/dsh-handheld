@@ -410,3 +410,13 @@ internal fun previewFindAvailable(renderer: FileRenderer, hasTextState: Boolean,
 /** 点击查找时使用的渲染器：已为 CODE 则保留代码渲染，其余支持查找的文本渲染统一切到 TEXT。 */
 internal fun previewFindRenderer(renderer: FileRenderer): FileRenderer =
     if (renderer == FileRenderer.CODE) FileRenderer.CODE else FileRenderer.TEXT
+
+/** 代码预览行号：按换行符计数（空串 0 行），供等宽行号列与代码行对齐。 */
+internal fun previewCodeLineCount(text: String): Int = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+
+internal fun previewCodeLineDigits(text: String): Int = maxOf(1, previewCodeLineCount(text).toString().length)
+
+internal fun previewCodeLineNumbers(text: String): String {
+    val count = previewCodeLineCount(text)
+    return if (count <= 0) "" else (1..count).joinToString("\n")
+}

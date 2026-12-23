@@ -2228,16 +2228,31 @@ private fun TextPreviewBody(
         when {
             state.lineCount == 0 -> Text("空文件", color = p.textTertiary, fontSize = 13.sp)
             state.text.isEmpty() -> Text("（空行）", color = p.textTertiary, fontSize = 13.sp)
-            code -> Box(Modifier.horizontalScroll(horizontal)) {
-                SelectionContainer {
+            code -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                val lineNumbers = remember(state.text) { previewCodeLineNumbers(state.text) }
+                if (lineNumbers.isNotBlank()) {
                     Text(
-                        text = shownText,
-                        color = p.textPrimary,
-                        fontSize = 12.5.sp,
+                        text = lineNumbers,
+                        color = p.textTertiary,
+                        fontSize = 11.sp,
                         lineHeight = 20.sp,
                         fontFamily = FilesMonoFont,
+                        textAlign = TextAlign.End,
                         softWrap = false,
+                        modifier = Modifier.width((previewCodeLineDigits(state.text) * 7 + 14).dp).padding(end = 8.dp),
                     )
+                }
+                Box(Modifier.weight(1f).horizontalScroll(horizontal)) {
+                    SelectionContainer {
+                        Text(
+                            text = shownText,
+                            color = p.textPrimary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 20.sp,
+                            fontFamily = FilesMonoFont,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
             else -> SelectionContainer {
