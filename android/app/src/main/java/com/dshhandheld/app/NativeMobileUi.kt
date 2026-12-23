@@ -163,6 +163,8 @@ internal data class MobileBootstrap(
     val developerTools: Boolean = true,
     /** ui-chat.transcriptView 对应的 programCallsOpen（仅 verbose 展开程序调用根）。 */
     val programCallsOpen: Boolean = false,
+    /** ui-chat.transcriptView 对应的 settledReasoningPreview（compact 隐藏已完成思考预览）。 */
+    val settledReasoningPreview: Boolean = true,
 )
 
 internal fun mobilePermissionLabel(value: String, options: List<MobilePermissionOption>): String {
@@ -294,7 +296,7 @@ internal suspend fun loadMobileBootstrap(activity: NativeClientActivity): Mobile
         }
         presets = parsed
     }
-    return MobileBootstrap(themeMode, groups, defaultModel, permissions, defaultPermission, presets, defaultPreset, busyEnter, developerTools, transcriptProgramCallsOpen(transcriptView))
+    return MobileBootstrap(themeMode, groups, defaultModel, permissions, defaultPermission, presets, defaultPreset, busyEnter, developerTools, transcriptProgramCallsOpen(transcriptView), transcriptSettledReasoningPreview(transcriptView))
 }
 
 // ── 根壳 ────────────────────────────────────────────────────────────────
@@ -832,6 +834,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                                 onToast = { showToast(it) },
                                 busyEnter = bootstrap.busyEnter,
                                 programCallsOpen = bootstrap.programCallsOpen,
+                                settledReasoningPreview = bootstrap.settledReasoningPreview,
                                 showCodeDiff = bootstrap.developerTools,
                                 onSessionModel = { provider, model, effort ->
                                     val resolved = resolveMobileModelChoice(bootstrap.modelGroups, provider, model, effort)
