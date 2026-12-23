@@ -379,3 +379,24 @@ private fun dedentYamlBlock(lines: List<String>): String {
         if (line.length >= minIndent) line.substring(minIndent) else ""
     }.replace("\r\n", "\n")
 }
+
+/** 文件预览「更多」菜单可用项：下载/复制路径/用其他应用打开对所有渲染器可用，文本内容复制仅文本态，换行仅代码，复制图片仅图片。 */
+internal data class PreviewMenuCapabilities(
+    val copyContent: Boolean,
+    val copyPath: Boolean,
+    val download: Boolean,
+    val wrap: Boolean,
+    val autoRefresh: Boolean,
+    val copyImage: Boolean,
+    val openWith: Boolean,
+)
+
+internal fun previewMenuCapabilities(renderer: FileRenderer, isTextState: Boolean): PreviewMenuCapabilities = PreviewMenuCapabilities(
+    copyContent = isTextState,
+    copyPath = true,
+    download = true,
+    wrap = renderer == FileRenderer.CODE,
+    autoRefresh = true,
+    copyImage = renderer == FileRenderer.IMAGE,
+    openWith = true,
+)

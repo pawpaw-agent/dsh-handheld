@@ -327,6 +327,13 @@ internal fun NativeFilesPanel(
             }
         }
     }
+    fun copyFilePath(text: String) {
+        runCatching {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            manager?.setPrimaryClip(ClipData.newPlainText("路径", text))
+            Toast.makeText(context, "已复制路径", Toast.LENGTH_SHORT).show()
+        }.onFailure { Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show() }
+    }
     fun startCopyImage(target: FileActionTarget) {
         scope.launch {
             actionBusy = true
@@ -522,6 +529,7 @@ internal fun NativeFilesPanel(
                 onDismiss = { if (!actionBusy) actionTarget = null },
                 onDownload = { startDownload(target) },
                 onCopyImage = { startCopyImage(target) },
+                onCopyPath = { copyFilePath(target.path); actionTarget = null },
             )
         }
     }
@@ -1445,6 +1453,7 @@ private fun FileActionDialog(
     onDismiss: () -> Unit,
     onDownload: () -> Unit,
     onCopyImage: () -> Unit,
+    onCopyPath: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
@@ -1468,6 +1477,12 @@ private fun FileActionDialog(
                 iconRes = R.drawable.lucide_ic_download,
                 enabled = !busy,
                 onClick = onDownload,
+            )
+            FileActionItem(
+                label = "复制路径",
+                iconRes = R.drawable.lucide_ic_link,
+                enabled = !busy,
+                onClick = onCopyPath,
             )
             if (image) {
                 FileActionItem(
@@ -1605,6 +1620,15 @@ private fun NativeFilePreviewContent(
                 Toast.makeText(context, friendlyFileError(t.message, "保存失败"), Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    fun copyPreviewPath() {
+        runCatching {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            manager?.setPrimaryClip(ClipData.newPlainText("路径", path))
+            Toast.makeText(context, "已复制路径", Toast.LENGTH_SHORT).show()
+            moreOpen = false
+        }.onFailure { Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show() }
     }
 
     fun openPreviewWith() {
@@ -1830,6 +1854,7 @@ private fun NativeFilePreviewContent(
             onWrapChange = { wrap = it },
             onAutoRefreshChange = { autoRefresh = it },
             onCopyText = { (state as? PreviewState.Text)?.text?.let { copyText(it) } },
+            onCopyPath = { copyPreviewPath() },
             onCopyImage = { copyPreviewImage() },
             onOpenWith = { openPreviewWith() },
             onDownload = { downloadPreview() },
@@ -1908,6 +1933,7 @@ private fun PreviewMoreDialog(
     onWrapChange: (Boolean) -> Unit,
     onAutoRefreshChange: (Boolean) -> Unit,
     onCopyText: () -> Unit,
+    onCopyPath: () -> Unit,
     onCopyImage: () -> Unit,
     onOpenWith: () -> Unit,
     onDownload: () -> Unit,
@@ -1919,20 +1945,28 @@ private fun PreviewMoreDialog(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.layer2)
                 .border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
         ) {
+            val caps = previewMenuCapabilities(renderer, state is PreviewState.Text)
             Text("更多", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(4.dp))
-            if (state is PreviewState.Text) {
+            if (caps.copyContent) {
                 PreviewOptionRow("复制内容", R.drawable.lucide_ic_copy, onClick = { onCopyText(); onDismiss() })
             }
-            if (renderer == FileRenderer.CODE) {
+            if (caps.copyPath) {
+                PreviewOptionRow("复制路径", R.drawable.lucide_ic_link, onClick = onCopyPath)
+            }
+            if (caps.wrap) {
                 PreviewSwitchRow("自动换行", "代码超出宽度时自动换行", wrap, onWrapChange)
             }
-            PreviewSwitchRow("自动刷新", "文件变化时重新读取预览", autoRefresh, onAutoRefreshChange)
-            if (renderer == FileRenderer.IMAGE) {
+            if (caps.autoRefresh) {
+                PreviewSwitchRow("自动刷新", "文件变化时重新读取预览", autoRefresh, onAutoRefreshChange)
+            }
+            if (caps.copyImage) {
                 PreviewOptionRow("复制图片", R.drawable.lucide_ic_copy, onClick = onCopyImage)
             }
-            PreviewOptionRow("用其他应用打开", R.drawable.lucide_ic_external_link, onClick = onOpenWith)
-            if (renderer == FileRenderer.IMAGE || renderer == FileRenderer.PDF || renderer == FileRenderer.EXCEL || renderer == FileRenderer.OFFICE) {
+            if (caps.openWith) {
+                PreviewOptionRow("用其他应用打开", R.drawable.lucide_ic_external_link, onClick = onOpenWith)
+            }
+            if (caps.download) {
                 PreviewOptionRow("下载到本机", R.drawable.lucide_ic_download, onClick = onDownload)
             }
             Spacer(Modifier.height(8.dp))
