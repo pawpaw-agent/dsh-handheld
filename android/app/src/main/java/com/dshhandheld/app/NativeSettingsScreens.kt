@@ -174,7 +174,7 @@ private data class CredentialUi(
     val masked: String = "",
 )
 
-private data class ProviderRowUi(
+internal data class ProviderRowUi(
     val provider: String,
     val displayName: String,
     val settingsNs: String,
@@ -186,6 +186,16 @@ private data class ProviderRowUi(
     val derivedKeyRef: String,
     val removable: Boolean,
 )
+
+/** 模型页提供商搜索：名称/provider id/API Key 环境变量/派生引用/设置命名空间任一包含查询（忽略大小写）。 */
+internal fun filterProviderRows(rows: List<ProviderRowUi>, query: String): List<ProviderRowUi> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return rows
+    return rows.filter { row ->
+        listOf(row.provider, row.displayName, row.apiKeyEnv.orEmpty(), row.derivedKeyRef, row.settingsNs)
+            .any { it.lowercase().contains(needle) }
+    }
+}
 
 private data class AgentPresetUi(
     val id: String,
@@ -4508,6 +4518,7 @@ private fun ModelsPage(
     onAddCatalogProvider: () -> Unit,
 ) {
     val p = LocalDshPalette.current
+    var providerQuery by remember { mutableStateOf("") }
     SettingsPage {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             SettingsPageTitle("模型")
@@ -4553,11 +4564,28 @@ private fun ModelsPage(
         val showAccount = accountRow != null && (accountSignedIn || hasAccountGroup)
         val rows = state.providers.filter { if (it.isAccount) showAccount else true }
         val credentialsKnown = state.credentialsError == null && state.credentials.isNotEmpty()
-        if (rows.isEmpty()) {
-            Text("暂无可用模型提供商。", color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp)
+        if (rows.isNotEmpty() && shouldShowSelectSearch(rows.size)) {
+            MobTextField(
+                value = providerQuery,
+                onValueChange = { providerQuery = it },
+                placeholder = "搜索提供商名称、ID 或 API Key 环境变量",
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textSize = 14,
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+        val visibleRows = filterProviderRows(rows, providerQuery)
+        if (visibleRows.isEmpty()) {
+            Text(
+                if (rows.isEmpty()) "暂无可用模型提供商。" else "没有匹配的模型提供商。",
+                color = p.textTertiary,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+            )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                rows.forEach { row ->
+                visibleRows.forEach { row ->
                     ProviderRowCard(
                         row = row,
                         credential = row.apiKeyEnv?.let { state.credentials[it] },

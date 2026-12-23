@@ -123,6 +123,11 @@
   - **UI/提交**：`CatalogProviderAddOverlay` 编辑模式新增 `clearKey` 状态与勾选项「清除已保存的 API 密钥（切回环境认证）」（说明「保存后会移除 profile 的 apiKeyEnv 并删除受管凭据。」）；勾选时禁用密钥输入与显示切换、清空已输入密钥、更新 placeholder/说明为清除提示；提交时若 `editing && clearKey`：先 `state.writeSet(row.settingsNs, row.settingsPath, catalogProviderProfileClearingKey(existing))`（失败提示「保存失败：…」），再 `credentials/unset` 到 `row.apiKeyEnv ?: derivedKeyRef`；成功回调「已清除 API 密钥并切回环境认证：…」，删除失败回调「提供商配置已保存，但删除 API 密钥失败：…；请稍后重试。」；非清除的替换/留空/添加流程保持不变。
   - **测试/验证**：`NativeCustomProviderTest` 新增 1 项（清除后 apiKeyEnv 不存在、displayName/headers/models 保留、原对象不变、null profile 返回空对象；全量 **301 项**）；全量 Android 单测、Roborazzi verify、assembleDebug、comments check、`git diff --check` 通过；既有 golden 无变化；Rust 未改；最新 APK 已安装到手机 `192.168.0.162:45421`（安装时间见 adb 输出）。
   - **限制/后续**：清除后若 Host 环境未配置对应环境变量，该提供商可能无法调用模型；profile 移除 apiKeyEnv 与 credentials/unset 非事务，删除失败时配置已保存而旧凭据可能残留（提示可重试）；单勾选+保存无二次确认；仅目录 Provider 编辑覆盖层支持，自定义 Provider 表单仍无法清除已有密钥；`credentials/unset` 在无存储凭据时的 Host 行为未 live 验证；未做 Compose/截图/真机验证。
+- **设置模型页提供商搜索（2026-12-23，feat/settings-provider-search）**：设置→模型页列出所有宣称/已声明模型提供商，提供商较多时手机只能滚动查找；此前未提供本地过滤（选择弹层搜索只服务选择器）。
+  - **纯逻辑**：`ProviderRowUi` 从 private 改为 internal，新增 `filterProviderRows(rows, query)`：忽略大小写、trim，匹配 provider id/displayName/apiKeyEnv/derivedKeyRef/settingsNs，空查询返回全部。
+  - **UI**：`NativeSettingsScreens.ModelsPage` 新增 `providerQuery` 状态；当提供商行数达到 `shouldShowSelectSearch` 阈值（6）时在错误提示后显示 `MobTextField`（placeholder「搜索提供商名称、ID 或 API Key 环境变量」）；列表与空态使用 `filterProviderRows`（空行区提示「暂无可用模型提供商。」或「没有匹配的模型提供商。」）；其余添加/删除/编辑回调不变。
+  - **测试/验证**：`NativeSelectSearchTest` 新增 1 项（空/空白查询、DeepSeek API KEY、displayName、derivedKeyRef、中文账号、大小写分组、无匹配；方法 4 / 全量 **452 项**）；全量 Android 单测、Roborazzi verify、assembleDebug、comments check（99 个 Kotlin 文件）、`git diff --check` 通过；既有 golden 无变化；Rust 未改。
+  - **限制/后续**：仅提供商级字段，不搜索模型 id/描述/凭据配置状态/凭据来源；少于 6 个提供商时不显示搜索框；切换设置页签会重置查询（SettingsScreen key 会重建页内状态）；无清除按钮/结果计数/高亮；未真机/Compose 页面测试；手机仍离线，本轮 APK 未安装。
 - **插件包列表按 listedByDefault 过滤（2026-12-23，feat/plugin-bundle-visibility）**：`listBundles` 返回的 `listedByDefault=false` 隐藏/内部目录包此前在手机插件页全部展示，未按 Web 的默认可见性隐藏。
   - **纯逻辑**：`NativePlugins.kt` 新增 `isPluginBundleVisible(bundle)`（`listedByDefault || installed || enabled`，保留 selected/profile-installed 可管理行）；`filterPluginBundles` 改为先按可见性过滤再按标题/包名/说明搜索。
   - **UI**：`NativePluginsScreen` 插件包列表与计数/空态使用过滤后的结果，隐藏包仅在已安装或已启用时出现；搜索隐藏名不再命中。
