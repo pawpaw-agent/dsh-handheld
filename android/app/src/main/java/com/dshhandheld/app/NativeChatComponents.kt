@@ -175,20 +175,30 @@ internal fun ChatImageGallery(
     modifier: Modifier = Modifier,
 ) {
     if (images.isEmpty()) return
-    var preview by remember { mutableStateOf<NativeImageRef?>(null) }
+    var previewIndex by remember { mutableStateOf<Int?>(null) }
     val tiles = images.size > 1
     FlowRow(
         modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp, if (alignEnd) Alignment.End else Alignment.Start),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        images.forEach { ref ->
-            ChatImageTile(activity, sessionId, ref, tile = tiles, onClick = { preview = ref })
+        images.forEachIndexed { index, ref ->
+            ChatImageTile(activity, sessionId, ref, tile = tiles, onClick = { previewIndex = index })
         }
     }
-    val open = preview
-    if (open != null) {
-        ChatImageLightbox(activity, sessionId, open, onDismiss = { preview = null })
+    previewIndex?.let { index ->
+        if (index in images.indices) {
+            ChatImageLightbox(
+                activity = activity,
+                sessionId = sessionId,
+                images = images,
+                index = index,
+                onIndexChange = { previewIndex = it },
+                onDismiss = { previewIndex = null },
+            )
+        } else {
+            previewIndex = null
+        }
     }
 }
 
@@ -269,6 +279,9 @@ internal fun ImageLightboxDialog(
     onSave: (() -> Unit)? = null,
     errorMessage: String? = null,
     onRetry: (() -> Unit)? = null,
+    positionLabel: String? = null,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
 ) {
     val p = LocalDshPalette.current
     val alpha = remember { Animatable(0f) }
@@ -426,6 +439,40 @@ internal fun ImageLightboxDialog(
                     }
                 }
             }
+            positionLabel?.let { label ->
+                Text(
+                    label,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp)
+                        .clip(RoundedCornerShape(12.dp)).background(Color(0x66000000)).padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+            if (onPrevious != null) {
+                MobIconButton(
+                    iconRes = R.drawable.lucide_ic_chevron_left,
+                    contentDescription = "上一张图片",
+                    onClick = onPrevious,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 8.dp),
+                    tint = Color.White,
+                    background = Color(0x66000000),
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                )
+            }
+            if (onNext != null) {
+                MobIconButton(
+                    iconRes = R.drawable.lucide_ic_chevron_right,
+                    contentDescription = "下一张图片",
+                    onClick = onNext,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
+                    tint = Color.White,
+                    background = Color(0x66000000),
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                )
+            }
             MobIconButton(
                 iconRes = R.drawable.lucide_ic_x,
                 contentDescription = "关闭图片预览",
@@ -444,9 +491,12 @@ internal fun ImageLightboxDialog(
 internal fun ChatImageLightbox(
     activity: NativeClientActivity,
     sessionId: String,
-    ref: NativeImageRef,
+    images: List<NativeImageRef>,
+    index: Int,
+    onIndexChange: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ref = images.getOrNull(index) ?: return
     var bitmap by remember(ref.attachmentJson) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var failed by remember(ref.attachmentJson) { mutableStateOf(false) }
     var reloadKey by remember(ref.attachmentJson) { mutableStateOf(0) }
@@ -462,6 +512,9 @@ internal fun ChatImageLightbox(
         loading = bitmap == null && !failed,
         errorMessage = if (failed) "图片加载失败" else null,
         onRetry = if (failed) ({ reloadKey++ }) else null,
+        positionLabel = if (images.size > 1) (index + 1).toString() + " / " + images.size.toString() else null,
+        onPrevious = if (index > 0) ({ onIndexChange(index - 1) }) else null,
+        onNext = if (index < images.lastIndex) ({ onIndexChange(index + 1) }) else null,
         onDismiss = onDismiss,
     )
 }
@@ -478,6 +531,9 @@ internal fun ShareableImageLightboxDialog(
     onDismiss: () -> Unit,
     errorMessage: String? = null,
     onRetry: (() -> Unit)? = null,
+    positionLabel: String? = null,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -502,6 +558,9 @@ internal fun ShareableImageLightboxDialog(
         onDismiss = onDismiss,
         errorMessage = errorMessage,
         onRetry = onRetry,
+        positionLabel = positionLabel,
+        onPrevious = onPrevious,
+        onNext = onNext,
         onCopy = {
             preparePng { file ->
                 val ok = NativeFileStore.copyImageToClipboard(context, file, file.name)
