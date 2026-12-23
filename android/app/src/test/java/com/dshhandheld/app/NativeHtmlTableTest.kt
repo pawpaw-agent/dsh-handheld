@@ -123,6 +123,8 @@ class NativeHtmlTableTest {
         assertEquals(HtmlVerticalAlign.Middle, htmlTableVerticalAlign("top", "top", "vertical-align: middle"))
         assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign(null, null, "color:red; vertical-align: bottom"))
         assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign("bottom", null, "vertical-align: baseline"))
+        assertEquals(HtmlVerticalAlign.Middle, htmlTableVerticalAlign(null, "bottom", null, "vertical-align: middle"))
+        assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign(null, "bottom", null, "vertical-align: baseline"))
     }
 
     @Test
@@ -143,5 +145,9 @@ class NativeHtmlTableTest {
         val styleWins = htmlTableCellBackground("background: rgb(1, 2, 3)", "#00ff00", "#0000ff", header = true)
         assertEquals(0xFF010203.toInt(), styleWins.argb)
         assertTrue(!styleWins.headerTint)
+        val fromRowStyle = htmlTableCellBackground(null, null, "#0000ff", header = false, rowStyleRaw = "background-color: #112233")
+        assertEquals(0xFF112233.toInt(), fromRowStyle.argb)
+        val cellAttrBeatsRowStyle = htmlTableCellBackground(null, "#00ff00", null, header = false, rowStyleRaw = "background-color: #112233")
+        assertEquals(0xFF00FF00.toInt(), cellAttrBeatsRowStyle.argb)
     }
 }
