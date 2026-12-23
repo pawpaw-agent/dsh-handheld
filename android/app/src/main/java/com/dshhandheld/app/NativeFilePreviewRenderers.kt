@@ -878,8 +878,10 @@ private fun HtmlBlockImage(
     val source = remember(src, ctx.cwd, ctx.home) { markdownImageSource(src, ctx.cwd, ctx.home) }
     var bitmap by remember(source, ctx.sessionId) { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember(source, ctx.sessionId) { mutableStateOf(false) }
-    LaunchedEffect(source, ctx.sessionId, ctx.activity) {
+    var reloadKey by remember(source, ctx.sessionId) { mutableStateOf(0) }
+    LaunchedEffect(source, ctx.sessionId, ctx.activity, reloadKey) {
         val activity = ctx.activity
+        failed = false
         if (activity == null || markdownImageUnsupported(source)) {
             failed = true
             return@LaunchedEffect
@@ -920,12 +922,12 @@ private fun HtmlBlockImage(
             }
         }
         failed -> Text(
-            text = "[图片无法预览" + (if (alt.isNotEmpty()) " · " + alt else "") + "]",
+            text = "[图片无法预览" + (if (alt.isNotEmpty()) " · " + alt else "") + "] · 点击重试",
             color = p.textTertiary,
             fontSize = 13.sp,
             lineHeight = 20.sp,
             fontStyle = FontStyle.Italic,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable { reloadKey++ },
         )
         else -> Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(modifier = Modifier.size(20.dp), color = p.accent, strokeWidth = 2.dp)

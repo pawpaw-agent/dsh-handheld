@@ -140,7 +140,7 @@ internal fun markdownImageUnsupported(source: String): Boolean =
 internal fun markdownImageAltText(token: MarkdownImageToken): String = token.alt.ifBlank { token.destination }
 
 @Composable
-private fun MarkdownImageAlt(text: String, compact: Boolean, modifier: Modifier = Modifier) {
+private fun MarkdownImageAlt(text: String, compact: Boolean, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     val p = LocalDshPalette.current
     Text(
         text = text,
@@ -148,7 +148,7 @@ private fun MarkdownImageAlt(text: String, compact: Boolean, modifier: Modifier 
         fontSize = if (compact) 13.sp else 14.sp,
         lineHeight = if (compact) 20.sp else 24.sp,
         fontStyle = FontStyle.Italic,
-        modifier = modifier,
+        modifier = if (onClick != null) modifier.clickable(onClick = onClick) else modifier,
     )
 }
 
@@ -209,7 +209,9 @@ private fun MarkdownImageItem(
     }
     val loaded = remember(source, context.sessionId) { mutableStateOf<ImageBitmap?>(null) }
     val failed = remember(source, context.sessionId) { mutableStateOf(false) }
-    LaunchedEffect(source, context.sessionId, activity) {
+    var reloadKey by remember(source, context.sessionId) { mutableStateOf(0) }
+    LaunchedEffect(source, context.sessionId, activity, reloadKey) {
+        failed.value = false
         val bitmap = withContext(Dispatchers.IO) {
             runCatching { activity.loadMarkdownImage(context.sessionId, source) }.getOrNull()
         }
@@ -218,7 +220,7 @@ private fun MarkdownImageItem(
     val image = loaded.value
     if (image == null) {
         if (failed.value) {
-            MarkdownImageAlt("图片无法预览 · " + markdownImageAltText(token), compact)
+            MarkdownImageAlt("图片无法预览 · " + markdownImageAltText(token) + " · 点击重试", compact, onClick = { reloadKey++ })
         }
         return
     }
