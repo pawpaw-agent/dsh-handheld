@@ -153,3 +153,17 @@ internal fun htmlTableCellPadding(styleRaw: String?): HtmlTableCellPadding {
         leftDp = style.paddingLeftDp ?: 8f,
     )
 }
+
+internal data class HtmlTableCellBorder(
+    val widthDp: Float = 0.5f,
+    val colorArgb: Int? = null,
+)
+
+/** 表格单元格边框：取 inline style 的 border 宽度/颜色，未设置回退默认 0.5dp 网格线颜色。 */
+internal fun htmlTableCellBorder(styleRaw: String?): HtmlTableCellBorder {
+    val style = parseHtmlStyleAttribute(styleRaw)
+    return HtmlTableCellBorder(
+        widthDp = style.borderWidthDp ?: 0.5f,
+        colorArgb = style.borderColor,
+    )
+}

@@ -186,4 +186,35 @@ class NativeHtmlTableTest {
         assertEquals(4f, cell.bottomDp, 0.01f)
         assertEquals(10f, cell.leftDp, 0.01f)
     }
+
+    @Test
+    fun parsesTableCellBorders() {
+        val shorthand = parseHtmlStyleAttribute("border: 1px solid #ff0000")
+        assertEquals(1f, shorthand.borderWidthDp!!, 0.01f)
+        assertEquals(0xFFFF0000.toInt(), shorthand.borderColor)
+        val colored = parseHtmlStyleAttribute("border: 2px dashed rgb(1, 2, 3)")
+        assertEquals(2f, colored.borderWidthDp!!, 0.01f)
+        assertEquals(0xFF010203.toInt(), colored.borderColor)
+        val noBorder = parseHtmlStyleAttribute("border: none #00ff00")
+        assertEquals(0f, noBorder.borderWidthDp!!, 0.01f)
+        assertEquals(0xFF00FF00.toInt(), noBorder.borderColor)
+        assertEquals(0f, parseHtmlStyleAttribute("border-style: hidden").borderWidthDp!!, 0.01f)
+        assertEquals(2f, parseHtmlStyleAttribute("border-width: 2px").borderWidthDp!!, 0.01f)
+        assertEquals(0xFF00FF00.toInt(), parseHtmlStyleAttribute("border-color: #00ff00").borderColor)
+        assertEquals(4f, parseHtmlStyleAttribute("border: thick solid").borderWidthDp!!, 0.01f)
+        assertEquals(8f, parseHtmlStyleAttribute("border: 100px solid").borderWidthDp!!, 0.01f)
+        assertEquals(0f, parseHtmlStyleAttribute("border: 0").borderWidthDp!!, 0.01f)
+        val bad = parseHtmlStyleAttribute("border: 10% solid")
+        assertNull(bad.borderWidthDp)
+        assertNull(bad.borderColor)
+        val defaults = htmlTableCellBorder(null)
+        assertEquals(0.5f, defaults.widthDp, 0.01f)
+        assertNull(defaults.colorArgb)
+        val cell = htmlTableCellBorder("border: 1px solid #ff0000")
+        assertEquals(1f, cell.widthDp, 0.01f)
+        assertEquals(0xFFFF0000.toInt(), cell.colorArgb)
+        val merged = mergeHtmlInlineStyle(parseHtmlStyleAttribute("border-color: red; border-width: 1px"), parseHtmlStyleAttribute("border: 2px solid #00ff00"))
+        assertEquals(2f, merged.borderWidthDp!!, 0.01f)
+        assertEquals(0xFF00FF00.toInt(), merged.borderColor)
+    }
 }
