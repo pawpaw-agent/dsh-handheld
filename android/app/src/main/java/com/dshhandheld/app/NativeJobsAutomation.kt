@@ -3963,6 +3963,8 @@ private fun AutoTaskDetail(
 @Composable
 private fun AutoHistoryCard(record: NativeScheduleHistoryRecord, nowMillis: Long, onOpenSession: (String) -> Unit) {
     val p = LocalDshPalette.current
+    val context = LocalContext.current
+    var promptCopied by remember(record) { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.layer2)
             .border(1.dp, p.borderL2, RoundedCornerShape(16.dp)).padding(14.dp),
@@ -3992,23 +3994,43 @@ private fun AutoHistoryCard(record: NativeScheduleHistoryRecord, nowMillis: Long
             var promptExpanded by remember(record) { mutableStateOf(false) }
             val canExpand = scheduleHistoryPromptCanExpand(record.prompt)
             Spacer(Modifier.height(8.dp))
-            Text(
-                record.prompt,
-                color = p.textSecondary,
-                fontSize = 13.sp,
-                lineHeight = 20.sp,
-                maxLines = if (promptExpanded) Int.MAX_VALUE else 3,
-                overflow = if (promptExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-            )
-            if (canExpand) {
+            SelectionContainer {
                 Text(
-                    if (promptExpanded) "收起" else "展开",
+                    record.prompt,
+                    color = p.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    maxLines = if (promptExpanded) Int.MAX_VALUE else 3,
+                    overflow = if (promptExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (canExpand) {
+                    Text(
+                        if (promptExpanded) "收起" else "展开",
+                        color = p.accent,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 2.dp).clip(RoundedCornerShape(6.dp))
+                            .clickable { promptExpanded = !promptExpanded }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+                Text(
+                    if (promptCopied) "已复制" else "复制提示词",
                     color = p.accent,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(top = 2.dp).clip(RoundedCornerShape(6.dp))
-                        .clickable { promptExpanded = !promptExpanded }
+                        .clickable {
+                            val copied = runCatching {
+                                val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                manager.setPrimaryClip(ClipData.newPlainText("自动化任务提示词", record.prompt))
+                            }.isSuccess
+                            if (copied) promptCopied = true
+                        }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
             }
