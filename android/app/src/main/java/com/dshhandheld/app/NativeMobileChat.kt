@@ -2927,19 +2927,56 @@ private fun ToolAskQuestionCard(
                 val lines = paired?.get(question.id) ?: answer?.let { item ->
                     buildList { addAll(item.selected); if (item.custom.isNotBlank()) add(item.custom) }
                 }.orEmpty()
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(question.question, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
-                    if (lines.isEmpty()) {
-                        Text("未回答", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
-                    } else {
-                        Text(lines.joinToString("\n"), color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
-                    }
-                }
+                AskQuestionHistoryItem(question, lines)
             }
         }
         if (isError && result.isNotBlank() && errorState == null && !state.closed) {
             Spacer(Modifier.height(6.dp))
             Text(result.take(2000), color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+
+@Composable
+private fun AskQuestionHistoryItem(question: AskQuestionToolQuestion, lines: List<String>) {
+    val p = LocalDshPalette.current
+    var detailExpanded by remember(question.id, question.detail) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (question.header.isNotBlank()) {
+            Text(question.header, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+        }
+        Text(question.question, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+        if (lines.isEmpty()) {
+            Text("未回答", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+        } else {
+            Text(lines.joinToString("\n"), color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
+        }
+        if (question.detail.isNotBlank()) {
+            val planReview = question.detail.trimStart().startsWith("#") || question.detail.contains("##")
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                    .clickable { detailExpanded = !detailExpanded }.padding(horizontal = 2.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (planReview) "计划内容" else "详细说明",
+                    color = p.textSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(if (detailExpanded) "收起" else "展开全文", color = p.accent, fontSize = 11.5.sp)
+            }
+            if (detailExpanded) {
+                Box(
+                    Modifier.fillMaxWidth().heightIn(max = 180.dp).clip(RoundedCornerShape(10.dp))
+                        .background(p.bgBase).border(1.dp, p.borderL2, RoundedCornerShape(10.dp))
+                        .verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    MobileMarkdown(question.detail, imageContext = null)
+                }
+            }
         }
     }
 }

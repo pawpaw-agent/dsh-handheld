@@ -9,7 +9,16 @@ import org.json.JSONObject
  * - 结果 JSON = {answers:[{id, selected:[string], custom?:string}]}；selected 必须是字符串数组。
  * - 已回答数量 = selected 非空或 custom 非空的答案数。
  */
-internal data class AskQuestionToolQuestion(val id: String, val question: String)
+internal data class AskQuestionToolOption(val label: String, val description: String = "")
+
+internal data class AskQuestionToolQuestion(
+    val id: String,
+    val question: String,
+    val header: String = "",
+    val detail: String = "",
+    val multiSelect: Boolean = false,
+    val options: List<AskQuestionToolOption> = emptyList(),
+)
 
 internal data class AskQuestionToolAnswer(val id: String, val selected: List<String>, val custom: String)
 
@@ -25,7 +34,19 @@ internal fun parseAskQuestionArgs(argsJson: String): List<AskQuestionToolQuestio
         val id = item.optString("id")
         val question = item.optString("question")
         if (id.isBlank() || !ids.add(id)) return null
-        out += AskQuestionToolQuestion(id, question)
+        val header = item.optString("header").trim()
+        val detail = item.optString("detail").trim()
+        val multiSelect = item.optBoolean("multiSelect", false)
+        val options = ArrayList<AskQuestionToolOption>()
+        item.optJSONArray("options")?.let { array ->
+            for (j in 0 until array.length()) {
+                val option = array.optJSONObject(j) ?: continue
+                val label = option.optString("label").trim()
+                if (label.isEmpty()) continue
+                options += AskQuestionToolOption(label, option.optString("description").trim())
+            }
+        }
+        out += AskQuestionToolQuestion(id, question, header, detail, multiSelect, options)
     }
     return out
 }
