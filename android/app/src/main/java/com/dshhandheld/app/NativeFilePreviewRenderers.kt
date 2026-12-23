@@ -805,7 +805,8 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                 else -> 1
             }
             el.children().forEach { li ->
-                if (li.hasAttr("hidden") || parseHtmlStyleAttribute(li.attr("style")).hidden) return@forEach
+                val liStyle = parseHtmlStyleAttribute(li.attr("style"))
+                if (li.hasAttr("hidden") || liStyle.hidden) return@forEach
                 val images = li.select("img")
                 val withoutImages = if (images.isNotEmpty()) li.clone().also { clone -> clone.select("img").remove() } else li
                 val marker = if (ordered) {
@@ -816,20 +817,22 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                 } else {
                     "•"
                 }
-                Row(Modifier.fillMaxWidth()) {
-                    Text(
-                        text = marker,
-                        color = p.textTertiary,
-                        fontSize = 14.sp,
-                        lineHeight = 23.sp,
-                        modifier = Modifier.width(22.dp),
-                    )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (withoutImages.text().isNotBlank()) {
-                            Text(htmlInlineAnnotated(withoutImages, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
-                        }
-                        images.forEach { image ->
-                            HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
+                HtmlBlockStyledBox(liStyle) {
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(
+                            text = marker,
+                            color = p.textTertiary,
+                            fontSize = 14.sp,
+                            lineHeight = 23.sp,
+                            modifier = Modifier.width(22.dp),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (withoutImages.text().isNotBlank()) {
+                                Text(htmlInlineAnnotated(withoutImages, p, onOpenUrl), color = p.textPrimary, fontSize = 14.sp, lineHeight = 23.sp, modifier = Modifier.fillMaxWidth())
+                            }
+                            images.forEach { image ->
+                                HtmlBlockImage(image, imageContext, linkUrl = htmlAnchorHref(image), onOpenUrl = onOpenUrl)
+                            }
                         }
                     }
                 }
