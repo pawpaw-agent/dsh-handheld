@@ -1206,11 +1206,13 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         if (caption != null && caption.text().isNotBlank() && !captionAtBottom) {
             HtmlTableCaptionBlock(caption = caption, atBottom = false, onOpenUrl = onOpenUrl)
         }
-        Box(Modifier.fillMaxWidth().horizontalScroll(horizontal)) {
-            Box(
-                Modifier.width(150.dp * layout.colCount).clip(RoundedCornerShape(10.dp))
-                    .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)),
-            ) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val tableWidthDp = htmlTableWidthDp(layout.colCount, maxWidth.value)
+            Box(Modifier.fillMaxWidth().horizontalScroll(horizontal)) {
+                Box(
+                    Modifier.width(tableWidthDp.dp).clip(RoundedCornerShape(10.dp))
+                        .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)),
+                ) {
                 // 自定义 Layout：按布局 placement 绝对定位单元格，并将 rowspan 单元格实测高度分摊到所跨逻辑行，
                 // 使跨行单元格的边框/背景/内容真正贯穿多行（对齐浏览器 rowspan 拉伸语义）。
                 Layout(
@@ -1284,7 +1286,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                         }
                     },
                 ) { measurables, constraints ->
-                    val cellWidth = with(density) { 150.dp.toPx() }
+                    val cellWidth = with(density) { (tableWidthDp / layout.colCount.coerceAtLeast(1)).dp.toPx() }
                     val totalWidth = (cellWidth * layout.colCount).roundToInt()
                     val width = if (constraints.hasBoundedWidth) {
                         totalWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
@@ -1338,6 +1340,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                         }
                     }
                 }
+            }
             }
         }
         if (caption != null && caption.text().isNotBlank() && captionAtBottom) {
