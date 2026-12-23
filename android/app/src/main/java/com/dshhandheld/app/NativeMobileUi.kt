@@ -7,9 +7,11 @@ import android.net.Uri
 import android.speech.RecognizerIntent
 import android.provider.OpenableColumns
 import android.util.Base64
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -1179,7 +1181,7 @@ private fun MobileHeroScreen(
     var sharedHandledId by remember { mutableStateOf<Long?>(null) }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val (pickImage, pickFile) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { img -> pickedImage = img }, onFile = { file -> pickedFile = file })
+    val (pickImage, pickFile, takePhoto) = rememberMobileAttachmentPickers(activity, scope, onError = { error = it }, onImage = { img -> pickedImage = img }, onFile = { file -> pickedFile = file })
     LaunchedEffect(sharedDraft?.id) {
         val request = sharedDraft ?: return@LaunchedEffect
         if (sharedHandledId == request.id) return@LaunchedEffect
@@ -1293,6 +1295,7 @@ private fun MobileHeroScreen(
                 pickedFile = pickedFile,
                 onPickImage = pickImage,
                 onPickFile = pickFile,
+                onTakePhoto = takePhoto,
                 onClearImage = { pickedImage = null },
                 onClearFile = { pickedFile = null },
                 onPasteImage = { pickedImage = it },
@@ -1408,6 +1411,7 @@ internal fun MobileComposer(
     pickedFile: NativePickedFile?,
     onPickImage: () -> Unit,
     onPickFile: () -> Unit,
+    onTakePhoto: (() -> Unit)? = null,
     onClearImage: () -> Unit,
     onClearFile: () -> Unit,
     onPasteImage: ((NativePickedImage) -> Unit)? = null,
@@ -1525,6 +1529,9 @@ internal fun MobileComposer(
                         Text("添加", color = p.textTertiary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
                     }
                     AttachMenuItem(R.drawable.lucide_ic_image, "添加图片", "从相册选择图片发送") { attachMenu = false; onPickImage() }
+                    if (onTakePhoto != null) {
+                        AttachMenuItem(R.drawable.lucide_ic_camera, "拍照", "使用相机拍摄图片发送") { attachMenu = false; onTakePhoto() }
+                    }
                     if (onPasteImage != null) {
                         AttachMenuItem(R.drawable.lucide_ic_copy, "粘贴图片", "从剪贴板读取图片发送") {
                             attachMenu = false
@@ -1601,8 +1608,32 @@ internal fun rememberMobileAttachmentPickers(
     onError: (String) -> Unit,
     onImage: (NativePickedImage) -> Unit,
     onFile: (NativePickedFile) -> Unit,
-): Pair<() -> Unit, () -> Unit> {
+): Triple<() -> Unit, () -> Unit, () -> Unit> {
     val context = LocalContext.current
+    val photoFile = remember { mutableStateOf<File?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val file = photoFile.value
+        photoFile.value = null
+        if (!ok || file == null) {
+            runCatching { file?.delete() }
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            try {
+                val picked = withContext(Dispatchers.IO) {
+                    try {
+                        if (file.length() > 4 * 1024 * 1024) throw IllegalArgumentException("图片超过 4MB 上限")
+                        val bytes = file.readBytes()
+                        if (bytes.isEmpty()) throw IllegalStateException("拍照结果为空")
+                        NativePickedImage("image/jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP), cameraPhotoName(System.currentTimeMillis()))
+                    } finally {
+                        runCatching { file.delete() }
+                    }
+                }
+                onImage(picked)
+            } catch (ce: CancellationException) { throw ce } catch (t: Throwable) { onError("拍照失败：${t.message ?: t.javaClass.simpleName}") }
+        }
+    }
     val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             scope.launch {
@@ -1639,7 +1670,24 @@ internal fun rememberMobileAttachmentPickers(
             }
         }
     }
-    return { imageLauncher.launch("image/*") } to { fileLauncher.launch("*/*") }
+    return Triple(
+        { imageLauncher.launch("image/*") },
+        { fileLauncher.launch("*/*") },
+        {
+            try {
+                val file = File(context.cacheDir, "shared/camera_" + System.currentTimeMillis() + ".jpg")
+                file.parentFile?.mkdirs()
+                file.createNewFile()
+                photoFile.value = file
+                val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+                cameraLauncher.launch(uri)
+            } catch (t: Throwable) {
+                runCatching { photoFile.value?.delete() }
+                photoFile.value = null
+                onError("启动相机失败：${t.message ?: t.javaClass.simpleName}")
+            }
+        },
+    )
 }
 
 /** 系统语音识别（RecognizerIntent）：结果追加进当前草稿，取消/空白/无识别服务走 onError。 */

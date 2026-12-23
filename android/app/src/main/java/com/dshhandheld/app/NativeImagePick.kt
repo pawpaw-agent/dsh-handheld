@@ -16,6 +16,9 @@ internal fun pickedImageExtension(mime: String): String = when (mime) {
     else -> mime.substringAfter('/', "bin").take(5)
 }
 
+/** 相机拍照临时文件名：毫秒时间戳兜底，避免依赖相机应用返回名称。 */
+internal fun cameraPhotoName(timestamp: Long): String = "photo_" + timestamp + ".jpg"
+
 /** 文件选择器常返回纯数字 media id 作为 displayName；这类与空白名回退 fallback.ext，否则保留原名（截断 100 字符）。 */
 internal fun pickedImageFileName(rawName: String?, mime: String, fallback: String = "image"): String {
     val ext = pickedImageExtension(mime)
