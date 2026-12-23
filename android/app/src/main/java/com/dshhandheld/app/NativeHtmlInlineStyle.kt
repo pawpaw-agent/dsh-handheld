@@ -26,6 +26,8 @@ internal data class HtmlInlineStyle(
     val verticalAlign: String? = null,
     /** 表格 caption-side："top" / "bottom"。 */
     val captionSide: String? = null,
+    /** 列表项符号："disc" / "circle" / "square" / "none"（当前用于无序列表）。 */
+    val listStyleType: String? = null,
     /** CSS padding（px/pt/sp→dp 值，0..48；仅表格单元格使用；未设字段走默认 8/6dp）。 */
     val paddingTopDp: Float? = null,
     val paddingRightDp: Float? = null,
@@ -78,6 +80,7 @@ internal fun mergeHtmlInlineStyle(base: HtmlInlineStyle, overlay: HtmlInlineStyl
         align = overlay.align ?: base.align,
         verticalAlign = overlay.verticalAlign ?: base.verticalAlign,
         captionSide = overlay.captionSide ?: base.captionSide,
+        listStyleType = overlay.listStyleType ?: base.listStyleType,
         paddingTopDp = overlay.paddingTopDp ?: base.paddingTopDp,
         paddingRightDp = overlay.paddingRightDp ?: base.paddingRightDp,
         paddingBottomDp = overlay.paddingBottomDp ?: base.paddingBottomDp,
@@ -569,6 +572,9 @@ internal fun parseHtmlStyleAttribute(raw: String?): HtmlInlineStyle {
             }
             "caption-side" -> when (value) {
                 "top", "bottom" -> style = style.copy(captionSide = value)
+            }
+            "list-style-type" -> when (value) {
+                "disc", "circle", "square", "none" -> style = style.copy(listStyleType = value)
             }
             "padding" -> {
                 val parsed = parseCssPaddingShorthand(value)

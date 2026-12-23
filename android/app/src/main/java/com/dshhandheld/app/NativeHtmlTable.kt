@@ -236,6 +236,14 @@ internal fun htmlTableWidthDp(columnCount: Int, viewportWidthDp: Float, preferre
 internal fun htmlTableCellWidthDp(columnCount: Int, viewportWidthDp: Float, preferredCellDp: Float = 150f): Float =
     htmlTableWidthDp(columnCount, viewportWidthDp, preferredCellDp) / columnCount.coerceAtLeast(1)
 
+/** 无序列表符号：disc/circle/square/none，缺省/非法回退实心圆点。 */
+internal fun htmlListBullet(styleType: String?): String = when (styleType?.trim()?.lowercase()) {
+    "circle" -> "◦"
+    "square" -> "▪"
+    "none" -> ""
+    else -> "•"
+}
+
 /** HTML <ol start="N">：缺省/非法值回退 1，限制在 1..1000000 防止异常超大行号。 */
 internal fun htmlOrderedListStart(raw: String?): Int =
     raw?.trim()?.toIntOrNull()?.coerceIn(1, 1_000_000) ?: 1

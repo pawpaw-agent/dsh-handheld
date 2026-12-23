@@ -799,6 +799,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
             HtmlBlockStyledBox(listStyle) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val ordered = el.tagName().equals("ol", ignoreCase = true)
+                    val listBulletType = listStyle.listStyleType
             val reversed = ordered && el.hasAttr("reversed")
             val visibleCount = el.children().count { !it.hasAttr("hidden") && !parseHtmlStyleAttribute(it.attr("style")).hidden }
             var listNumber = when {
@@ -818,7 +819,7 @@ private fun HtmlBlock(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                     listNumber = if (reversed) maxOf(-1_000_000, listNumber - 1) else minOf(1_000_000, listNumber + 1)
                     shown.toString() + "."
                 } else {
-                    "•"
+                    htmlListBullet(liStyle.listStyleType ?: listBulletType)
                 }
                 HtmlBlockStyledBox(liStyle) {
                     Row(Modifier.fillMaxWidth()) {
