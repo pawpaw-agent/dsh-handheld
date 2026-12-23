@@ -174,4 +174,20 @@ class NativeFilePreviewModelTest {
         assertEquals(FileRenderer.TEXT, previewFindRenderer(FileRenderer.MARKDOWN))
         assertEquals(FileRenderer.TEXT, previewFindRenderer(FileRenderer.SVG))
     }
+
+    @Test
+    fun buildsCodePreviewLineNumbers() {
+        assertEquals(0, previewCodeLineCount(""))
+        assertEquals(1, previewCodeLineDigits(""))
+        assertEquals("", previewCodeLineNumbers(""))
+        assertEquals(1, previewCodeLineCount("a"))
+        assertEquals(2, previewCodeLineCount("a\n"))
+        assertEquals(2, previewCodeLineCount("a\nb"))
+        assertEquals("1\n2", previewCodeLineNumbers("a\nb"))
+        assertEquals(3, previewCodeLineCount("a\n\n"))
+        assertEquals("1\n2\n3", previewCodeLineNumbers("a\n\n"))
+        val hundred = (1..99).joinToString("\n") + "\n"
+        assertEquals(3, previewCodeLineDigits(hundred))
+        assertEquals(1, previewCodeLineDigits("a\nb"))
+    }
 }
