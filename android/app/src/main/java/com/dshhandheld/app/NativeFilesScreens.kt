@@ -2537,7 +2537,10 @@ private fun decodeImageFile(file: File, maxDimension: Int = MAX_IMAGE_DIMENSION)
         var sample = 1
         while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) sample *= 2
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        BitmapFactory.decodeFile(file.absolutePath, options)
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
+        val oriented = applyExifOrientation(decoded, exifOrientationFromFile(file))
+        if (oriented !== decoded) decoded.recycle()
+        oriented
     } catch (t: Throwable) {
         null
     }

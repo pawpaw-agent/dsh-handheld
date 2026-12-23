@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -39,10 +40,8 @@ internal fun readCameraPhoto(file: File): ByteArray {
     val sample = cameraImageSampleSize(bounds.outWidth, bounds.outHeight, MAX_CAMERA_IMAGE_SIDE)
     val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
         ?: throw IllegalArgumentException("无法解码拍照结果")
-    val orientation = runCatching {
-        ExifInterface(file.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-    val oriented = applyCameraOrientation(decoded, orientation)
+    val orientation = exifOrientationFromFile(file)
+    val oriented = applyExifOrientation(decoded, orientation)
     if (oriented !== decoded) decoded.recycle()
     var maxSide = MAX_CAMERA_IMAGE_SIDE
     var quality = 86
@@ -63,7 +62,24 @@ internal fun readCameraPhoto(file: File): ByteArray {
     throw IllegalArgumentException("图片压缩后仍超过 4MB 上限")
 }
 
-private fun applyCameraOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+/** 读取文件 EXIF 方向；读取失败或缺失返回 ORIENTATION_NORMAL。 */
+internal fun exifOrientationFromFile(file: File): Int = runCatching {
+    ExifInterface(file.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+}.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+/** 读取字节流 EXIF 方向（聊天附件/远程 Markdown 图片）；读取失败返回 ORIENTATION_NORMAL。 */
+internal fun exifOrientationFromBytes(bytes: ByteArray): Int = runCatching {
+    ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+}.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+/** EXIF 方向是否交换宽高（90/270 度旋转与转置）；纯逻辑便于单测。 */
+internal fun exifOrientationSwapsDimensions(orientation: Int): Boolean = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+    orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+    orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+    orientation == ExifInterface.ORIENTATION_TRANSVERSE
+
+/** 按 EXIF 方向旋转/翻转 Bitmap；无方向直接返回原对象。 */
+internal fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
     val matrix = Matrix()
     when (orientation) {
         ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
@@ -77,4 +93,20 @@ private fun applyCameraOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
     }
     val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     return if (rotated === bitmap) bitmap else rotated
+}
+
+/** 从字节解码 Bitmap 并应用 EXIF 方向（调用方负责保留原 Bitmap 或使用返回值）。 */
+internal fun decodeBitmapBytesWithExif(bytes: ByteArray): Bitmap? {
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+    val oriented = applyExifOrientation(decoded, exifOrientationFromBytes(bytes))
+    if (oriented !== decoded) decoded.recycle()
+    return oriented
+}
+
+/** 从文件解码 Bitmap 并应用 EXIF 方向。 */
+internal fun decodeBitmapFileWithExif(file: File): Bitmap? {
+    val decoded = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+    val oriented = applyExifOrientation(decoded, exifOrientationFromFile(file))
+    if (oriented !== decoded) decoded.recycle()
+    return oriented
 }
