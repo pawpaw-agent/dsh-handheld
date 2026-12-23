@@ -340,6 +340,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     var drawerOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var automationOpen by remember { mutableStateOf(false) }
+    var pluginsOpen by remember { mutableStateOf(false) }
     var jobsOpen by remember { mutableStateOf(false) }
     var rightTab by remember { mutableStateOf<MobileRightTab?>(null) }
     var lastRightTab by remember { mutableStateOf<MobileRightTab?>(null) }
@@ -571,6 +572,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
             drawerOpen = false
             settingsOpen = false
             automationOpen = false
+            pluginsOpen = false
             jobsOpen = false
             rightTab = null
             picker = null
@@ -645,10 +647,11 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
         }
     }
 
-    BackHandler(enabled = settingsOpen || automationOpen || jobsOpen || rightTab != null || drawerOpen || selectedSession != null) {
+    BackHandler(enabled = settingsOpen || automationOpen || pluginsOpen || jobsOpen || rightTab != null || drawerOpen || selectedSession != null) {
         when {
             settingsOpen -> { settingsOpen = false; refresh() }
             automationOpen -> automationOpen = false
+            pluginsOpen -> { pluginsOpen = false; refresh() }
             jobsOpen -> jobsOpen = false
             rightTab != null -> rightTab = null
             drawerOpen -> drawerOpen = false
@@ -676,6 +679,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                 settingsOpen = false
                 refresh()
             }
+            pluginsOpen -> NativePluginsScreen(activity, onClose = { pluginsOpen = false; refresh() })
             automationOpen -> NativeAutomationScreen(activity, onClose = { automationOpen = false; refresh() }, onOpenSession = { sid ->
                 scope.launch {
                     val loaded = withContext(Dispatchers.IO) { runCatching { activity.loadSessions() }.getOrDefault(emptyList()) }
@@ -842,6 +846,7 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
                             onNewChat = { drawerOpen = false; selectedSession = null; rightTab = null },
                             onOpenSession = { item -> selectSession(item) },
                             onOpenAutomation = { drawerOpen = false; automationOpen = true },
+                            onOpenPlugins = { drawerOpen = false; pluginsOpen = true },
                             onOpenSettings = { drawerOpen = false; settingsOpen = true },
                             onSessionsChanged = { refresh() },
                             unreadIds = sessionUnreadIds(sessionReadStates),

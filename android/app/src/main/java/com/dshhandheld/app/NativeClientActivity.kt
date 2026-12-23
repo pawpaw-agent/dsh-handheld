@@ -218,6 +218,13 @@ class NativeClientActivity : ComponentActivity() {
     /** 一元 Remote 调用；argsJson 必须是 JSON object；返回 `result.value` JSON。401/403 自动换票重试一次。 */
     fun rpcRaw(method: String, argsJson: String): String = authed { it.rpc(method, argsJson) }
 
+    /** 原生插件页：读取当前 Loader 插件行（只读 + 启停能力）。 */
+    fun listPlugins(): String = rpcEnvelopeRaw("pluginManager/listPlugins", "{}")
+
+    /** 原生插件页：启停一个可寻址插件行；返回 ChangeResult envelope。 */
+    fun setPluginEnabled(entryId: String, enabled: Boolean): String =
+        rpcEnvelopeRaw("pluginManager/setPluginEnabled", JSONObject().put("id", entryId).put("enabled", enabled).toString())
+
     /** 同 [rpcRaw]，但返回完整 `result` object（可读取 `ok:false,error.details`，如归档活动检查）。 */
     fun rpcEnvelopeRaw(method: String, argsJson: String): String = authed { it.rpcEnvelope(method, argsJson) }
 
