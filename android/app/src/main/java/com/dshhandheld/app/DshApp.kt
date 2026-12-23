@@ -221,6 +221,18 @@ class DshApp : Application() {
         _openSessionRequest.compareAndSet(sessionId, null)
     }
 
+    /** Launcher 快捷方式「新建会话」请求（MainActivity 写入，原生页消费后清空）。 */
+    private val _newConversationRequest = MutableStateFlow<Long?>(null)
+    internal val newConversationRequest: StateFlow<Long?> = _newConversationRequest.asStateFlow()
+
+    fun requestNewConversation() {
+        _newConversationRequest.value = System.nanoTime()
+    }
+
+    fun clearNewConversationRequest(id: Long) {
+        if (_newConversationRequest.value == id) _newConversationRequest.value = null
+    }
+
     /** 系统分享进入的草稿内容（MainActivity 写入，原生首页消费后清空）。 */
     private val _sharedDraftRequest = MutableStateFlow<SharedDraftRequest?>(null)
     internal val sharedDraftRequest: StateFlow<SharedDraftRequest?> = _sharedDraftRequest.asStateFlow()

@@ -81,8 +81,9 @@ class MainActivity : ComponentActivity() {
         )
         handleNotificationIntent(intent)
         val hadShare = handleShareIntent(intent)
+        val hadNewChat = handleNewChatIntent(intent)
         controller.start()
-        if (hadShare && (application as? DshApp)?.liveTunnel() != null) openWorkspace()
+        if ((hadShare || hadNewChat) && (application as? DshApp)?.liveTunnel() != null) openWorkspace()
     }
 
     private fun openWorkspace() {
@@ -103,10 +104,19 @@ class MainActivity : ComponentActivity() {
         val hadSession = intent.getStringExtra(Notifier.EXTRA_SESSION_ID).orEmpty().isNotBlank()
         handleNotificationIntent(intent)
         val hadShare = handleShareIntent(intent)
-        if (!hadSession && !hadShare) return
+        val hadNewChat = handleNewChatIntent(intent)
+        if (!hadSession && !hadShare && !hadNewChat) return
         // 隧道仍活着就直接回到原生页；隧道已断开时停留在连接屏（待重新连接成功后
-        // finishConnected 会打开原生页，期间打开的会话 id/分享草稿留在 DshApp 等待消费）。
+        // finishConnected 会打开原生页，期间打开的会话 id/分享草稿/新会话请求留在 DshApp 等待消费）。
         if ((application as? DshApp)?.liveTunnel() != null) openWorkspace()
+    }
+
+    /** Launcher 快捷方式「新建会话」：写入 DshApp 后清 action 防止重建重放。 */
+    private fun handleNewChatIntent(intent: Intent?): Boolean {
+        if (intent == null || !isNewChatAction(intent.action)) return false
+        (application as? DshApp)?.requestNewConversation()
+        intent.action = Intent.ACTION_MAIN
+        return true
     }
 
     /** 接收其他应用的 ACTION_SEND 文本/图片或 PROCESS_TEXT 文本，暂存为原生首页草稿；清除 extra 防止重建重放。 */
