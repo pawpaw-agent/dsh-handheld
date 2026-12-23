@@ -3730,10 +3730,14 @@ private fun ChatAssistantRow(
             val hasCustomHandler = (mentionPaths.isNotEmpty() && onOpenMention != null) || onOpenSessionRef != null
             if (hasCustomHandler) {
                 CompositionLocalProvider(LocalUriHandler provides mentionHandler) {
-                    MobileMarkdown(displayText, imageContext = imageContext, streaming = streaming)
+                    SelectionContainer {
+                        MobileMarkdown(displayText, imageContext = imageContext, streaming = streaming)
+                    }
                 }
             } else {
-                MobileMarkdown(displayText, imageContext = imageContext, streaming = streaming)
+                SelectionContainer {
+                    MobileMarkdown(displayText, imageContext = imageContext, streaming = streaming)
+                }
             }
         }
         if (row.images.isNotEmpty()) {
