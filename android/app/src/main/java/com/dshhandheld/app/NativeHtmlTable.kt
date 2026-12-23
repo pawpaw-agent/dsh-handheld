@@ -97,10 +97,16 @@ internal fun htmlTableSpanHeight(rowHeights: List<Int>, row: Int, rowSpan: Int):
 internal enum class HtmlVerticalAlign { Top, Middle, Bottom }
 
 /** 解析 td/th/tr 的 HTML valign（cell 优先，其次 tr 继承；invalid/缺省为 top；baseline 按 top 处理）。 */
-internal fun htmlTableVerticalAlign(cellRaw: String?, rowRaw: String?, styleRaw: String? = null): HtmlVerticalAlign {
-    val styleValue = parseHtmlStyleAttribute(styleRaw).verticalAlign.orEmpty()
-    val attrValue = cellRaw?.trim()?.takeIf { it.isNotEmpty() } ?: rowRaw?.trim().orEmpty()
-    val raw = styleValue.ifEmpty { attrValue }
+internal fun htmlTableVerticalAlign(
+    cellRaw: String?,
+    rowRaw: String?,
+    styleRaw: String? = null,
+    rowStyleRaw: String? = null,
+): HtmlVerticalAlign {
+    val raw = parseHtmlStyleAttribute(styleRaw).verticalAlign.orEmpty()
+        .ifEmpty { cellRaw?.trim().orEmpty() }
+        .ifEmpty { parseHtmlStyleAttribute(rowStyleRaw).verticalAlign.orEmpty() }
+        .ifEmpty { rowRaw?.trim().orEmpty() }
     return when (raw.lowercase()) {
         "middle", "center" -> HtmlVerticalAlign.Middle
         "bottom" -> HtmlVerticalAlign.Bottom
@@ -121,9 +127,11 @@ internal fun htmlTableCellBackground(
     cellBgcolorRaw: String?,
     rowBgcolorRaw: String?,
     header: Boolean,
+    rowStyleRaw: String? = null,
 ): HtmlTableCellBackground {
     parseHtmlStyleAttribute(styleRaw).background?.let { return HtmlTableCellBackground(argb = it) }
     parseCssColorValue(cellBgcolorRaw)?.let { return HtmlTableCellBackground(argb = it) }
+    parseHtmlStyleAttribute(rowStyleRaw).background?.let { return HtmlTableCellBackground(argb = it) }
     parseCssColorValue(rowBgcolorRaw)?.let { return HtmlTableCellBackground(argb = it) }
     return HtmlTableCellBackground(headerTint = header)
 }

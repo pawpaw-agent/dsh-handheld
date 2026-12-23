@@ -1030,7 +1030,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
         layout.placements.map { place ->
             val tr = rows.getOrNull(place.row)
             val cell = tr?.children()?.getOrNull(place.cellIndex)
-            htmlTableVerticalAlign(cell?.attr("valign"), tr?.attr("valign"), cell?.attr("style"))
+            htmlTableVerticalAlign(cell?.attr("valign"), tr?.attr("valign"), cell?.attr("style"), tr?.attr("style"))
         }
     }
     val cellBackgrounds = remember(rows, layout) {
@@ -1042,6 +1042,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                 cellBgcolorRaw = cell?.attr("bgcolor"),
                 rowBgcolorRaw = tr?.attr("bgcolor"),
                 header = headerRows.getOrElse(place.row) { false },
+                rowStyleRaw = tr?.attr("style"),
             )
         }
     }
