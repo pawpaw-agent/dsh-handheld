@@ -107,3 +107,23 @@ internal fun htmlTableVerticalAlign(cellRaw: String?, rowRaw: String?, styleRaw:
         else -> HtmlVerticalAlign.Top
     }
 }
+
+internal data class HtmlTableCellBackground(
+    /** 显式背景色 ARGB（inline style 或 bgcolor 属性）。 */
+    val argb: Int? = null,
+    /** 无显式颜色时，th/header 行使用表格头底色。 */
+    val headerTint: Boolean = false,
+)
+
+/** 表格单元格背景：inline style background 优先于 cell bgcolor，再 tr bgcolor，最后 header 行底色/t透明。 */
+internal fun htmlTableCellBackground(
+    styleRaw: String?,
+    cellBgcolorRaw: String?,
+    rowBgcolorRaw: String?,
+    header: Boolean,
+): HtmlTableCellBackground {
+    parseHtmlStyleAttribute(styleRaw).background?.let { return HtmlTableCellBackground(argb = it) }
+    parseCssColorValue(cellBgcolorRaw)?.let { return HtmlTableCellBackground(argb = it) }
+    parseCssColorValue(rowBgcolorRaw)?.let { return HtmlTableCellBackground(argb = it) }
+    return HtmlTableCellBackground(headerTint = header)
+}

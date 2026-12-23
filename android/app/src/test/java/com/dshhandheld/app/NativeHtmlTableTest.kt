@@ -1,6 +1,7 @@
 package com.dshhandheld.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeHtmlTableTest {
@@ -122,5 +123,25 @@ class NativeHtmlTableTest {
         assertEquals(HtmlVerticalAlign.Middle, htmlTableVerticalAlign("top", "top", "vertical-align: middle"))
         assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign(null, null, "color:red; vertical-align: bottom"))
         assertEquals(HtmlVerticalAlign.Bottom, htmlTableVerticalAlign("bottom", null, "vertical-align: baseline"))
+    }
+
+    @Test
+    fun resolvesTableCellBackgrounds() {
+        val fromStyle = htmlTableCellBackground("background-color: #ff0000", "#00ff00", "#0000ff", header = false)
+        assertEquals(0xFFFF0000.toInt(), fromStyle.argb)
+        assertTrue(!fromStyle.headerTint)
+        val fromCellAttr = htmlTableCellBackground(null, "#00ff00", "#0000ff", header = false)
+        assertEquals(0xFF00FF00.toInt(), fromCellAttr.argb)
+        val fromRowAttr = htmlTableCellBackground(null, null, "#0000ff", header = false)
+        assertEquals(0xFF0000FF.toInt(), fromRowAttr.argb)
+        val headerDefault = htmlTableCellBackground(null, "bad", null, header = true)
+        assertEquals(null, headerDefault.argb)
+        assertTrue(headerDefault.headerTint)
+        val bodyDefault = htmlTableCellBackground(null, null, null, header = false)
+        assertEquals(null, bodyDefault.argb)
+        assertTrue(!bodyDefault.headerTint)
+        val styleWins = htmlTableCellBackground("background: rgb(1, 2, 3)", "#00ff00", "#0000ff", header = true)
+        assertEquals(0xFF010203.toInt(), styleWins.argb)
+        assertTrue(!styleWins.headerTint)
     }
 }

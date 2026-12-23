@@ -1033,6 +1033,18 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
             htmlTableVerticalAlign(cell?.attr("valign"), tr?.attr("valign"), cell?.attr("style"))
         }
     }
+    val cellBackgrounds = remember(rows, layout) {
+        layout.placements.map { place ->
+            val tr = rows.getOrNull(place.row)
+            val cell = tr?.children()?.getOrNull(place.cellIndex)
+            htmlTableCellBackground(
+                styleRaw = cell?.attr("style"),
+                cellBgcolorRaw = cell?.attr("bgcolor"),
+                rowBgcolorRaw = tr?.attr("bgcolor"),
+                header = headerRows.getOrElse(place.row) { false },
+            )
+        }
+    }
     val horizontal = rememberScrollState()
     Column(Modifier.fillMaxWidth()) {
         if (caption != null && caption.text().isNotBlank()) {
@@ -1056,11 +1068,12 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                     content = {
                         // 前一半子项是每格背景/边框（span 尺寸，最终高度算出后测量并铺在底层）；
                         // 后一半是单元格内容（自然高度，先测量用于推导行高，再叠在背景之上）。
-                        layout.placements.forEach { place ->
-                            val header = headerRows.getOrElse(place.row) { false }
+                        layout.placements.forEachIndexed { idx, _ ->
+                            val background = cellBackgrounds.getOrElse(idx) { HtmlTableCellBackground() }
+                            val color = background.argb?.let { Color(it) }
+                                ?: if (background.headerTint) p.bgSidebar else Color.Transparent
                             Box(
-                                Modifier.background(if (header) p.bgSidebar else Color.Transparent)
-                                    .border(0.5.dp, p.borderL1),
+                                Modifier.background(color).border(0.5.dp, p.borderL1),
                             )
                         }
                         layout.placements.forEach { place ->
