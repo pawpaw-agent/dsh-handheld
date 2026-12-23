@@ -1490,10 +1490,30 @@ internal fun NativeSessionDrawer(
                                 )
                                 is DrawerEntry.SearchResult -> DrawerSearchResultRow(
                                     entry = entry,
+                                    pinned = entry.item.sessionId in pinnedSet,
                                     unread = entry.item.sessionId in unreadIds,
                                     unreadFailed = entry.item.sessionId in unreadFailedIds,
+                                    menuOpen = menuSessionId == entry.item.sessionId,
+                                    onMenuOpen = {
+                                        viewOptionsOpen = false
+                                        menuSessionId = if (menuSessionId == entry.item.sessionId) null else entry.item.sessionId
+                                    },
+                                    onMenuDismiss = { if (menuSessionId == entry.item.sessionId) menuSessionId = null },
                                     onOpen = { openSessionOrWarn(entry.item, entry.archived) },
-                                    onUnarchive = { requestUnarchive(entry.item.sessionId) },
+                                    onArchive = { menuSessionId = null; requestArchive(entry.item.sessionId) },
+                                    onUnarchive = { menuSessionId = null; requestUnarchive(entry.item.sessionId) },
+                                    onPin = { pin -> menuSessionId = null; requestPin(entry.item.sessionId, pin) },
+                                    onRename = {
+                                        menuSessionId = null
+                                        renameTarget = DrawerRenameTarget(entry.item.sessionId, entry.title)
+                                        renameDraft = if (entry.item.blank) "" else entry.item.title.takeIf { it != entry.item.sessionId }.orEmpty()
+                                        renameError = null
+                                        renameBusy = false
+                                    },
+                                    onMarkUnread = { menuSessionId = null; onMarkUnread(entry.item.sessionId) },
+                                    onMarkRead = { menuSessionId = null; onMarkRead(entry.item.sessionId) },
+                                    onFork = { menuSessionId = null; requestFork(entry.item.sessionId) },
+                                    onCopyId = { menuSessionId = null; copySessionId(entry.item.sessionId) },
                                 )
                                 is DrawerEntry.Skeleton -> DrawerSkeletonRow(entry.index, skeletonAlpha)
                                 is DrawerEntry.SearchSkeleton -> DrawerSearchSkeletonRow(entry.index, skeletonAlpha)
@@ -2645,10 +2665,21 @@ private fun DrawerOverflowRow(text: String, onClick: () -> Unit) {
 @Composable
 private fun DrawerSearchResultRow(
     entry: DrawerEntry.SearchResult,
+    pinned: Boolean = false,
     unread: Boolean = false,
     unreadFailed: Boolean = false,
+    menuOpen: Boolean = false,
+    onMenuOpen: () -> Unit = {},
+    onMenuDismiss: () -> Unit = {},
     onOpen: () -> Unit,
     onUnarchive: () -> Unit,
+    onArchive: () -> Unit = {},
+    onPin: (Boolean) -> Unit = {},
+    onRename: () -> Unit = {},
+    onMarkUnread: () -> Unit = {},
+    onMarkRead: () -> Unit = {},
+    onFork: () -> Unit = {},
+    onCopyId: () -> Unit = {},
 ) {
     val palette = LocalDshPalette.current
     Box(
@@ -2695,6 +2726,39 @@ private fun DrawerSearchResultRow(
                             iconSize = 15.dp,
                             visualSize = 26.dp,
                             touchSize = 40.dp,
+                        )
+                    }
+                    DrawerIconButton(
+                        iconRes = R.drawable.lucide_ic_ellipsis,
+                        contentDescription = "会话操作",
+                        onClick = onMenuOpen,
+                        tint = if (menuOpen) palette.textPrimary else palette.textTertiary,
+                        iconSize = 18.dp,
+                        visualSize = 28.dp,
+                    )
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = onMenuDismiss,
+                        modifier = Modifier.width(220.dp),
+                        offset = DpOffset(0.dp, 4.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = palette.layer2,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 10.dp,
+                        border = BorderStroke(0.5.dp, palette.borderL2),
+                    ) {
+                        DrawerSessionMenuContent(
+                            archived = entry.archived,
+                            pinned = pinned,
+                            unread = unread,
+                            onPin = onPin,
+                            onRename = onRename,
+                            onMarkUnread = onMarkUnread,
+                            onMarkRead = onMarkRead,
+                            onFork = onFork,
+                            onCopyId = onCopyId,
+                            onArchive = onArchive,
+                            onUnarchive = onUnarchive,
                         )
                     }
                 }
