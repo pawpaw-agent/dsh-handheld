@@ -66,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -1098,11 +1099,19 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                                 ?: if (background.headerTint) p.bgSidebar else Color.Transparent
                             val border = cellBorders.getOrElse(idx) { HtmlTableCellBorder() }
                             val borderColor = border.colorArgb?.let { Color(it) } ?: p.borderL1
-                            Box(
-                                Modifier.background(color).then(
-                                    if (border.widthDp > 0f) Modifier.border(border.widthDp.dp, borderColor) else Modifier,
-                                ),
-                            )
+                            val borderModifier = if (border.isUniform()) {
+                                if (border.widthDp > 0f) Modifier.border(border.widthDp.dp, borderColor) else Modifier
+                            } else Modifier.drawBehind {
+                                val top = border.top().dp.toPx()
+                                val right = border.right().dp.toPx()
+                                val bottom = border.bottom().dp.toPx()
+                                val left = border.left().dp.toPx()
+                                if (top > 0f) drawLine(borderColor, Offset(0f, top / 2f), Offset(size.width, top / 2f), strokeWidth = top)
+                                if (bottom > 0f) drawLine(borderColor, Offset(0f, size.height - bottom / 2f), Offset(size.width, size.height - bottom / 2f), strokeWidth = bottom)
+                                if (left > 0f) drawLine(borderColor, Offset(left / 2f, 0f), Offset(left / 2f, size.height), strokeWidth = left)
+                                if (right > 0f) drawLine(borderColor, Offset(size.width - right / 2f, 0f), Offset(size.width - right / 2f, size.height), strokeWidth = right)
+                            }
+                            Box(Modifier.background(color).then(borderModifier))
                         }
                         layout.placements.forEachIndexed { idx, place ->
                             val header = headerRows.getOrElse(place.row) { false }
