@@ -74,6 +74,7 @@ internal fun NativeAgentTeamPanel(
     var toggleError by remember(sessionId) { mutableStateOf<String?>(null) }
     var confirmDisable by remember(sessionId) { mutableStateOf(false) }
     var expandedTaskId by remember(sessionId) { mutableStateOf<String?>(null) }
+    var taskQuery by remember(sessionId) { mutableStateOf("") }
     var stopTarget by remember(sessionId) { mutableStateOf<NativeSessionItem?>(null) }
     var stopBusy by remember(sessionId) { mutableStateOf(false) }
     var stopError by remember(sessionId) { mutableStateOf<String?>(null) }
@@ -256,7 +257,18 @@ internal fun NativeAgentTeamPanel(
 
                 val team = snap.team
                 if (team != null && (team.tasks.isNotEmpty() || team.failure != null)) {
-                    val grouped = groupAgentTeamTasks(team.tasks)
+                    if (team.tasks.size >= 4) {
+                        MobTextField(
+                            value = taskQuery,
+                            onValueChange = { taskQuery = it },
+                            placeholder = "搜索共享任务主题、说明或负责人",
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            textSize = 13,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    val grouped = groupAgentTeamTasks(filterAgentTeamTasks(team.tasks, taskQuery))
                     TeamSectionHeader("共享任务", grouped.size)
                     team.failure?.takeIf { it.isNotBlank() }?.let { failure ->
                         Box(
@@ -267,13 +279,17 @@ internal fun NativeAgentTeamPanel(
                             Text("任务记录无效：$failure", color = if (p.dark) p.errorSoft else p.error, fontSize = 12.sp, lineHeight = 18.sp)
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (task in grouped) {
-                            TeamTaskRow(
-                                task = task,
-                                expanded = expandedTaskId == task.id,
-                                onToggle = { expandedTaskId = if (expandedTaskId == task.id) null else task.id },
-                            )
+                    if (grouped.isEmpty()) {
+                        Text("没有匹配的共享任务。", color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(vertical = 4.dp))
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (task in grouped) {
+                                TeamTaskRow(
+                                    task = task,
+                                    expanded = expandedTaskId == task.id,
+                                    onToggle = { expandedTaskId = if (expandedTaskId == task.id) null else task.id },
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(4.dp))

@@ -199,6 +199,16 @@ internal fun agentTeamErrorMessage(code: String?, message: String?): String {
     }
 }
 
+/** 共享任务搜索：主题/说明/负责人 id/负责人名/状态标签任一包含查询（忽略大小写）；空查询返回全部。 */
+internal fun filterAgentTeamTasks(tasks: List<NativeAgentTeamTask>, query: String): List<NativeAgentTeamTask> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return tasks
+    return tasks.filter { task ->
+        listOf(task.subject, task.description, task.ownerId, task.ownerName, agentTeamTaskStatusLabel(task))
+            .any { it.lowercase().contains(needle) }
+    }
+}
+
 /** Web 共享任务顺序：进行中（源顺序）→ 待处理（源顺序）→ 已完成（倒序）。 */
 internal fun groupAgentTeamTasks(tasks: List<NativeAgentTeamTask>): List<NativeAgentTeamTask> {
     val inProgress = tasks.filter { it.status == "in_progress" }
