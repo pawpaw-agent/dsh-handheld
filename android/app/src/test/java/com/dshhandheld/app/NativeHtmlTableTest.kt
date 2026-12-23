@@ -327,6 +327,31 @@ class NativeHtmlTableTest {
     }
 
     @Test
+    fun htmlHrLineUsesBorderOrBackground() {
+        val plain = htmlHrLine(parseHtmlStyleAttribute(""))
+        assertTrue(plain.visible)
+        assertEquals(0.5f, plain.widthDp)
+        assertNull(plain.colorArgb)
+        assertEquals("solid", plain.lineStyle)
+        val styled = htmlHrLine(parseHtmlStyleAttribute("border-top: 2px dashed #112233"))
+        assertTrue(styled.visible)
+        assertEquals(2f, styled.widthDp)
+        assertEquals(0xFF112233.toInt(), styled.colorArgb)
+        assertEquals("dashed", styled.lineStyle)
+        val bgOnly = htmlHrLine(parseHtmlStyleAttribute("background: #ff0000"))
+        assertTrue(bgOnly.visible)
+        assertEquals(1f, bgOnly.widthDp)
+        assertEquals(0xFFFF0000.toInt(), bgOnly.colorArgb)
+        val hidden = htmlHrLine(parseHtmlStyleAttribute("border: none"))
+        assertFalse(hidden.visible)
+        assertEquals(0f, hidden.widthDp)
+        val bgWithNone = htmlHrLine(parseHtmlStyleAttribute("border: none; background: #00ff00"))
+        assertTrue(bgWithNone.visible)
+        assertEquals(1f, bgWithNone.widthDp)
+        assertEquals(0xFF00FF00.toInt(), bgWithNone.colorArgb)
+    }
+
+    @Test
     fun parsesCaptionAlignment() {
         assertEquals(HtmlCaptionAlign.Center, htmlCaptionAlign(null, null))
         assertEquals(HtmlCaptionAlign.Center, htmlCaptionAlign("", ""))
