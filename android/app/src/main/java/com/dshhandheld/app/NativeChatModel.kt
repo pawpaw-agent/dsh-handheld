@@ -54,6 +54,7 @@ internal data class ChatRow(
     val toolSummary: String = "",
     val toolResult: String = "",
     val toolMeta: String = "",
+    val todoBaseline: List<TodoToolItem>? = null,
     val toolImages: List<NativeImageRef> = emptyList(),
     val toolError: Boolean = false,
     val toolErrorCode: String = "",
@@ -820,6 +821,7 @@ internal class ChatAccumulator {
     private var modelEffort = ""
     private var planModeActive = false
     private var planModePending = false
+    private var lastTodoItems: List<TodoToolItem>? = null
 
     fun seed(records: JSONArray?, projections: JSONObject?) {
         applyProjections(projections)
@@ -1453,6 +1455,10 @@ internal class ChatAccumulator {
         val turn = currentTurnFor(data)
         val step = data.optInt("step", 0)
         val args = jsonText(data, "arguments")
+        val previousTodos = if (name == "todo_write") lastTodoItems else null
+        if (name == "todo_write") {
+            parseTodoToolItems(args)?.let { lastTodoItems = it }
+        }
         if (turn > 0) ensureTurnHeader(turn, seq, time)
         val row = ChatRow(
             key = "tool:$callId",
@@ -1463,6 +1469,7 @@ internal class ChatAccumulator {
             step = step,
             toolName = name,
             toolArgs = args,
+            todoBaseline = previousTodos,
             toolCallId = callId,
             toolDone = false,
             toolTitle = chatToolTitle(name, args, emptyList()),

@@ -2556,6 +2556,7 @@ internal fun ChatToolRootRow(
                     cwd = cwd,
                     home = home,
                     onOpenFile = onOpenFile,
+                    todoBaseline = row.todoBaseline,
                     errorCode = row.toolErrorCode,
                     errorName = row.toolErrorName,
                     errorReason = row.toolErrorReason,
@@ -2726,6 +2727,7 @@ private fun ToolDetailBody(
     argsJson: String,
     result: String,
     toolMeta: String = "",
+    todoBaseline: List<TodoToolItem>? = null,
     images: List<NativeImageRef>,
     isError: Boolean,
     cwd: String,
@@ -2768,7 +2770,7 @@ private fun ToolDetailBody(
         }
         toolName == "todo_write" -> {
             val items = parseTodoToolItems(argsJson)
-            if (items != null) ToolTodoCard(items, result, isError)
+            if (items != null) ToolTodoCard(items, result, isError, todoBaseline)
             else ToolIoCard(input = argsJson.takeIf { it.isNotBlank() }?.let { prettyJson(it).take(8000) }, output = result.takeIf { it.isNotBlank() }?.take(12000), errorOutput = isError)
         }
         toolName == "ask_user_question" -> {
@@ -3204,42 +3206,94 @@ private fun ToolAutoReviewDeniedCard(denial: AutoReviewDenial) {
 }
 
 @Composable
-private fun ToolTodoCard(items: List<TodoToolItem>, result: String, isError: Boolean) {
+private fun ToolTodoCard(
+    items: List<TodoToolItem>,
+    result: String,
+    isError: Boolean,
+    baseline: List<TodoToolItem>? = null,
+) {
     val p = LocalDshPalette.current
+    val diff = remember(items, baseline) { buildTodoDiff(items, baseline) }
+    var unchangedExpanded by remember(items, baseline) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
         Text(todoToolSummary(items), color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        Text(diff.summary + " · " + diff.caption, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
         Spacer(Modifier.height(6.dp))
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.selector)
                 .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (items.isEmpty()) {
-                Text("暂无任务", color = p.textTertiary, fontSize = 13.sp, lineHeight = 20.sp)
+            if (diff.rows.isEmpty() && diff.unchanged.isEmpty()) {
+                Text(
+                    if (!diff.previousKnown && items.isEmpty()) "任务清单为空" else "清单没有变化",
+                    color = p.textTertiary,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
             }
-            items.forEach { item ->
-                val (iconRes, tint) = when (item.status) {
-                    "completed" -> R.drawable.lucide_ic_check to p.success
-                    "in_progress" -> R.drawable.lucide_ic_loader to p.accent
-                    else -> R.drawable.lucide_ic_circle to p.textTertiary
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                    Icon(painterResource(iconRes), contentDescription = null, tint = tint, modifier = Modifier.padding(top = 2.dp).size(14.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        item.content,
-                        color = if (item.status == "completed") p.textTertiary else p.textPrimary,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                        textDecoration = if (item.status == "completed") TextDecoration.LineThrough else null,
-                        modifier = Modifier.weight(1f),
-                    )
+            diff.rows.forEach { row ->
+                TodoDiffItemRow(row.item, row.change, row.previousStatus)
+            }
+            if (diff.unchanged.isNotEmpty()) {
+                Text(
+                    if (unchangedExpanded) "收起未变化" else diff.unchanged.size.toString() + " 项未变化",
+                    color = p.accent,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                        .clickable { unchangedExpanded = !unchangedExpanded }
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                )
+                if (unchangedExpanded) {
+                    diff.unchanged.forEach { item -> TodoDiffItemRow(item, null, "") }
                 }
             }
         }
         if (isError && result.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(result.take(2000), color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+@Composable
+private fun TodoDiffItemRow(item: TodoToolItem, change: TodoDiffChange?, previousStatus: String) {
+    val p = LocalDshPalette.current
+    val removed = change == TodoDiffChange.Removed
+    val (iconRes, baseTint) = when (item.status) {
+        "completed" -> R.drawable.lucide_ic_check to p.success
+        "in_progress" -> R.drawable.lucide_ic_loader to p.accent
+        else -> R.drawable.lucide_ic_circle to p.textTertiary
+    }
+    val tint = if (removed) p.error else baseTint
+    val doneLook = removed || item.status == "completed"
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Icon(painterResource(iconRes), contentDescription = null, tint = tint, modifier = Modifier.padding(top = 2.dp).size(14.dp))
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                item.content,
+                color = if (doneLook) p.textTertiary else p.textPrimary,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                textDecoration = if (doneLook) TextDecoration.LineThrough else null,
+            )
+            if (change != null) {
+                val detail = when (change) {
+                    TodoDiffChange.Added -> todoDiffChangeLabel(change)
+                    TodoDiffChange.Updated -> todoStatusLabel(previousStatus) + " → " + todoStatusLabel(item.status) + " · " + todoDiffChangeLabel(change)
+                    TodoDiffChange.Moved -> todoDiffChangeLabel(change) + " · " + todoStatusLabel(item.status)
+                    TodoDiffChange.Removed -> todoDiffChangeLabel(change) + " · " + todoStatusLabel(item.status)
+                }
+                Text(
+                    detail,
+                    color = if (removed) p.error else p.accent,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
+            }
         }
     }
 }
