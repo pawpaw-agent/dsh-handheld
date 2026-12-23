@@ -1152,7 +1152,7 @@ private fun HtmlTable(el: Element, onOpenUrl: (String) -> Unit, imageContext: Ma
                                     header = header,
                                     onOpenUrl = onOpenUrl,
                                     imageContext = imageContext,
-                                    fallbackAlign = row?.let { htmlTextAlign(it) },
+                                    fallbackAlign = row?.let { htmlTextAlign(it) } ?: if (header) TextAlign.Center else null,
                                 )
                             }
                         }
