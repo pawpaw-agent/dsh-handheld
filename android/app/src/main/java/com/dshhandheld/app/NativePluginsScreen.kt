@@ -73,6 +73,7 @@ internal fun NativePluginsScreen(
     var installBusy by remember { mutableStateOf(false) }
     var installError by remember { mutableStateOf<String?>(null) }
     var installPendingBuilds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var updateBundle by remember { mutableStateOf<NativePluginBundle?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var toastIsError by remember { mutableStateOf(false) }
 
@@ -383,6 +384,7 @@ internal fun NativePluginsScreen(
                                 onToggle = { toggleBundle(bundle) },
                                 onDetail = { detailBundle = bundle },
                                 onRemove = { requestRemove(bundle) },
+                                onUpdate = { updateBundle = bundle },
                             )
                         }
                         Spacer(Modifier.height(18.dp))
@@ -413,6 +415,23 @@ internal fun NativePluginsScreen(
                 onConfirm = { confirmRemove() },
             )
         }
+        updateBundle?.let { bundle ->
+            PluginBundleUpdateDialog(
+                activity = activity,
+                bundle = bundle,
+                onDismiss = { updateBundle = null },
+                onUpdated = { outcome ->
+                    toast = when (outcome.application) {
+                        "restart-required" -> "已更新插件包；需要重启 Host 后生效（" + pluginRestartReasonLabel(outcome.restartReason) + "）"
+                        "overridden" -> "已更新插件包，但被更高优先级配置覆盖，当前未生效"
+                        else -> if (outcome.changed) "已更新插件包" else "插件包未更新"
+                    }
+                    toastIsError = false
+                    updateBundle = null
+                    reloadKey++
+                },
+            )
+        }
         if (installOpen) {
             PluginBundleInstallDialog(
                 spec = installSpec,
@@ -434,6 +453,196 @@ internal fun NativePluginsScreen(
     }
 }
 
+
+
+@Composable
+private fun PluginBundleUpdateDialog(
+    activity: NativeClientActivity,
+    bundle: NativePluginBundle,
+    onDismiss: () -> Unit,
+    onUpdated: (PluginSetOutcome) -> Unit,
+) {
+    val p = LocalDshPalette.current
+    val scope = rememberCoroutineScope()
+    var outcome by remember(bundle.name) { mutableStateOf<PluginVersionListOutcome?>(null) }
+    var loading by remember(bundle.name) { mutableStateOf(true) }
+    var loadError by remember(bundle.name) { mutableStateOf<String?>(null) }
+    var reloadKey by remember(bundle.name) { mutableIntStateOf(0) }
+    var updatingVersion by remember(bundle.name) { mutableStateOf<String?>(null) }
+    var updateError by remember(bundle.name) { mutableStateOf<String?>(null) }
+    var pendingBuilds by remember(bundle.name) { mutableStateOf<List<String>>(emptyList()) }
+    var pendingVersion by remember(bundle.name) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(bundle.name, reloadKey, activity.clientGeneration) {
+        loading = true
+        loadError = null
+        outcome = null
+        val raw = withContext(Dispatchers.IO) { runCatching { activity.listPluginVersions(bundle.name) }.getOrNull() }
+        if (raw == null) {
+            loadError = "无法连接 Host，请稍后重试。"
+        } else {
+            val parsed = parsePluginVersionListEnvelope(raw)
+            outcome = parsed
+            if (!parsed.ok) loadError = parsed.errorMessage?.takeIf { it.isNotBlank() } ?: "读取版本列表失败。"
+        }
+        loading = false
+    }
+
+    fun runUpdate(version: String, approvedBuilds: List<String>) {
+        if (updatingVersion != null) return
+        updatingVersion = version
+        updateError = null
+        pendingBuilds = emptyList()
+        pendingVersion = null
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { activity.updatePluginBundle(bundle.name, version, approvedBuilds) }.getOrNull()
+            }
+            if (raw == null) {
+                updateError = "无法连接 Host，请稍后重试。"
+            } else {
+                val parsed = parsePluginUpdateEnvelope(raw)
+                if (parsed.pendingBuilds.isNotEmpty()) {
+                    pendingBuilds = parsed.pendingBuilds
+                    pendingVersion = version
+                    updateError = parsed.errorMessage?.takeIf { it.isNotBlank() } ?: "更新需要授权运行构建脚本。"
+                } else if (parsed.ok) {
+                    onUpdated(parsed)
+                } else {
+                    updateError = parsed.errorMessage?.takeIf { it.isNotBlank() } ?: "更新插件包失败。"
+                }
+            }
+            updatingVersion = null
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = 560.dp).clip(RoundedCornerShape(20.dp))
+                .background(p.layer2).border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("更新插件包", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        bundle.title + if (bundle.version.isNotBlank()) " · v" + bundle.version else "",
+                        color = p.textTertiary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                MobIconButton(R.drawable.lucide_ic_x, "关闭", onDismiss, size = 32.dp, iconSize = 16.dp)
+            }
+            Spacer(Modifier.height(10.dp))
+            val current = outcome
+            when {
+                loading && current == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在检查可用版本…", color = p.textTertiary, fontSize = 12.sp)
+                }
+                current == null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(loadError ?: "无法读取版本列表。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    MobButton("重试", onClick = { reloadKey++ }, primary = false, enabled = !loading)
+                }
+                !current.ok -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(current.errorMessage?.takeIf { it.isNotBlank() } ?: "无法读取版本列表。", color = p.error, fontSize = 12.sp, lineHeight = 18.sp)
+                    MobButton("重试", onClick = { reloadKey++ }, primary = false, enabled = !loading)
+                }
+                current.status == "refused" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        when (current.problem) {
+                            "not-updatable" -> "该包不是可更新的 registry 插件包。"
+                            "not-found" -> "registry 中没有找到该包。"
+                            "network" -> "访问 registry 失败。"
+                            else -> "版本检查被拒绝。"
+                        },
+                        color = p.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                    )
+                    if (current.reason.isNotBlank()) Text(current.reason, color = p.textTertiary, fontSize = 12.sp, lineHeight = 18.sp)
+                    MobButton("重试", onClick = { reloadKey++ }, primary = false, enabled = !loading)
+                }
+                else -> Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "当前 v" + current.installed.ifBlank { "?" } + if (current.registry.isNotBlank()) " · " + current.registry else "",
+                        color = p.textTertiary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 17.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (current.versions.isEmpty()) {
+                        Text("没有可更新的版本。", color = p.textSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+                    }
+                    current.versions.forEach { version ->
+                        val reason = listOf(
+                            version.tags.joinToString(" ") { "#" + it },
+                            if (version.prerelease) "预发布" else "",
+                            if (!version.bundle) "非插件包" else "",
+                            if (version.deprecated.isNotBlank()) "已弃用：" + version.deprecated else "",
+                            if (version.incompatible) "与当前 DSH 不兼容" else "",
+                        ).filter { it.isNotBlank() }.joinToString(" · ")
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp))
+                                .background(p.selector).border(0.5.dp, p.borderL2, RoundedCornerShape(12.dp)).padding(10.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("v" + version.version, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    if (reason.isNotBlank()) {
+                                        Text(reason, color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                MobChip(
+                                    text = "更新",
+                                    onClick = { runUpdate(version.version, emptyList()) },
+                                    enabled = updatingVersion == null && version.bundle && !version.incompatible && version.deprecated.isBlank(),
+                                )
+                            }
+                            if (updatingVersion == version.version) {
+                                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(color = p.accent, strokeWidth = 1.5.dp, modifier = Modifier.size(12.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("正在更新插件包…", color = p.textTertiary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                    if (current.omitted > 0) {
+                        Text("还有 " + current.omitted + " 个更早的较新版本未列出。", color = p.textTertiary, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    if (pendingBuilds.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "更新需要授权运行以下构建脚本：" + pendingBuilds.joinToString("、"),
+                            color = p.textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        MobButton(
+                            "批准并更新",
+                            onClick = { pendingVersion?.let { runUpdate(it, pendingBuilds) } },
+                            primary = false,
+                            enabled = updatingVersion == null && pendingVersion != null,
+                        )
+                    }
+                    updateError?.takeIf { it.isNotBlank() }?.let { message ->
+                        Text(message, color = p.error, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 6.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                MobButton("关闭", onClick = onDismiss, primary = false, enabled = updatingVersion == null)
+            }
+        }
+    }
+}
 
 @Composable
 private fun PluginBundleInstallDialog(
@@ -645,6 +854,7 @@ private fun BundleRowCard(
     onToggle: () -> Unit,
     onDetail: () -> Unit,
     onRemove: () -> Unit,
+    onUpdate: () -> Unit,
 ) {
     val p = LocalDshPalette.current
     val badges = buildList {
@@ -726,6 +936,9 @@ private fun BundleRowCard(
         }
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             MobChip(text = "详情", onClick = onDetail)
+            if (bundle.updateKind == "registry") {
+                MobChip(text = "更新", onClick = onUpdate, enabled = !busy)
+            }
             if (bundle.removable) {
                 MobChip(text = "卸载", onClick = onRemove, enabled = !busy && bundle.uninstallable)
             }

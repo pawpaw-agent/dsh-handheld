@@ -240,6 +240,19 @@ class NativeClientActivity : ComponentActivity() {
     fun removePluginBundle(packageName: String): String =
         rpcEnvelopeRaw("pluginManager/removeBundle", JSONObject().put("name", packageName).toString())
 
+    /** 原生插件页：读取已安装 registry 插件包的较新版本列表。 */
+    fun listPluginVersions(packageName: String): String =
+        rpcEnvelopeRaw("pluginManager/listVersions", JSONObject().put("name", packageName).toString())
+
+    /** 原生插件页：把已安装插件包更新到指定版本；approvedBuilds 非空时附带构建脚本授权。 */
+    fun updatePluginBundle(packageName: String, version: String, approvedBuilds: List<String> = emptyList()): String {
+        val options = JSONObject()
+        if (approvedBuilds.isNotEmpty()) {
+            options.put("approvedBuilds", JSONArray(approvedBuilds))
+        }
+        return rpcEnvelopeRaw("pluginManager/updateBundle", JSONObject().put("name", packageName).put("version", version).put("options", options).toString())
+    }
+
     /** 原生插件页：安装插件包（npm 名/Git/本地路径）；approvedBuilds 非空时附带构建脚本授权。 */
     fun installPluginBundle(spec: String, approvedBuilds: List<String> = emptyList()): String {
         val options = JSONObject().put("enabled", true)
