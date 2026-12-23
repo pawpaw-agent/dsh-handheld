@@ -1,0 +1,158 @@
+package com.dshhandheld.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/* 原生「插件」页与 Web 插件面板的只读/启停子集对齐：pluginManager/listPlugins + setPluginEnabled。 */
+
+internal data class NativePluginRow(
+    val entryId: String,
+    val moduleName: String,
+    val title: String,
+    val description: String,
+    val enabled: Boolean,
+    val phase: String,
+    val diagnostic: String = "",
+    val readOnlyReason: String = "",
+) {
+    val readOnly: Boolean get() = readOnlyReason.isNotBlank()
+}
+
+internal data class PluginListOutcome(
+    val ok: Boolean,
+    val rows: List<NativePluginRow> = emptyList(),
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
+internal data class PluginSetOutcome(
+    val ok: Boolean,
+    val application: String = "",
+    val restartReason: String = "",
+    val changed: Boolean = false,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
+private fun localizedPluginText(node: Any?): String {
+    if (node is String) return node.trim()
+    if (node !is JSONObject) return ""
+    for (key in listOf("zh-CN", "zh", "en")) {
+        val text = node.optString(key).trim()
+        if (text.isNotEmpty()) return text
+    }
+    val keys = node.keys()
+    while (keys.hasNext()) {
+        val text = node.optString(keys.next()).trim()
+        if (text.isNotEmpty()) return text
+    }
+    return ""
+}
+
+private fun parsePluginRow(obj: JSONObject?): NativePluginRow? {
+    if (obj == null) return null
+    val entryId = obj.optString("entryId").trim()
+    val moduleName = obj.optString("moduleName").trim()
+    if (entryId.isEmpty()) return null
+    val meta = obj.optJSONObject("meta")
+    val title = localizedPluginText(meta?.opt("title")).ifBlank { moduleName.ifBlank { entryId } }
+    val description = localizedPluginText(meta?.opt("description"))
+    val phase = obj.optString("fiberPhase").trim()
+    return NativePluginRow(
+        entryId = entryId,
+        moduleName = moduleName,
+        title = title,
+        description = description,
+        enabled = obj.optBoolean("enabled", false),
+        phase = phase,
+        diagnostic = obj.optString("diagnostic").trim(),
+        readOnlyReason = obj.optString("readOnlyReason").trim(),
+    )
+}
+
+internal fun parsePluginListEnvelope(raw: String?): PluginListOutcome {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return PluginListOutcome(false, errorCode = "empty", errorMessage = "Host 未返回插件列表。")
+    val root = runCatching { JSONObject(text) }.getOrNull()
+        ?: return PluginListOutcome(false, errorCode = "invalid", errorMessage = "插件列表响应格式异常。")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        return PluginListOutcome(
+            ok = false,
+            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+        )
+    }
+    val array = root.optJSONArray("value")
+        ?: return PluginListOutcome(false, errorCode = "invalid", errorMessage = "插件列表响应缺少 value。")
+    val rows = ArrayList<NativePluginRow>(array.length())
+    for (i in 0 until array.length()) {
+        parsePluginRow(array.optJSONObject(i))?.let { rows.add(it) }
+    }
+    return PluginListOutcome(ok = true, rows = rows)
+}
+
+/** 插件列表搜索：大小写不敏感匹配标题/模块名/说明，空白查询返回全部。 */
+internal fun filterPluginRows(rows: List<NativePluginRow>, query: String): List<NativePluginRow> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return rows
+    return rows.filter { row ->
+        row.title.lowercase().contains(needle) ||
+            row.moduleName.lowercase().contains(needle) ||
+            row.description.lowercase().contains(needle)
+    }
+}
+
+internal fun pluginPhaseLabel(phase: String): String = when (phase.trim().lowercase()) {
+    "active" -> "运行中"
+    "pending" -> "等待启动"
+    "loading" -> "加载中"
+    "failed" -> "启动失败"
+    "unloading" -> "卸载中"
+    else -> "未运行"
+}
+
+internal fun pluginReadOnlyLabel(reason: String): String = when (reason.trim().lowercase()) {
+    "management-required" -> "当前 Host 需要插件管理功能"
+    "unaddressable" -> "该行不由 profile 补丁管理"
+    else -> reason.ifBlank { "只读" }
+}
+
+internal fun pluginRestartReasonLabel(reason: String): String = when (reason.trim().lowercase()) {
+    "no-hmr" -> "该 profile 不支持热更新"
+    "package-moved" -> "插件目录已变更"
+    "host-module" -> "插件是 Host 内置模块"
+    "unmanaged-plugin" -> "插件不由 Loader 管理"
+    "module-comparison" -> "模块与磁盘不一致"
+    else -> reason.ifBlank { "需要重启" }
+}
+
+internal fun parsePluginSetEnvelope(raw: String?): PluginSetOutcome {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return PluginSetOutcome(false, errorCode = "empty", errorMessage = "Host 未返回结果。")
+    val root = runCatching { JSONObject(text) }.getOrNull()
+        ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件状态响应格式异常。")
+    if (!root.optBoolean("ok", false)) {
+        val error = root.optJSONObject("error")
+        return PluginSetOutcome(
+            ok = false,
+            errorCode = error?.optString("code")?.takeIf { it.isNotBlank() } ?: "unknown",
+            errorMessage = error?.optString("message")?.takeIf { it.isNotBlank() },
+        )
+    }
+    val value = root.optJSONObject("value")
+        ?: return PluginSetOutcome(false, errorCode = "invalid", errorMessage = "插件状态响应缺少 value。")
+    val application = value.optString("application").trim()
+    val error = value.optJSONObject("error")
+    val failed = application == "failed" || application == "cancelled" || error != null
+    return PluginSetOutcome(
+        ok = !failed,
+        application = application,
+        restartReason = value.optString("restartReason").trim(),
+        changed = value.optBoolean("changed", false),
+        errorCode = if (failed) error?.optString("code")?.takeIf { it.isNotBlank() } ?: application.ifBlank { "failed" } else null,
+        errorMessage = error?.optString("diagnostic")?.takeIf { it.isNotBlank() }
+            ?: error?.optString("message")?.takeIf { it.isNotBlank() }
+            ?: error?.optString("code")?.takeIf { it.isNotBlank() },
+    )
+}

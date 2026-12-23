@@ -237,6 +237,7 @@ internal fun NativeSessionDrawer(
     onNewChat: () -> Unit,
     onOpenSession: (NativeSessionItem) -> Unit,
     onOpenAutomation: () -> Unit,
+    onOpenPlugins: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onSessionsChanged: () -> Unit,
     unreadIds: Set<String> = emptySet(),
@@ -1242,7 +1243,7 @@ internal fun NativeSessionDrawer(
                             label = "插件",
                             active = false,
                             trailingPin = false,
-                            onClick = { showMessage("插件面板暂未开放") },
+                            onClick = { onOpenPlugins() },
                         )
                         DrawerPanelRow(
                             iconRes = R.drawable.lucide_ic_clock,
