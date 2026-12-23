@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.CancellationException
@@ -4061,6 +4062,11 @@ private fun GeneralPage(
     toast: (String) -> Unit,
 ) {
     val p = LocalDshPalette.current
+    val context = LocalContext.current
+    val appVersion = remember(context) {
+        appVersionLabel(runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull())
+    }
+    var licenseOpen by remember { mutableStateOf(false) }
     val localePref = state.textValue("locale", listOf("preference")).ifBlank { "zh" }
     val permissionNs = state.hasNamespace("permission")
     val currentPermission = state.textValue("permission", listOf("defaultPreset"))
@@ -4281,6 +4287,117 @@ private fun GeneralPage(
                         description = "帮助改进 DeepSeek 模型与产品",
                         default = true, toast = toast,
                     )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(28.dp))
+        SettingsGroup("关于") {
+            SettingsCard {
+                SettingsSelectRow(
+                    title = "应用版本",
+                    description = "DSH Handheld 原生客户端",
+                    value = appVersion,
+                    onClick = {},
+                    enabled = false,
+                )
+                SettingsDivider()
+                SettingsSelectRow(
+                    title = "开源许可",
+                    description = "内置图标、字体与终端组件许可",
+                    value = "查看",
+                    onClick = { licenseOpen = true },
+                )
+            }
+        }
+    }
+    if (licenseOpen) {
+        AppLicensesDialog(onDismiss = { licenseOpen = false })
+    }
+}
+
+@Composable
+private fun AppLicensesDialog(onDismiss: () -> Unit) {
+    val p = LocalDshPalette.current
+    val context = LocalContext.current
+    var selected by remember { mutableStateOf<AppLicenseInfo?>(null) }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
+                .clip(RoundedCornerShape(20.dp)).background(p.layer2)
+                .border(0.5.dp, p.borderL2, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            val current = selected
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (current != null) {
+                    SettingsIconButton(
+                        iconRes = R.drawable.lucide_ic_chevron_left,
+                        contentDescription = "返回许可列表",
+                        onClick = { selected = null },
+                        tint = p.textSecondary,
+                        size = 32.dp,
+                        iconSize = 18.dp,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    current?.title ?: "开源许可",
+                    color = p.textPrimary,
+                    fontSize = 16.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                SettingsIconButton(
+                    iconRes = R.drawable.lucide_ic_x,
+                    contentDescription = "关闭",
+                    onClick = onDismiss,
+                    tint = p.textSecondary,
+                    size = 32.dp,
+                    iconSize = 18.dp,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            if (current == null) {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                ) {
+                    APP_LICENSE_FILES.forEachIndexed { index, license ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .clickable { selected = license }.padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                license.title,
+                                color = p.textPrimary,
+                                fontSize = 14.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                painterResource(R.drawable.lucide_ic_chevron_right),
+                                contentDescription = null,
+                                tint = p.textTertiary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        if (index != APP_LICENSE_FILES.lastIndex) SettingsDivider()
+                    }
+                }
+            } else {
+                val body = remember(current) {
+                    runCatching {
+                        context.assets.open("licenses/" + current.asset).bufferedReader().use { it.readText() }
+                    }.getOrElse { "无法读取许可文本" }
+                }
+                Box(
+                    Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState())
+                        .clip(RoundedCornerShape(10.dp)).background(p.selector)
+                        .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(10.dp),
+                ) {
+                    Text(body, color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)
                 }
             }
         }
