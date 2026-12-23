@@ -3111,13 +3111,15 @@ private fun ToolSearchRecovery(text: String) {
             .clip(RoundedCornerShape(10.dp)).background(p.selector)
             .border(0.5.dp, p.borderL2, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
-        Text(
-            text.take(12000),
-            color = p.textSecondary,
-            fontSize = 11.sp,
-            lineHeight = 17.sp,
-            fontFamily = DshCodeFontFamily,
-        )
+        SelectionContainer {
+            Text(
+                text.take(12000),
+                color = p.textSecondary,
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+                fontFamily = DshCodeFontFamily,
+            )
+        }
     }
 }
 
@@ -3237,7 +3239,7 @@ private fun ToolWebSearchCard(card: WebSearchCard) {
     Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val answer = card.answer?.takeIf { it.isNotBlank() }
         if (answer != null) {
-            MobileMarkdown(answer)
+            SelectionContainer { MobileMarkdown(answer) }
         }
         if (card.truncated && card.sources.isNotEmpty()) {
             Text("来源列表已截断", color = p.textTertiary, fontSize = 11.sp, lineHeight = 16.sp)
@@ -3468,16 +3470,18 @@ private fun ToolPlanCard(plan: String, result: String, isError: Boolean) {
                 .background(p.selector).border(1.dp, p.borderL2, RoundedCornerShape(12.dp))
                 .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            MobileMarkdown(plan, imageContext = null)
+            SelectionContainer { MobileMarkdown(plan, imageContext = null) }
         }
         if (result.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
-            Text(
-                result.take(2000),
-                color = if (isError) p.error else p.textSecondary,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-            )
+            SelectionContainer {
+                Text(
+                    result.take(2000),
+                    color = if (isError) p.error else p.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+            }
         }
     }
     if (fullScreen) {
@@ -3603,14 +3607,16 @@ private fun ToolTerminalCard(command: String, output: String) {
                 lineHeight = 18.sp,
                 modifier = Modifier.padding(end = 8.dp),
             )
-            Text(
-                command.ifBlank { " " },
-                color = p.textSecondary,
-                fontFamily = DshCodeFontFamily,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.weight(1f),
-            )
+            SelectionContainer(Modifier.weight(1f)) {
+                Text(
+                    command.ifBlank { " " },
+                    color = p.textSecondary,
+                    fontFamily = DshCodeFontFamily,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             status.label?.let { label ->
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -3625,15 +3631,17 @@ private fun ToolTerminalCard(command: String, output: String) {
         }
         if (status.output.isNotBlank()) {
             Box(Modifier.fillMaxWidth().height(0.5.dp).background(p.borderL2))
-            Text(
-                status.output.take(12000),
-                color = if (status.failed) p.error else p.textTertiary,
-                fontFamily = DshCodeFontFamily,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
-                    .heightIn(max = 224.dp).verticalScroll(rememberScrollState()),
-            )
+            SelectionContainer {
+                Text(
+                    status.output.take(12000),
+                    color = if (status.failed) p.error else p.textTertiary,
+                    fontFamily = DshCodeFontFamily,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+                        .heightIn(max = 224.dp).verticalScroll(rememberScrollState()),
+                )
+            }
         }
     }
 }
@@ -3670,14 +3678,16 @@ private fun ToolIoSection(label: String, text: String, error: Boolean) {
             lineHeight = 17.sp,
             modifier = Modifier.widthIn(min = 30.dp).padding(end = 14.dp),
         )
-        Text(
-            text,
-            color = if (error) p.error else p.textSecondary,
-            fontFamily = DshCodeFontFamily,
-            fontSize = 11.5.sp,
-            lineHeight = 17.sp,
-            modifier = Modifier.weight(1f).heightIn(max = 150.dp).verticalScroll(rememberScrollState()),
-        )
+        SelectionContainer(Modifier.weight(1f)) {
+            Text(
+                text,
+                color = if (error) p.error else p.textSecondary,
+                fontFamily = DshCodeFontFamily,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState()),
+            )
+        }
     }
 }
 
