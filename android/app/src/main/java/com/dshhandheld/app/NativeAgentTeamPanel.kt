@@ -144,7 +144,7 @@ internal fun NativeAgentTeamPanel(
                 val failures = ArrayList<String>()
                 for (id in targets) {
                     try {
-                        val raw = withContext(Dispatchers.IO) { activity.cancelSession(id) }
+                        val raw = withContext(Dispatchers.IO) { activity.interruptSubagent(id) }
                         parseSubagentStopError(raw)?.let { message -> failures += id.takeLast(6) + "：" + message }
                     } catch (ce: CancellationException) {
                         throw ce
