@@ -708,14 +708,14 @@ internal fun NativeMobileChatScreen(
     }
 
     // ── follow 流 ──────────────────────────────────────────────────────
-    LaunchedEffect(session.sessionId, streamRetry, activity.clientGeneration) {
+    LaunchedEffect(session.sessionId, session.parentSessionId, streamRetry, activity.clientGeneration) {
         error = null
         status = "正在连接会话流…"
         var stream: DshStream? = null
         try {
             val initialState = withContext(Dispatchers.IO) { runCatching { activity.sessionRunning(session.sessionId) }.getOrNull() }
             if (initialState != null) running = initialState
-            stream = withContext(Dispatchers.IO) { activity.openFollow(session.sessionId) }
+            stream = withContext(Dispatchers.IO) { activity.openFollow(session.sessionId, session.parentSessionId) }
             status = "已连接会话流"
             error = null
             var lastSeq = 0L
@@ -1326,13 +1326,17 @@ internal fun NativeMobileChatScreen(
                         }
                     }
                 } else {
+                    if (file != null && session.origin == "subagent") {
+                        onToast("子智能体会话暂不支持文件附件")
+                        return@launch
+                    }
                     withContext(Dispatchers.IO) {
                         var receipt: String? = null
                         if (file != null) receipt = activity.uploadFile(session.sessionId, file.base64, file.name)
                         if (image == null && receipt == null) {
-                            activity.sendPrompt(session.sessionId, text, mode)
+                            activity.sendPrompt(session.sessionId, text, mode, session.parentSessionId)
                         } else {
-                            activity.sendPromptContent(session.sessionId, buildPromptContentJson(text, image, receipt), mode)
+                            activity.sendPromptContent(session.sessionId, buildPromptContentJson(text, image, receipt), mode, session.parentSessionId)
                         }
                     }
                     updateInput("")
@@ -1361,7 +1365,9 @@ internal fun NativeMobileChatScreen(
     fun stopNow() {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { activity.cancelSession(session.sessionId) }
+                withContext(Dispatchers.IO) {
+                    activity.cancelSession(session.sessionId, session.parentSessionId.takeIf { session.origin == "subagent" && it.isNotBlank() })
+                }
                 running = false
             } catch (ce: CancellationException) {
                 throw ce
@@ -1398,7 +1404,7 @@ internal fun NativeMobileChatScreen(
         loadingOlder = true
         scope.launch {
             try {
-                val page = withContext(Dispatchers.IO) { JSONObject(activity.loadOlder(session.sessionId, before)) }
+                val page = withContext(Dispatchers.IO) { JSONObject(activity.loadOlder(session.sessionId, before, session.parentSessionId)) }
                 val records = page.optJSONArray("records")
                 val olderState = parseChatSnapshot(records, null).state()
                 olderRows = (olderState.rows + olderRows).distinctBy { it.key }

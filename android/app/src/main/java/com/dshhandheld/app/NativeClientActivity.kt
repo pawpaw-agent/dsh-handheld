@@ -554,7 +554,10 @@ class NativeClientActivity : ComponentActivity() {
         }
     }
 
-    fun openFollow(sessionId: String): DshStream = authed { it.sessionFollow(sessionId, false) }
+    fun openFollow(sessionId: String, parentSessionId: String? = null): DshStream {
+        if (parentSessionId.isNullOrBlank()) return authed { it.sessionFollow(sessionId, false) }
+        return openRawStream("session/follow", sessionFollowArgsJson(sessionId, parentSessionId, activate = false))
+    }
 
     /** 思考过程机器翻译（web experimental cot-translation）：读取 Host 已接受的服务/语言/分片上限；未启用时抛出，调用方隐藏工具栏。 */
     internal fun cotTranslationLimits(): NativeCotTranslationConfig? = authed { c ->
@@ -607,11 +610,22 @@ class NativeClientActivity : ComponentActivity() {
         )
     }
 
-    fun sendPrompt(sessionId: String, text: String, mode: String = "queue"): String =
-        authed { it.sessionPrompt(sessionId, text, mode) }
+    fun sendPrompt(sessionId: String, text: String, mode: String = "queue", parentSessionId: String? = null): String {
+        if (!parentSessionId.isNullOrBlank()) {
+            val content = JSONArray().put(JSONObject().put("type", "text").put("text", text)).toString()
+            val args = subagentPromptArgsJson(sessionId, content, mode, java.util.UUID.randomUUID().toString())
+            return authed { it.rpc("subagents/prompt", args) }
+        }
+        return authed { it.sessionPrompt(sessionId, text, mode) }
+    }
 
-    fun sendPromptContent(sessionId: String, contentJson: String, mode: String = "queue"): String =
-        authed { it.sessionPromptContent(sessionId, contentJson, mode) }
+    fun sendPromptContent(sessionId: String, contentJson: String, mode: String = "queue", parentSessionId: String? = null): String {
+        if (!parentSessionId.isNullOrBlank()) {
+            val args = subagentPromptArgsJson(sessionId, contentJson, mode, java.util.UUID.randomUUID().toString())
+            return authed { it.rpc("subagents/prompt", args) }
+        }
+        return authed { it.sessionPromptContent(sessionId, contentJson, mode) }
+    }
 
     /** 修改一条排队消息：edit / remove / steer（session/updateQueue）。 */
     fun updateQueueItem(sessionId: String, itemId: String, actionJson: String): String =
@@ -748,7 +762,18 @@ class NativeClientActivity : ComponentActivity() {
         }
     }
 
-    fun cancelSession(sessionId: String): String = authed { it.sessionCancel(sessionId) }
+    fun cancelSession(sessionId: String, parentSessionId: String? = null): String {
+        if (parentSessionId.isNullOrBlank()) return authed { it.sessionCancel(sessionId) }
+        val raw = interruptSubagent(sessionId)
+        val envelope = runCatching { JSONObject(raw) }.getOrNull()
+        if (envelope?.optBoolean("ok", false) == true) return raw
+        val message = envelope?.optJSONObject("error")?.optString("message").orEmpty().trim()
+        throw IllegalStateException(message.ifBlank { "停止请求被拒绝" })
+    }
+
+    /** 子智能体会话停止必须走 subagents/interruptByUser（session/cancel 会被 Host 以 subagent ownership 拒绝）。 */
+    fun interruptSubagent(sessionId: String): String =
+        rpcEnvelopeRaw("subagents/interruptByUser", subagentInterruptArgsJson(sessionId))
 
     fun sessionRunning(sessionId: String): Boolean =
         authed { JSONObject(it.sessionState(sessionId)).optBoolean("running") }
@@ -765,8 +790,10 @@ class NativeClientActivity : ComponentActivity() {
         childId
     }
 
-    fun loadOlder(sessionId: String, beforeSeq: Long): String =
-        authed { it.sessionEvents(sessionId, beforeSeq, null, 30) }
+    fun loadOlder(sessionId: String, beforeSeq: Long, parentSessionId: String? = null): String {
+        if (parentSessionId.isNullOrBlank()) return authed { it.sessionEvents(sessionId, beforeSeq, null, 30) }
+        return rpcRaw("session/events", sessionEventsArgsJson(sessionId, parentSessionId, beforeSeq, 30))
+    }
 
     fun openEvents(): DshStream = authed { it.eventsStream() }
 
