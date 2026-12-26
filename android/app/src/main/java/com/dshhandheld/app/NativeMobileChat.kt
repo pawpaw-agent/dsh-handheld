@@ -1860,25 +1860,27 @@ internal fun NativeMobileChatScreen(
                     ChatMenuItem(R.drawable.lucide_ic_copy, "复制 Session ID") { menuOpen = false; copyText("Session ID", session.sessionId) }
                     ChatMenuItem(R.drawable.lucide_ic_file_text, "复制会话为 Markdown") { menuOpen = false; copySessionMarkdown() }
                     ChatMenuItem(R.drawable.lucide_ic_download, "下载 Session 日志") { menuOpen = false; downloadSessionLog() }
-                    ChatMenuItem(R.drawable.lucide_ic_pencil, "重命名") { menuOpen = false; renameOpen = true }
-                    ChatMenuItem(R.drawable.lucide_ic_archive, "归档会话") {
-                        menuOpen = false
-                        scope.launch {
-                            try {
-                                val raw = withContext(Dispatchers.IO) { activity.archiveSession(session.sessionId) }
-                                val env = JSONObject(raw)
-                                if (env.optBoolean("ok")) {
-                                    onToast("会话已归档")
-                                    onSessionsRefresh()
-                                    onBackHome()
-                                } else {
-                                    val err = env.optJSONObject("error")
-                                    if (err?.optString("code") == "workspace/session-active") archiveConfirm = true else onToast("归档失败：${err?.optString("message") ?: "未知错误"}")
-                                }
-                            } catch (ce: CancellationException) { throw ce } catch (t: Throwable) { onToast("归档失败：${t.message ?: "未知错误"}") }
+                    if (session.origin != "subagent") {
+                        ChatMenuItem(R.drawable.lucide_ic_pencil, "重命名") { menuOpen = false; renameOpen = true }
+                        ChatMenuItem(R.drawable.lucide_ic_archive, "归档会话") {
+                            menuOpen = false
+                            scope.launch {
+                                try {
+                                    val raw = withContext(Dispatchers.IO) { activity.archiveSession(session.sessionId) }
+                                    val env = JSONObject(raw)
+                                    if (env.optBoolean("ok")) {
+                                        onToast("会话已归档")
+                                        onSessionsRefresh()
+                                        onBackHome()
+                                    } else {
+                                        val err = env.optJSONObject("error")
+                                        if (err?.optString("code") == "workspace/session-active") archiveConfirm = true else onToast("归档失败：${err?.optString("message") ?: "未知错误"}")
+                                    }
+                                } catch (ce: CancellationException) { throw ce } catch (t: Throwable) { onToast("归档失败：${t.message ?: "未知错误"}") }
+                            }
                         }
                     }
-                    if (goal == null || goal?.phase == "complete") {
+                    if ((goal == null || goal?.phase == "complete") && session.origin != "subagent") {
                         ChatMenuItem(R.drawable.lucide_ic_sparkle, "设定目标") {
                             menuOpen = false
                             goalCreateDraft = ""

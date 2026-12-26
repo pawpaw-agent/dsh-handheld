@@ -58,5 +58,12 @@ class NativeSessionAddressTest {
         val invalidJson = runCatching { subagentPromptArgsJson("child", "not-json", "queue", "rid") }.exceptionOrNull()
         assertTrue(invalidJson is IllegalArgumentException)
         assertEquals("child", JSONObject(subagentInterruptArgsJson(" child ")).getString("childSessionId"))
+        val model = JSONObject(subagentSelectModelArgsJson(" child ", " prov ", " model ", "high")).getJSONObject("request")
+        assertEquals("child", model.getString("childSessionId"))
+        assertEquals("prov", model.getString("provider"))
+        assertEquals("model", model.getString("model"))
+        assertEquals("high", model.getString("reasoningEffort"))
+        val noEffort = JSONObject(subagentSelectModelArgsJson("child", "prov", "model", "  ")).getJSONObject("request")
+        assertFalse(noEffort.has("reasoningEffort"))
     }
 }
