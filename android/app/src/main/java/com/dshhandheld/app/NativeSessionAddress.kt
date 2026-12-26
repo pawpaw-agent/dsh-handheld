@@ -61,6 +61,16 @@ internal fun subagentPromptArgsJson(sessionId: String, contentJson: String, mode
     return JSONObject().put("request", request).toString()
 }
 
+/** subagents/selectModelByUser 请求：为子智能体会话选择模型（Host session/selectModel 会拒绝 subagent ownership）。 */
+internal fun subagentSelectModelArgsJson(sessionId: String, provider: String, model: String, reasoningEffort: String?): String {
+    val request = JSONObject()
+        .put("childSessionId", sessionId.trim())
+        .put("provider", provider.trim())
+        .put("model", model.trim())
+    if (!reasoningEffort.isNullOrBlank()) request.put("reasoningEffort", reasoningEffort.trim())
+    return JSONObject().put("request", request).toString()
+}
+
 /** subagents/interruptByUser 参数：按 childSessionId 中断运行中的子智能体（Host 不接受 session/cancel）。 */
 internal fun subagentInterruptArgsJson(childSessionId: String): String =
     JSONObject().put("childSessionId", childSessionId.trim()).toString()

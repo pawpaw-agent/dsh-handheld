@@ -700,11 +700,17 @@ private fun MobileDshApp(activity: NativeClientActivity, themeMode: DshThemeMode
     }
     fun applyModel(choice: MobileModelChoice) {
         modelChoice = choice
-        val sid = selectedSession?.sessionId ?: return
+        val current = selectedSession
+        val sid = current?.sessionId ?: return
+        val subagent = current.origin == "subagent" && current.parentSessionId.isNotBlank()
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    activity.sessionSelectModel(sid, choice.provider, choice.model, choice.effort.takeIf { it.isNotBlank() })
+                    if (subagent) {
+                        activity.subagentSelectModel(sid, choice.provider, choice.model, choice.effort.takeIf { it.isNotBlank() })
+                    } else {
+                        activity.sessionSelectModel(sid, choice.provider, choice.model, choice.effort.takeIf { it.isNotBlank() })
+                    }
                 }
                 showToast("已切换模型：${choice.name}${if (choice.effortLabel.isNotBlank() || choice.effort.isNotBlank()) " · ${choice.effortLabel.ifBlank { choice.effort }}" else ""}")
                 refresh()
