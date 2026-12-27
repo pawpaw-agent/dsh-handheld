@@ -1,15 +1,18 @@
 package com.dshhandheld.app
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.content.MutableContextWrapper
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.webkit.WebView
 import androidx.annotation.RequiresApi
 import com.dshhandheld.diag.DiagLog
 import com.dshhandheld.protocol.HarnessEventsClient
@@ -63,6 +66,47 @@ private const val TURN_NOTIFY_IDLE_GRACE_MS = 3_000L
  * 任务完成通知仍由 [Notifier] + Host 事件流提供，与隧道保活无关。
  */
 class DshApp : Application() {
+
+    /** WebView 保留实例（WebView 方案默认界面；跨 Activity 重建保活）。 */
+    @Volatile
+    var retainedWebView: WebView? = null
+        private set
+
+    /** 保活 WebView 的 context 包装器，随当前 MainActivity 切换，销毁时换回 application。 */
+    @Volatile
+    private var retainedWebViewContext: MutableContextWrapper? = null
+
+    /** 取保活 WebView；首次调用创建，每次 Activity 重建把 base context 指向新 Activity。 */
+    fun obtainWebView(activity: Activity): WebView {
+        val existing = retainedWebView
+        val wrapper = retainedWebViewContext
+        if (existing != null && wrapper != null) {
+            if (wrapper.baseContext !== activity) {
+                DiagLog.i(TAG, "obtainWebView: 复用保活实例，context → ${activity.javaClass.simpleName}")
+                wrapper.baseContext = activity
+            }
+            return existing
+        }
+        DiagLog.i(TAG, "obtainWebView: 首次创建")
+        val w = MutableContextWrapper(activity)
+        retainedWebViewContext = w
+        return WebView(w).also { view ->
+            retainedWebView = view
+        }
+    }
+
+    /** Activity 销毁时把 WebView context 换回 application，释放 Activity 引用。 */
+    fun releaseWebViewContext() {
+        retainedWebViewContext?.let {
+            if (it.baseContext !== this) {
+                DiagLog.i(TAG, "releaseWebViewContext: context → application")
+                it.baseContext = this
+            }
+        }
+    }
+
+    /** 事件流报告的「正在跑」状态（供旧 WebView MainActivity 决定后台是否 pauseTimers）。 */
+    val pageBusy: Boolean get() = runningSessions.isNotEmpty()
 
     // ── 前台判定 ────────────────────────────────────────────────────────
     /**
@@ -928,6 +972,12 @@ class DshApp : Application() {
 
         /** 普通偏好文件名（开关不是凭据，不必走 SecurePrefs）。 */
         const val PREFS = "dsh-handheld"
+
+        /** WebView 方案：连接后默认打开 WebView；原生 Compose 页保留为实验入口。 */
+        const val PREF_OPEN_NATIVE = "open_native_shell"
+
+        /** 旧原生页请求回到 WebView 的 Intent extra（兼容旧入口）。 */
+        const val EXTRA_OPEN_WEB = "open_web"
 
         /** 上次打开的会话 id：冷启动/重进首页时自动恢复，用户显式回首页/新会话时清空。 */
         const val PREF_LAST_SESSION_ID = "native_last_session_id"
