@@ -2,11 +2,13 @@
 
 **把 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）装进口袋的 Android 客户端。**
 
-仅使用 **Kotlin Compose 原生界面 + Rust 核心库（SSH 隧道 / dsh 协议 / token / 连接状态机）**；WebView 降级壳（旧网页壳）已于 2026-12-18 移除，App 内只有原生 UI。
+> **2026-12-28 方案切换**：默认界面切回 **WebView 壳**（沿用 2026-12-18 移除前最后一版 WebView 连接屏/壳，叠加当前 Rust 核心与连接状态机）；原生 Compose 界面保留为连接屏品牌行「原生（实验）」入口。下文标注「仅原生 / WebView 已移除」的段落是 2026-12-18～12-28 的历史记录，以本说明为准。
+
+默认使用 **WebView 壳 + Rust 核心库（SSH 隧道 / dsh 协议 / token / 连接状态机）**；原生 Compose 界面保留为实验入口。
 **服务端零改动**：不用装服务端插件，也不需要 `--host 0.0.0.0`。
 
 ```
-UI：Compose 原生界面（唯一界面；WebView 降级壳已移除）
+UI：WebView 默认界面（连接屏/多主机/网页壳；原生 Compose 实验入口）
    └─ Kotlin 编排（连接屏 / 主机 / 通知 / 生命周期）
         └─ UniFFI ─▶ Rust 核心 rust/dsh-core
              ├─ SSH 隧道（russh）与一次性 exec
@@ -165,7 +167,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 ## 移动端界面适配
 
-> **决定：只用自研 Compose 原生 UI；WebView 降级壳已于 2026-12-18 整体移除。**
+> **2026-12-28 已切回 WebView 默认方案（见顶部说明）**；以下保留 2026-12-18 至 12-28 的「只用原生 UI、WebView 已移除」历史决策记录。
 
 历史上的 WebView 注入层更早时候已移除（最后一次 2026-11-05），根因是宿主 DOM 无版本契约、升级即静默失效；WebView 壳本体随后按 `docs/native-mobile-web-parity-plan.md` 分两期删除（先隐藏入口与重写启动/令牌回归，再删栈与权限/文档）。详见 [`docs/archive/mobile-adaptation.md`](docs/archive/mobile-adaptation.md) 与 [`docs/archive/mobile-ui-verification.md`](docs/archive/mobile-ui-verification.md)（历史记录）。
 
