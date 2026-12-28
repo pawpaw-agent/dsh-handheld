@@ -74,6 +74,7 @@ class MainActivity : Activity() {
     private val alive = AtomicBoolean(false)
 
     private var localPageReady = false
+    @Volatile private var bridgeAllowed = false
     private var localPageLoading = false
     private var webVisible = false
     private var tokenAck = false
@@ -171,12 +172,14 @@ class MainActivity : Activity() {
             url ?: return
             if (url.startsWith(LOCAL_URL)) {
                 webVisible = false
+                bridgeAllowed = true
                 manager.markWebVisible(false)
                 localPageLoading = true
                 localPageReady = false
                 authFailed = false
             } else if (url.startsWith("http")) {
                 webVisible = true
+                bridgeAllowed = false
                 manager.markWebVisible(true)
                 localPageLoading = false
                 localPageReady = false
@@ -190,6 +193,7 @@ class MainActivity : Activity() {
             if (url.startsWith(LOCAL_URL)) {
                 localPageLoading = false
                 localPageReady = true
+                bridgeAllowed = true
                 webVisible = false
                 manager.markWebVisible(false)
                 pushState()
@@ -274,7 +278,9 @@ class MainActivity : Activity() {
             // DSH Web UI emits one CSS custom-state deprecation warning per pseudo-class; skip noise.
             if (msg.message().orEmpty().contains("Custom state pseudo classes are changing")) return true
             if (msg.messageLevel() >= ConsoleMessage.MessageLevel.WARNING) {
-                DiagLog.i(TAG, "页面 console[${msg.messageLevel()}] ${msg.message()} @${msg.sourceId()}:${msg.lineNumber()}")
+                val text = msg.message().orEmpty().replace('\n', ' ').take(300)
+                val src = msg.sourceId().orEmpty().substringBefore('?').takeLast(90)
+                DiagLog.i(TAG, "页面 console[${msg.messageLevel()}] $text @$src:${msg.lineNumber()}")
             }
             return true
         }
@@ -349,6 +355,7 @@ class MainActivity : Activity() {
         progressBar?.visibility = View.GONE
         webView.settings.textZoom = 100
         webView.stopLoading()
+        bridgeAllowed = true
         webView.removeJavascriptInterface(BRIDGE_NAME)
         webView.addJavascriptInterface(NativeBridge(), BRIDGE_NAME)
         webView.loadUrl(LOCAL_URL)
@@ -363,6 +370,7 @@ class MainActivity : Activity() {
             return
         }
         webVisible = true
+        bridgeAllowed = false
         localPageLoading = false
         localPageReady = false
         manager.markWebVisible(true)
@@ -480,7 +488,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun localOnly(): Boolean = webView.url.orEmpty().startsWith(LOCAL_URL) && !webVisible
+    private fun localOnly(): Boolean = bridgeAllowed && alive.get() && !webVisible
 
     inner class NativeBridge {
         @JavascriptInterface
@@ -493,7 +501,19 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun getState(): String = if (localOnly()) lastStateJson else "{}"
+        fun getState(): String = if (bridgeAllowed && !webVisible) lastStateJson else "{}"
+
+        @JavascriptInterface
+        fun logClient(level: String, message: String): String {
+            if (!localOnly()) return "{}"
+            val text = message.replace('\n', ' ').take(1000)
+            when (level.uppercase()) {
+                "E" -> DiagLog.e(TAG, "H5: $text")
+                "W" -> DiagLog.w(TAG, "H5: $text")
+                else -> DiagLog.i(TAG, "H5: $text")
+            }
+            return "{}"
+        }
 
         @JavascriptInterface
         fun refresh(): String = onUiString {

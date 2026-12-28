@@ -168,7 +168,15 @@ class HarnessEventsClient(
                     DiagLog.w(TAG, "api-session/added 没有 summary 对象")
                     return
                 }
-                DiagLog.i(TAG, "会话摘要：${summary.toString().take(500)}")
+                val proj = summary.optJSONObject("projections")
+                DiagLog.i(
+                    TAG,
+                    "会话摘要：id=${summary.optString("sessionId")} name=${summary.optString("name").take(40)}" +
+                        " origin=${summary.optString("origin")} parent=${summary.optString("parentSessionId")}" +
+                        " cwd=${summary.optString("cwd")} blank=${summary.optBoolean("blank")}" +
+                        " agentAvailable=${summary.optBoolean("agentAvailable")}" +
+                        " projAsOf=${proj?.optLong("asOfSeq", -1) ?: -1}"
+                )
                 val id = summary.optString("sessionId")
                 val name = pickSessionName(summary)
                 if (id.isNotBlank() && name.isNotBlank()) {
