@@ -383,6 +383,7 @@ class DshApp : Application() {
         super.onCreate()
         // 诊断日志必须最先起来：后面每一行 DiagLog 都依赖它把文件打开
         DiagLog.init(filesDir)
+        DiagLog.installCrashHandler()
         DiagLog.i(TAG, "rust core: ${com.dshhandheld.core.RustCore.version()}")
         DiagLog.i(TAG, "DshApp.onCreate: ${pkgVersion()}")
         reportLastExit()

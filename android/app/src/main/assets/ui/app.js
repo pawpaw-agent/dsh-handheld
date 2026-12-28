@@ -37,6 +37,24 @@
     return state.hosts.length ? state.hosts[0] : null;
   }
   function hasNative() { return !!(window.DshNative && typeof window.DshNative === 'object'); }
+  function reportJsError(message) {
+    try {
+      if (window.DshNative && typeof window.DshNative.logClient === 'function') {
+        window.DshNative.logClient('E', message);
+      }
+    } catch (_) { /* logging must never break the page */ }
+  }
+  window.addEventListener('error', function (ev) {
+    var detail = 'H5 error: ' + (ev.message || 'unknown');
+    if (ev.filename) detail += ' @' + ev.filename + ':' + (ev.lineno || 0) + ':' + (ev.colno || 0);
+    if (ev.error && ev.error.stack) detail += ' ' + ev.error.stack;
+    reportJsError(detail);
+  });
+  window.addEventListener('unhandledrejection', function (ev) {
+    var r = ev && ev.reason;
+    var text = r && (r.stack || r.message) ? (r.stack || r.message) : String(r);
+    reportJsError('H5 unhandledrejection: ' + text);
+  });
   function nativeJson(method) {
     if (!hasNative() || typeof window.DshNative[method] !== 'function') return null;
     var args = Array.prototype.slice.call(arguments, 1);
@@ -45,6 +63,7 @@
       if (!raw) return null;
       return JSON.parse(raw);
     } catch (e) {
+      reportJsError('nativeJson ' + method + ': ' + e);
       toast('本地接口错误：' + e);
       return null;
     }

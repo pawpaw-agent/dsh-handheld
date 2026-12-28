@@ -45,6 +45,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - **SSH + token 双重认证** — 密码/私钥登录（Rust 核心解析 OpenSSH/PEM 与 known_hosts TOFU）；自动提取并验证 dsh 启动 token，服务重启自动换票；401/403 自动清 cookie jar 后刷新 token 并重载（最多 2 次），失败回到本地页显示错误。
 - **隧道可靠重连** — Rust `TunnelManager` 状态机（连接/认证/本地转发、真流量探针、退避重试、nudge 立即重试）；自动连接成功后进入远程页；网络恢复/回前台检查隧道并唤醒页面；隧道端口漂移时自动用新基址重载 WebView。
 - **WebView 能力** — 顶部加载进度条、系统外链交给浏览器、下载走 DownloadManager（带 cookie/UA）、`<input type=file>` 文件选择/拍照 capture、麦克风权限（`RECORD_AUDIO` + WebView 授权）、Basic Auth、页面缩放（WebZoom）、多窗口探针、沉浸式全屏；保持进程级保活 WebView + `MutableContextWrapper`。
+- **日志/诊断** — `DiagLog`：内存环形 600 条 + `diag.log`/一代 `.1`（运行期 256KB 自动轮转）+ Java 崩溃栈捕获 + token/password/cookie/Authorization 打码 + 单条长度截断；H5 JS 异常经 `NativeBridge.logClient` 进日志；诊断页展示设备/Android/WebView 版本、连接/隧道/重试/退出原因、日志文件容量、本次与上一代日志尾部。
 - **已移除** — 原生 Compose 连接页/界面层、旧 View 连接屏/HostSwitcher/UiKit/LegacyConnectDecisions、原生聊天/设置/文件/终端/Jobs/自动化/插件/Agent Teams/Goal、Compose/markdown-renderer/Highlights/jsoup/AndroidSVG/PDFBox/Termux terminal-emulator/Robolectric/Roborazzi 及 golden；WebView 页面注入层自 2026-11-05 起已移除。
 
 ## Rust 核心
