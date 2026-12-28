@@ -1,11 +1,9 @@
 package com.dshhandheld.app
 
 import android.content.SharedPreferences
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.webkit.WebView
 import com.dshhandheld.diag.DiagLog
 import com.dshhandheld.protocol.SshTunnel
 import org.json.JSONArray
@@ -121,7 +119,7 @@ class ConnectionManager(
         }
         val cfg = activeConfig()
         if (autoConnectEnabled() && cfg != null && eligible(cfg)) {
-            DiagLog.i(TAG, "start: 自动连接 ${cfg.label}")
+            DiagLog.i(TAG, "start: 自动连接 hostId=${cfg.id}")
             connectConfig(cfg, force = false, openWeb = true)
         } else {
             phase = Phase.IDLE
@@ -182,7 +180,7 @@ class ConnectionManager(
         retryAttempt = 0
         retryNextAt = 0L
         retryLastError = null
-        DiagLog.i(TAG, "connect: ${cfg.label} force=$force openWeb=$openWeb gen=$gen")
+        DiagLog.i(TAG, "connect: hostId=${cfg.id} force=$force openWeb=$openWeb gen=$gen")
         listener.onStateChanged()
         Thread {
             val tunnel = runCatching { app.ensureTunnel(cfg, force = force) }.getOrNull()
@@ -502,11 +500,11 @@ class ConnectionManager(
             if (activeChanged && phase != Phase.IDLE) {
                 disconnectInternal(showLocal = true)
             }
-            DiagLog.i(TAG, "saveHost: id=${saved.id} label=${saved.label} activeChanged=$activeChanged")
+            DiagLog.i(TAG, "saveHost: id=${saved.id} activeChanged=$activeChanged")
             listener.onStateChanged()
             JSONObject().put("ok", true).put("id", saved.id).toString()
         } catch (e: Exception) {
-            DiagLog.w(TAG, "saveHost: 失败 ${e.message ?: "保存失败"}")
+            DiagLog.w(TAG, "saveHost: 失败 ${e.javaClass.simpleName}")
             JSONObject().put("ok", false).put("error", e.message ?: "保存失败").toString()
         }
     }
@@ -553,7 +551,7 @@ class ConnectionManager(
                 false
             }
             val ms = (System.nanoTime() - start) / 1_000_000L
-            DiagLog.i(TAG, "probe: host=${cfg.label} ok=$ok latency=${ms}ms")
+            DiagLog.i(TAG, "probe: hostId=${cfg.id} ok=$ok latency=${ms}ms")
             main.post {
                 noteHealth(cfg.id, ok, if (ok) "" else "探测失败")
                 listener.onProbeResult(cfg.id, ok, ms)
@@ -616,46 +614,6 @@ class ConnectionManager(
             .put("version", version)
             .put("rustVersion", rustVersion)
             .toString()
-    }
-
-    fun diagnosticsText(version: String, rustVersion: String): String {
-        val appCtx = app
-        val tunnel = app.liveTunnel()
-        val retry = app.currentRetryState()
-        val cfg = activeConfig()
-        return buildString {
-            append("── 当前状态 ──\n")
-            append("App 版本   ").append(version).append('\n')
-            append("Rust 核心  ").append(rustVersion).append('\n')
-            val webPkg = runCatching { WebView.getCurrentWebViewPackage() }.getOrNull()
-            append("设备       ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
-                .append(" · Android ").append(Build.VERSION.RELEASE).append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n")
-            append("WebView    ").append(webPkg?.versionName ?: "?").append('\n')
-            append("界面模式   ").append(if (webVisible) "WebView 远程页面" else "本地连接页").append('\n')
-            append("连接阶段   ").append(phase.name).append('\n')
-            append("自动连接   ").append(autoConnectEnabled()).append('\n')
-            append("任务提醒   ").append(notifyEnabled()).append('\n')
-            append("主机数量   ").append(hosts().size).append('\n')
-            append("当前电脑   ").append(cfg?.let { "${it.label}（${it.user}@${it.host}:${it.port}）" } ?: "（无）").append('\n')
-            append("隧道基址   ").append(tunnel?.localBaseUrl ?: "（无）")
-            if (tunnel != null) append("   健康=").append(tunnel.isHealthy())
-            append('\n')
-            append("自动重试   ").append(retry.attempt).append(" 次（0 = 不在重试），nextInMs=")
-                .append(if (retry.nextAtMs > 0L) retry.nextAtMs - SystemClock.elapsedRealtime() else 0L)
-                .append('\n')
-            append("上次错误   ").append(app.lastTunnelError ?: "（无）").append('\n')
-            append("页面错误   ").append(webError ?: "（无）").append('\n')
-            append("\n── 上次退出 ──\n")
-            append(DiagLog.lastExitSummary ?: "（无记录：首次运行，或系统低于 Android 11）").append('\n')
-            append("\n── 日志文件 ──\n")
-            append(DiagLog.fileInfo()).append('\n')
-            append("\n── 本次运行日志（").append(DiagLog.stats()).append("）──\n")
-            append(DiagLog.snapshot().ifEmpty { "（空）" }).append('\n')
-            val tail = DiagLog.persistedTail()
-            if (tail.isNotEmpty()) {
-                append("\n── 磁盘日志尾部（含上一次运行）──\n").append(tail).append('\n')
-            }
-        }
     }
 
     companion object {

@@ -51,6 +51,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.widget.doAfterTextChanged
 import com.dshhandheld.core.RustCore
 import com.dshhandheld.diag.DiagLog
+import com.dshhandheld.diag.diagnosticSummary
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -74,13 +75,13 @@ class MainActivity : Activity() {
     private val alive = AtomicBoolean(false)
 
     private var localPageReady = false
-    @Volatile private var bridgeAllowed = false
     private var localPageLoading = false
-    private var webVisible = false
+    @Volatile private var webVisible = false
     private var tokenAck = false
     private var authFailed = false
     private var authReloads = 0
-    private var lastStateJson = "{}"
+    @Volatile private var lastStateJson = "{}"
+    @Volatile private var activeBridge: NativeBridge? = null
 
     private var webFileCallback: ValueCallback<Array<Uri>>? = null
     private var captureOutput: File? = null
@@ -164,7 +165,7 @@ class MainActivity : Activity() {
             loadLocalPage()
             manager.start()
         }
-        DiagLog.i(TAG, "onCreate: webVisible=$webVisible url=$currentUrl live=${live?.localBaseUrl}")
+        DiagLog.i(TAG, "onCreate: webVisible=$webVisible page=${pageKind(currentUrl)} live=${live?.localBaseUrl}")
     }
 
     private fun buildWebViewClient(): WebViewClient = object : WebViewClient() {
@@ -172,14 +173,13 @@ class MainActivity : Activity() {
             url ?: return
             if (url.startsWith(LOCAL_URL)) {
                 webVisible = false
-                bridgeAllowed = true
                 manager.markWebVisible(false)
                 localPageLoading = true
                 localPageReady = false
                 authFailed = false
             } else if (url.startsWith("http")) {
                 webVisible = true
-                bridgeAllowed = false
+                activeBridge = null
                 manager.markWebVisible(true)
                 localPageLoading = false
                 localPageReady = false
@@ -193,7 +193,6 @@ class MainActivity : Activity() {
             if (url.startsWith(LOCAL_URL)) {
                 localPageLoading = false
                 localPageReady = true
-                bridgeAllowed = true
                 webVisible = false
                 manager.markWebVisible(false)
                 pushState()
@@ -202,18 +201,18 @@ class MainActivity : Activity() {
             }
             if (!url.startsWith("http")) return
             if (authFailed) {
-                DiagLog.w(TAG, "onPageFinished: 主框架认证失败，保留 authFailed url=$url")
+                DiagLog.w(TAG, "onPageFinished: 主框架认证失败，保留 authFailed page=${pageKind(url)}")
                 return
             }
             authReloads = 0
             if (!url.contains("?token=")) {
                 tokenAck = true
-                DiagLog.i(TAG, "onPageFinished: 远程页面加载完成 ack=true url=$url")
+                DiagLog.i(TAG, "onPageFinished: 远程页面加载完成 ack=true page=${pageKind(url)}")
                 WebZoom.applyTextZoom(webView, prefs)
                 WebZoom.applyScale(webView, prefs)
                 manager.clearWebError()
             } else {
-                DiagLog.i(TAG, "onPageFinished: token 交换中间页 url=$url")
+                DiagLog.i(TAG, "onPageFinished: token 交换中间页")
             }
         }
 
@@ -229,7 +228,7 @@ class MainActivity : Activity() {
             val url = request.url?.toString().orEmpty()
             if (!url.startsWith("http")) return
             val msg = error?.description?.toString()?.ifBlank { "网络错误" } ?: "网络错误"
-            DiagLog.w(TAG, "onReceivedError: code=${error?.errorCode} desc=$msg url=$url")
+            DiagLog.w(TAG, "onReceivedError: code=${error?.errorCode} desc=$msg page=${pageKind(url)}")
             manager.reportWebError("页面加载失败：$msg")
         }
 
@@ -238,7 +237,7 @@ class MainActivity : Activity() {
             val url = request.url?.toString().orEmpty()
             if (!url.startsWith("http")) return
             val code = resp?.statusCode ?: 0
-            DiagLog.w(TAG, "onReceivedHttpError: HTTP $code url=$url")
+            DiagLog.w(TAG, "onReceivedHttpError: HTTP $code page=${pageKind(url)}")
             if (code == 401 || code == 403) {
                 authFailed = true
                 handleAuthFailure()
@@ -259,7 +258,7 @@ class MainActivity : Activity() {
             val origin = request.origin?.toString().orEmpty()
             val wantsMic = request.resources?.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) == true
             if (!wantsMic || !TunnelOrigin.isTunnel(origin)) {
-                DiagLog.i(TAG, "页面权限请求：拒绝（origin=$origin）")
+                DiagLog.i(TAG, "页面权限请求：拒绝（page=${pageKind(origin)}）")
                 request.deny()
                 return
             }
@@ -277,10 +276,11 @@ class MainActivity : Activity() {
             msg ?: return false
             // DSH Web UI emits one CSS custom-state deprecation warning per pseudo-class; skip noise.
             if (msg.message().orEmpty().contains("Custom state pseudo classes are changing")) return true
-            if (msg.messageLevel() >= ConsoleMessage.MessageLevel.WARNING) {
+            val level = msg.messageLevel()
+            if (level == ConsoleMessage.MessageLevel.WARNING || level == ConsoleMessage.MessageLevel.ERROR) {
                 val text = msg.message().orEmpty().replace('\n', ' ').take(300)
-                val src = msg.sourceId().orEmpty().substringBefore('?').takeLast(90)
-                DiagLog.i(TAG, "页面 console[${msg.messageLevel()}] $text @$src:${msg.lineNumber()}")
+                val line = "页面 console $text @${pageKind(msg.sourceId())}:${msg.lineNumber()}"
+                if (level == ConsoleMessage.MessageLevel.ERROR) DiagLog.e(TAG, line) else DiagLog.w(TAG, line)
             }
             return true
         }
@@ -355,9 +355,10 @@ class MainActivity : Activity() {
         progressBar?.visibility = View.GONE
         webView.settings.textZoom = 100
         webView.stopLoading()
-        bridgeAllowed = true
         webView.removeJavascriptInterface(BRIDGE_NAME)
-        webView.addJavascriptInterface(NativeBridge(), BRIDGE_NAME)
+        val bridge = NativeBridge()
+        activeBridge = bridge
+        webView.addJavascriptInterface(bridge, BRIDGE_NAME)
         webView.loadUrl(LOCAL_URL)
         DiagLog.i(TAG, "loadLocalPage")
     }
@@ -370,7 +371,7 @@ class MainActivity : Activity() {
             return
         }
         webVisible = true
-        bridgeAllowed = false
+        activeBridge = null
         localPageLoading = false
         localPageReady = false
         manager.markWebVisible(true)
@@ -488,9 +489,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun localOnly(): Boolean = bridgeAllowed && alive.get() && !webVisible
-
     inner class NativeBridge {
+        // A bridge from a previous document must not regain access on the next local load.
+        private fun localOnly() = activeBridge === this && alive.get() && !webVisible
+
+        private val checking = AtomicBoolean()
+        private val webVersion = runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull()
+        private val device = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} " +
+            "(SDK ${Build.VERSION.SDK_INT})\nWebView ${webVersion ?: "?"}"
+
         @JavascriptInterface
         fun ready() {
             onUiVoid {
@@ -501,7 +508,7 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun getState(): String = if (bridgeAllowed && !webVisible) lastStateJson else "{}"
+        fun getState(): String = if (localOnly()) lastStateJson else "{}"
 
         @JavascriptInterface
         fun logClient(level: String, message: String): String {
@@ -634,21 +641,48 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun diagnostics(): String = onUiString {
-            if (!localOnly()) return@onUiString ""
-            val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName?.toString() ?: "?" }.getOrDefault("?")
-            val rust = runCatching { RustCore.version() }.getOrDefault("?")
-            manager.diagnosticsText(version, rust)
+        fun diagnostics(): String {
+            if (!localOnly()) return ""
+            val summary = diagnosticSummary(lastStateJson, device, app().lastTunnelError)
+            return summary + "\n" + DiagLog.report()
+        }
+
+        @JavascriptInterface
+        fun checkTunnel(): String {
+            if (!localOnly()) return "{}"
+            val tunnel = app().sshTunnel ?: return "{}"
+            if (!checking.compareAndSet(false, true)) return "{\"busy\":true}"
+            val base = tunnel.localBaseUrl
+            Thread({
+                val ok = runCatching { tunnel.isHealthy() }.getOrDefault(false)
+                runOnUiThread {
+                    checking.set(false)
+                    if (!localOnly()) return@runOnUiThread
+                    val result = when {
+                        tunnel !== app().sshTunnel || tunnel.localBaseUrl != base -> "隧道已变化，请重新检测"
+                        ok -> "隧道检测通过"
+                        else -> "隧道检测失败"
+                    }
+                    DiagLog.i(TAG, result)
+                    callLocalJs("window.DshUi&&DshUi.onTunnelCheck(${JSONObject.quote(result)})")
+                }
+            }, "diag-probe").apply { isDaemon = true; start() }
+            return "{\"started\":true}"
         }
 
         @JavascriptInterface
         fun copyText(label: String, text: String): String = onUiString {
-            val safeLabel = label.ifBlank { "DSH" }
-            runCatching {
-                getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText(safeLabel, text))
-            }
-            "{\"ok\":true}"
+            if (!localOnly()) return@onUiString "{}"
+            val ok = runCatching {
+                val clipboard = getSystemService(ClipboardManager::class.java) ?: return@runCatching false
+                val clip = ClipData.newPlainText(label.ifBlank { "DSH" }, text)
+                clip.description.extras = android.os.PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+                clipboard.setPrimaryClip(clip)
+                true
+            }.getOrDefault(false)
+            "{\"ok\":$ok}"
         }
     }
 
@@ -749,7 +783,7 @@ class MainActivity : Activity() {
 
     private fun enqueueDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?) {
         val filename = runCatching { URLUtil.guessFileName(url, contentDisposition, mimeType) }.getOrDefault("dsh-download")
-        DiagLog.i(TAG, "onDownloadStart: name=$filename mime=$mimeType url=${url.take(140)}")
+        DiagLog.i(TAG, "onDownloadStart: mime=$mimeType page=${pageKind(url)}")
         try {
             val request = DownloadManager.Request(Uri.parse(url)).apply {
                 setMimeType(mimeType ?: "application/octet-stream")
@@ -825,7 +859,7 @@ class MainActivity : Activity() {
         } else {
             pushState()
         }
-        DiagLog.i(TAG, "onResume: url=${webView.url} tunnel=${app.sshTunnel != null}")
+        DiagLog.i(TAG, "onResume: page=${pageKind(webView.url)} tunnel=${app.sshTunnel != null}")
     }
 
     override fun onPause() {
@@ -839,6 +873,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         DiagLog.i(TAG, "onDestroy: isFinishing=$isFinishing")
         alive.set(false)
+        activeBridge = null
         if (::manager.isInitialized) manager.dispose()
         val app = application as? DshApp
         app?.releaseWebViewContext()
@@ -924,6 +959,13 @@ class MainActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun pageKind(url: String?): String = when {
+        url.isNullOrBlank() -> "empty"
+        url.startsWith(LOCAL_URL) -> "local"
+        TunnelOrigin.isTunnel(url) -> "tunnel"
+        else -> "other"
+    }
 
     private fun originOf(url: String): String = runCatching {
         val u = Uri.parse(url)

@@ -286,7 +286,7 @@ class DshApp : Application() {
         val token = TokenFetcher.fetch(t, prefs, remotePortOverride)
         if (token != null) {
             val generation = tokenGeneration.incrementAndGet()
-            DiagLog.i(TAG, "token: 刷新成功（generation=$generation），同步事件流")
+            DiagLog.i(TAG, "token 刷新成功（generation=$generation），同步事件流")
             syncEventsClient()
         }
         return token
@@ -334,7 +334,7 @@ class DshApp : Application() {
             // 比恒定的「回到 App 看结果」有用；也绝不显示空名。
             val label = sessionNames[sessionId]?.takeIf { it.isNotBlank() }
                 ?: "会话 …${sessionId.takeLast(6)}"
-            DiagLog.i(TAG, "回合完成通知：会话=$sessionId 标签=$label（有名字=${sessionNames.containsKey(sessionId)}）")
+            DiagLog.i(TAG, "回合完成通知：会话=$sessionId（有名字=${sessionNames.containsKey(sessionId)}）")
             Notifier.turnDone(this, label, sessionId)
         }
         pendingTurnNotifications[sessionId] = pending
@@ -383,7 +383,6 @@ class DshApp : Application() {
         super.onCreate()
         // 诊断日志必须最先起来：后面每一行 DiagLog 都依赖它把文件打开
         DiagLog.init(filesDir)
-        DiagLog.installCrashHandler()
         DiagLog.i(TAG, "rust core: ${com.dshhandheld.core.RustCore.version()}")
         DiagLog.i(TAG, "DshApp.onCreate: ${pkgVersion()}")
         reportLastExit()

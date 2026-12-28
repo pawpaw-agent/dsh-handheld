@@ -41,11 +41,11 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 - **本地 H5 连接页** — 内置 `assets/ui/index.html`（深/浅色自适应）：连接状态、自动重试倒计时、主机卡片（当前/认证方式/健康摘要）、主机编辑底部弹层（名称/地址/SSH 端口/账号/密码或私钥文件+口令/高级端口，密码不回显、留空保留）、删除确认、TCP 测试、启动自动连接开关、任务完成提醒开关、重置信任主机、运行诊断（可复制）与版本信息。
 - **全屏 WebView 远程页** — 连接成功后加载 dsh 官方前端（对话/轨迹、设置、插件、Agent Teams、Goal、语音、终端、文件、交付物等与桌面 Web 一致），页面零注入；远程页不注入 NativeBridge；按返回键回到本地连接页（可切换/编辑电脑、打开网页或断开连接）。
-- **ConnectionManager 单一逻辑入口** — 主机 CRUD（`HostDraft.mergeHostDraft` 纯逻辑合并 + 保留已保存密钥；同端点复用）、当前主机、`ensureTunnel` 拨号/切换/取消、`refreshLaunchToken`、Rust 自动重试镜像、隧道基址变化重载、健康记录与 TCP 探测、状态 JSON 与诊断文本；`MainActivity` 只负责 WebView 生命周期与能力。
+- **ConnectionManager 单一逻辑入口** — 主机 CRUD（`HostDraft.mergeHostDraft` 纯逻辑合并 + 保留已保存密钥；同端点复用）、当前主机、`ensureTunnel` 拨号/切换/取消、`refreshLaunchToken`、Rust 自动重试镜像、隧道基址变化重载、健康记录与 TCP 探测、状态 JSON；`MainActivity` 只负责 WebView 生命周期与能力。
 - **SSH + token 双重认证** — 密码/私钥登录（Rust 核心解析 OpenSSH/PEM 与 known_hosts TOFU）；自动提取并验证 dsh 启动 token，服务重启自动换票；401/403 自动清 cookie jar 后刷新 token 并重载（最多 2 次），失败回到本地页显示错误。
 - **隧道可靠重连** — Rust `TunnelManager` 状态机（连接/认证/本地转发、真流量探针、退避重试、nudge 立即重试）；自动连接成功后进入远程页；网络恢复/回前台检查隧道并唤醒页面；隧道端口漂移时自动用新基址重载 WebView。
 - **WebView 能力** — 顶部加载进度条、系统外链交给浏览器、下载走 DownloadManager（带 cookie/UA）、`<input type=file>` 文件选择/拍照 capture、麦克风权限（`RECORD_AUDIO` + WebView 授权）、Basic Auth、页面缩放（WebZoom）、多窗口探针、沉浸式全屏；保持进程级保活 WebView + `MutableContextWrapper`。
-- **日志/诊断** — `DiagLog`：内存环形 600 条 + `diag.log`/一代 `.1`（运行期 256KB 自动轮转）+ Java 崩溃栈捕获 + token/password/cookie/Authorization 打码 + 单条长度截断；H5 JS 异常经 `NativeBridge.logClient` 进日志；诊断页展示设备/Android/WebView 版本、连接/隧道/重试/退出原因、日志文件容量、本次与上一代日志尾部。
+- **日志/诊断** — 普通事件统一脱敏后写入 logcat 和内存时间线（最多 600 条、96 KiB），后台按 UTF-8 实际字节写 `diag.log`，每代 256 KiB，保留一代 `.1`。最近一次未捕获的 Java 异常单独同步写入 `diag.crash`，不随普通日志轮转。日志仅存本机，无自动上传。
 - **已移除** — 原生 Compose 连接页/界面层、旧 View 连接屏/HostSwitcher/UiKit/LegacyConnectDecisions、原生聊天/设置/文件/终端/Jobs/自动化/插件/Agent Teams/Goal、Compose/markdown-renderer/Highlights/jsoup/AndroidSVG/PDFBox/Termux terminal-emulator/Robolectric/Roborazzi 及 golden；WebView 页面注入层自 2026-11-05 起已移除。
 
 ## Rust 核心
@@ -136,7 +136,8 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 ## 出问题时怎么拿证据
 
-- **手机上**：本地连接页的 **「运行诊断」** —— 上次进程退出原因、当前状态、本次运行日志、磁盘上含上次运行的日志尾部，可一键复制。
+- **手机上**：打开本地连接页的 **「运行诊断」**，直接查看连接状态快照、系统退出记录、最近一次 Java 崩溃、本次日志和启动前最近 48 KiB。查看不拨号；点击 **「检测隧道」** 才会在后台检查当前隧道，结果显示在报告顶部。
+- **分享前**：点「复制全部」会写入系统剪贴板。常见凭据会遮盖，但旧日志、设备信息、会话 ID 和第三方报错仍可能包含隐私，请先检查。Java 崩溃记录保留至下次 Java 崩溃；原生崩溃和 ANR 依赖 Android 的退出记录，不提供完整栈。
 - **连着电脑时**：
 
   ```sh
@@ -154,11 +155,11 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 android/
   app/                         # App 本体（唯一模块，WebView-only）
     src/main/java/com/dshhandheld/
-      app/                     # MainActivity（WebView 壳 + NativeBridge）/ ConnectionManager（主机/隧道/token/重试/诊断）+ HostDraft（主机草稿合并）/ DshApp（隧道/重试/事件流/通知）/ HostHealth / SshConfig+SshHosts / TokenFetcher / Notifier / DiagLog / WebZoom+TunnelOrigin
+      app/                     # MainActivity（WebView 壳 + NativeBridge）/ ConnectionManager（主机/隧道/token/重试）+ HostDraft（主机草稿合并）/ DshApp（隧道/重试/事件流/通知）/ HostHealth / SshConfig+SshHosts / TokenFetcher / Notifier / WebZoom+TunnelOrigin
       core/                    # RustCore：UniFFI 生成绑定的薄包装
       uniffi/                  # 生成的 Kotlin 绑定（scripts/gen-rust-bindings.sh，勿手改）
       protocol/                # SshTunnel（Rust SshSession 编排）/ HarnessEventsClient
-      diag/                    # DiagLog
+      diag/                    # DiagLog / LogText / JournalBuffer / JournalFiles / DiagnosticSummary
     src/main/assets/ui/        # 本地 H5 连接页：index.html / style.css / app.js
     src/test/                  # 纯 JVM 单测（HostDraft/SshConfig/SshHosts/HostHealth/token 错误映射/隧道提示）
 rust/

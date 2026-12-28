@@ -187,7 +187,7 @@ object Notifier {
             .build()
         runCatching {
             context.getSystemService(NotificationManager::class.java)?.notify(ID_TURN, n)
-        }.onFailure { DiagLog.w(TAG, "notify 失败：${it.javaClass.simpleName}: ${it.message}") }
-        DiagLog.i(TAG, "已发任务完成通知：$text（session=${sessionId.orEmpty()}）")
+        }.onSuccess { DiagLog.i(TAG, "已发任务完成通知：session=${sessionId.orEmpty()}") }
+            .onFailure { DiagLog.w(TAG, "notify 失败：${it.javaClass.simpleName}: ${it.message}") }
     }
 }

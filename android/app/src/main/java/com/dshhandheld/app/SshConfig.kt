@@ -295,7 +295,7 @@ object SshHosts {
         val legacy = SshConfig.load(prefs) ?: return emptyList()
         val migrated = legacy.copy(id = legacy.id.ifBlank { newId() })
         save(prefs, listOf(migrated), migrated.id)
-        DiagLog.i(TAG, "已把旧的单条配置迁移成主机列表：${migrated.label}")
+        DiagLog.i(TAG, "已把旧的单条配置迁移成主机列表：id=${migrated.id}")
         return listOf(migrated)
     }
 

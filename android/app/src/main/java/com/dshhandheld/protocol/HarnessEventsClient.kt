@@ -171,16 +171,15 @@ class HarnessEventsClient(
                 val proj = summary.optJSONObject("projections")
                 DiagLog.i(
                     TAG,
-                    "会话摘要：id=${summary.optString("sessionId")} name=${summary.optString("name").take(40)}" +
+                    "会话摘要：id=${summary.optString("sessionId")}" +
                         " origin=${summary.optString("origin")} parent=${summary.optString("parentSessionId")}" +
-                        " cwd=${summary.optString("cwd")} blank=${summary.optBoolean("blank")}" +
+                        " blank=${summary.optBoolean("blank")}" +
                         " agentAvailable=${summary.optBoolean("agentAvailable")}" +
                         " projAsOf=${proj?.optLong("asOfSeq", -1) ?: -1}"
                 )
                 val id = summary.optString("sessionId")
                 val name = pickSessionName(summary)
                 if (id.isNotBlank() && name.isNotBlank()) {
-                    DiagLog.i(TAG, "会话名：$id → $name")
                     runCatching { onSessionNamed(id, name) }
                         .onFailure { DiagLog.w(TAG, "onSessionNamed 回调抛异常：${it.message}") }
                 }
