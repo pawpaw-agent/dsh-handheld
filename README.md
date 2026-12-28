@@ -2,12 +2,12 @@
 
 **把 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）装进口袋的 Android 客户端。**
 
-> **2026-12-28 WebView-only**：App 只保留 **WebView 壳 + Rust 核心库（SSH 隧道 / dsh 协议 / token / 连接状态机）**；原生 Compose UI、原生连接页、设置/文件/终端/Jobs 等原生界面代码与 Compose/Robolectric/Roborazzi/第三方 UI 依赖已在本轮彻底删除。下文标注「原生界面」的历史段落已归档（见 `docs/native-mobile-web-parity-plan.md`）。
+> **2026-12-28 WebView-only 重构**：App 现在由 **本地 H5 连接页 + WebView 远程 DSH 页面 + Rust 核心库（SSH 隧道 / dsh 协议 / token / 连接状态机）** 组成。旧的 View 连接屏、HostSwitcher、UiKit、Compose 原生 UI、设置/文件/终端/Jobs 等全部删除；主机/隧道/token/重试/健康/诊断逻辑集中在 `ConnectionManager`，本地 H5 通过只对本地页暴露的 `NativeBridge` JSON 接口交互。
 
 **服务端零改动**：不用装服务端插件，也不需要 `--host 0.0.0.0`。
 
 ```
-UI：WebView 壳（旧 View 连接屏/多主机/网页壳）
+UI：本地 H5 连接页（assets/ui）+ 远程 WebView（dsh web）
    └─ Kotlin 编排（连接屏 / 主机 / 通知 / 生命周期）
         └─ UniFFI ─▶ Rust 核心 rust/dsh-core
              ├─ SSH 隧道（russh）与一次性 exec
@@ -37,15 +37,15 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 ## 功能
 
-### WebView 壳（唯一界面）
+### WebView 壳（唯一界面，2026-12-28 重构）
 
-- **全屏 WebView** — 加载 dsh 官方前端（对话/轨迹、设置、插件、Agent Teams、Goal、语音、终端、文件、交付物等直接与桌面 Web 一致）；页面零注入。
-- **连接屏与多主机** — 旧版黑白色 View 连接屏 + UiKit + HostSwitcher：多主机列表/新增/保存/删除、TCP 延迟探针、上次结果、网页态可拖动主机胶囊、底部主机弹层与快速切换、失败换一台。
-- **SSH + token 双重认证** — 密码/私钥登录（Rust 核心解析 OpenSSH/PEM 与 known_hosts TOFU）；自动提取并验证 dsh 启动 token，服务重启自动换票；401/431 自动清 cookie jar 后重新走 token 交换。
-- **隧道可靠重连** — Rust `TunnelManager` 状态机（连接/认证/本地转发、真流量探针、退避重试、nudge 立即重试）；网络恢复/回前台立即拨号；隧道端口漂移时自动重载 WebView，同 origin 恢复时推 `offline→online` 让页面自行重连。
-- **WebView 能力** — 顶部加载进度条、错误页（重试/换服务器/诊断）、Basic Auth 弹窗、外链交给系统浏览器、下载走 DownloadManager（带 cookie/UA）、`<input type=file>` 选择与拍照 capture、麦克风权限（`RECORD_AUDIO` + WebView 授权）、页面缩放（WebZoom）、多窗口探针。
-- **连接设置 / 诊断 / 通知** — 连接设置（启动时自动连接、任务完成提醒、重置已信任电脑身份、版本号）；全屏诊断（上次退出原因、当前状态、内存/磁盘日志、复制）；任务完成通知（默认关闭，Android 13+ 运行时权限）。
-- **已移除** — 原生 Compose 连接页/界面层、原生聊天/设置/文件/终端/Jobs/自动化/插件/Agent Teams/Goal、Compose 依赖、markdown-renderer、Highlights、jsoup、AndroidSVG、PDFBox、Termux terminal-emulator、Robolectric/Roborazzi 及全部 golden；WebView 页面注入层自 2026-11-05 起已移除。
+- **本地 H5 连接页** — 内置 `assets/ui/index.html`（深/浅色自适应）：连接状态、自动重试倒计时、主机卡片（当前/认证方式/健康摘要）、主机编辑底部弹层（名称/地址/SSH 端口/账号/密码或私钥文件+口令/高级端口，密码不回显、留空保留）、删除确认、TCP 测试、启动自动连接开关、任务完成提醒开关、重置信任主机、运行诊断（可复制）与版本信息。
+- **全屏 WebView 远程页** — 连接成功后加载 dsh 官方前端（对话/轨迹、设置、插件、Agent Teams、Goal、语音、终端、文件、交付物等与桌面 Web 一致），页面零注入；远程页不注入 NativeBridge；按返回键回到本地连接页（可切换/编辑电脑、打开网页或断开连接）。
+- **ConnectionManager 单一逻辑入口** — 主机 CRUD（`HostDraft.mergeHostDraft` 纯逻辑合并 + 保留已保存密钥；同端点复用）、当前主机、`ensureTunnel` 拨号/切换/取消、`refreshLaunchToken`、Rust 自动重试镜像、隧道基址变化重载、健康记录与 TCP 探测、状态 JSON 与诊断文本；`MainActivity` 只负责 WebView 生命周期与能力。
+- **SSH + token 双重认证** — 密码/私钥登录（Rust 核心解析 OpenSSH/PEM 与 known_hosts TOFU）；自动提取并验证 dsh 启动 token，服务重启自动换票；401/403 自动清 cookie jar 后刷新 token 并重载（最多 2 次），失败回到本地页显示错误。
+- **隧道可靠重连** — Rust `TunnelManager` 状态机（连接/认证/本地转发、真流量探针、退避重试、nudge 立即重试）；自动连接成功后进入远程页；网络恢复/回前台检查隧道并唤醒页面；隧道端口漂移时自动用新基址重载 WebView。
+- **WebView 能力** — 顶部加载进度条、系统外链交给浏览器、下载走 DownloadManager（带 cookie/UA）、`<input type=file>` 文件选择/拍照 capture、麦克风权限（`RECORD_AUDIO` + WebView 授权）、Basic Auth、页面缩放（WebZoom）、多窗口探针、沉浸式全屏；保持进程级保活 WebView + `MutableContextWrapper`。
+- **已移除** — 原生 Compose 连接页/界面层、旧 View 连接屏/HostSwitcher/UiKit/LegacyConnectDecisions、原生聊天/设置/文件/终端/Jobs/自动化/插件/Agent Teams/Goal、Compose/markdown-renderer/Highlights/jsoup/AndroidSVG/PDFBox/Termux terminal-emulator/Robolectric/Roborazzi 及 golden；WebView 页面注入层自 2026-11-05 起已移除。
 
 ## Rust 核心
 
@@ -102,7 +102,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 工具链：AGP 9.4（内置 Kotlin 2.2.10）、JDK 21、compileSdk 37、targetSdk 35、minSdk 26。
 
-- UI：仅 Android View 连接屏（`MainActivity`/`UiKit`/`HostSwitcher`）+ 系统 WebView；无 Compose、markdown-renderer、Highlights、jsoup、AndroidSVG、PDFBox、Termux terminal-emulator 等原生 UI 依赖。
+- UI：本地 H5 连接页（`assets/ui`，纯 HTML/CSS/JS）+ 系统 WebView；Java/Kotlin 层只剩 WebView 壳与 `ConnectionManager`/`HostDraft` 等逻辑；无 Compose、markdown-renderer、Highlights、jsoup、AndroidSVG、PDFBox、Termux terminal-emulator 等原生 UI 依赖。
 - `androidx.core:core-ktx:1.18.0`（FileProvider/Compat）。
 - Rust core：UniFFI 0.33、russh、tokio、reqwest、tokio-tungstenite、serde_json、uuid；JNA AAR 加载 `libdsh_core.so`。
 - 单测（test 依赖，不进 APK）：JUnit 4 + `org.json`；纯 JVM 逻辑测试，无 Robolectric/Compose/Roborazzi。CI `test` job 运行 `:app:testDebugUnitTest`。
@@ -135,7 +135,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 
 ## 出问题时怎么拿证据
 
-- **手机上**：连接屏右上角 **「诊断」** —— 上次进程退出原因、本次运行日志、磁盘上含上次运行的日志尾部，可一键复制。
+- **手机上**：本地连接页的 **「运行诊断」** —— 上次进程退出原因、当前状态、本次运行日志、磁盘上含上次运行的日志尾部，可一键复制。
 - **连着电脑时**：
 
   ```sh
@@ -153,12 +153,13 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 android/
   app/                         # App 本体（唯一模块，WebView-only）
     src/main/java/com/dshhandheld/
-      app/                     # MainActivity（View 连接屏 + WebView 壳）/ DshApp（隧道/重试/事件流/通知）/ HostSwitcher+UiKit+WebZoom+TunnelOrigin+HostChipPos / HostHealth / SshConfig+SshHosts / TokenFetcher / Notifier / DiagLog
+      app/                     # MainActivity（WebView 壳 + NativeBridge）/ ConnectionManager（主机/隧道/token/重试/诊断）+ HostDraft（主机草稿合并）/ DshApp（隧道/重试/事件流/通知）/ HostHealth / SshConfig+SshHosts / TokenFetcher / Notifier / DiagLog / WebZoom+TunnelOrigin
       core/                    # RustCore：UniFFI 生成绑定的薄包装
       uniffi/                  # 生成的 Kotlin 绑定（scripts/gen-rust-bindings.sh，勿手改）
       protocol/                # SshTunnel（Rust SshSession 编排）/ HarnessEventsClient
       diag/                    # DiagLog
-    src/test/                  # 纯 JVM 单测（SshConfig/SshHosts/HostHealth/HostChipPos/token 错误映射/隧道提示）
+    src/main/assets/ui/        # 本地 H5 连接页：index.html / style.css / app.js
+    src/test/                  # 纯 JVM 单测（HostDraft/SshConfig/SshHosts/HostHealth/token 错误映射/隧道提示）
 rust/
   dsh-core/                    # Rust 核心：SSH 隧道 + dsh 协议客户端（UniFFI 导出）
   dsh-core/src/bin/            # uniffi-bindgen

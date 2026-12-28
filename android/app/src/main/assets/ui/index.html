@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="color-scheme" content="dark light">
+  <title>DSH Handheld</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none"><rect width="48" height="48" rx="14" fill="currentColor" opacity=".12"/><path d="M14 17l7 7-7 7M24 31h10" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div class="brand-text">
+          <h1>DSH Handheld</h1>
+          <p>DeepSeek Harness</p>
+        </div>
+      </div>
+      <div id="phasePill" class="pill idle">未连接</div>
+    </header>
+
+    <main class="scroll" id="main">
+      <section class="hero card">
+        <div class="hero-top">
+          <div id="heroDot" class="status-dot idle"></div>
+          <div class="hero-heading">
+            <h2 id="heroTitle">未连接</h2>
+            <p id="heroSub">添加一台电脑，通过 SSH 隧道连接你的 DeepSeek Harness。</p>
+          </div>
+        </div>
+        <div id="retryBlock" class="retry-block" hidden>
+          <div class="progress-track"><div id="retryBar" class="progress-bar"></div></div>
+          <div id="retryText" class="retry-text"></div>
+        </div>
+        <div id="heroError" class="error-box" hidden></div>
+        <div class="hero-actions">
+          <button id="primaryBtn" class="btn primary" type="button">连接电脑</button>
+          <button id="secondaryBtn" class="btn ghost" type="button" hidden>断开连接</button>
+        </div>
+        <div id="webErrorCard" class="web-error" hidden>
+          <div>
+            <strong>页面加载失败</strong>
+            <p id="webErrorText"></p>
+          </div>
+          <button id="retryWebBtn" class="btn ghost small" type="button">重试打开网页</button>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>我的电脑</h2>
+          <button id="addHostBtn" class="btn ghost small" type="button">＋ 添加</button>
+        </div>
+        <div id="hostList" class="host-list"></div>
+        <div id="emptyHosts" class="empty card" hidden>
+          <div class="empty-icon">＋</div>
+          <h3>还没有保存的电脑</h3>
+          <p>点击「添加」，填写你电脑的 SSH 地址和登录账号。连接后即可在手机浏览器里使用完整的 DeepSeek Harness Web 界面。</p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>连接与设置</h2></div>
+        <div class="card settings-card">
+          <label class="setting-row">
+            <div><strong>启动时自动连接</strong><span>打开 App 时自动连接上次的电脑并进入工作台</span></div>
+            <input id="autoConnectSwitch" type="checkbox" class="switch">
+          </label>
+          <label class="setting-row">
+            <div><strong>任务完成时提醒我</strong><span>电脑上的任务结束后发送系统通知</span></div>
+            <input id="notifySwitch" type="checkbox" class="switch">
+          </label>
+          <div class="setting-actions">
+            <button id="diagBtn" class="btn ghost small" type="button">运行诊断</button>
+            <button id="resetHostsBtn" class="btn ghost small danger" type="button">重置信任电脑</button>
+          </div>
+          <div id="versionText" class="version-text"></div>
+        </div>
+      </section>
+      <div class="footer-note">SSH 隧道让 dsh 认为请求来自本机回环；配置平面与对话都通过加密隧道传输。</div>
+    </main>
+
+    <!-- host editor -->
+    <div id="editorModal" class="modal" hidden>
+      <div class="scrim" data-close="editor"></div>
+      <div class="sheet" role="dialog" aria-modal="true" aria-label="编辑电脑">
+        <div class="sheet-handle"></div>
+        <div class="sheet-head">
+          <h2 id="editorTitle">添加电脑</h2>
+          <button class="icon-btn" data-close="editor" aria-label="关闭">✕</button>
+        </div>
+        <div class="sheet-body">
+          <div id="editorError" class="error-box" hidden></div>
+          <label class="field"><span>名称（可选）</span><input id="fName" type="text" placeholder="例如：书房的电脑" autocomplete="off"></label>
+          <div class="field-row">
+            <label class="field grow"><span>电脑地址</span><input id="fHost" type="text" inputmode="url" placeholder="192.168.1.10 或域名" autocomplete="off" autocapitalize="off"></label>
+            <label class="field port"><span>SSH 端口</span><input id="fPort" type="number" inputmode="numeric" placeholder="22"></label>
+          </div>
+          <label class="field"><span>登录账号</span><input id="fUser" type="text" placeholder="电脑用户名" autocomplete="off" autocapitalize="off"></label>
+          <div class="field">
+            <span>登录方式</span>
+            <div class="segmented" id="authSeg">
+              <button type="button" data-auth="password" class="seg-btn active">密码</button>
+              <button type="button" data-auth="key" class="seg-btn">私钥</button>
+            </div>
+          </div>
+          <div id="passwordFields">
+            <label class="field"><span>电脑登录密码</span><input id="fPassword" type="password" placeholder="登录密码" autocomplete="off"><small id="passwordHint" hidden>已保存密码；留空表示不修改</small></label>
+          </div>
+          <div id="keyFields" hidden>
+            <div class="field">
+              <span>私钥文件</span>
+              <div class="key-picker">
+                <div class="key-info">
+                  <strong id="keyName">未选择</strong>
+                  <small>支持 OpenSSH / PEM，带口令也可用</small>
+                </div>
+                <button id="pickKeyBtn" class="btn ghost small" type="button">选择文件</button>
+              </div>
+              <input id="fKeyPath" type="hidden">
+            </div>
+            <label class="field"><span>私钥口令（可选）</span><input id="fKeyPass" type="password" placeholder="没有口令可留空" autocomplete="off"><small id="keyPassHint" hidden>已保存口令；留空表示不修改</small></label>
+          </div>
+          <details class="advanced">
+            <summary>高级设置</summary>
+            <div class="field-row">
+              <label class="field grow"><span>工作台监听地址</span><input id="fRemoteHost" type="text" placeholder="127.0.0.1" autocapitalize="off"></label>
+              <label class="field port"><span>工作台端口</span><input id="fRemotePort" type="number" inputmode="numeric" placeholder="3080"></label>
+            </div>
+          </details>
+        </div>
+        <div class="sheet-actions">
+          <button id="editorCancelBtn" class="btn ghost" type="button">取消</button>
+          <button id="editorSaveBtn" class="btn primary" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- diagnostics -->
+    <div id="diagModal" class="modal" hidden>
+      <div class="scrim" data-close="diag"></div>
+      <div class="sheet tall" role="dialog" aria-modal="true" aria-label="运行诊断">
+        <div class="sheet-handle"></div>
+        <div class="sheet-head">
+          <h2>运行诊断</h2>
+          <button class="icon-btn" data-close="diag" aria-label="关闭">✕</button>
+        </div>
+        <pre id="diagText" class="diag-text"></pre>
+        <div class="sheet-actions">
+          <button id="diagCopyBtn" class="btn ghost" type="button">复制全部</button>
+          <button class="btn primary" data-close="diag" type="button">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- confirm -->
+    <div id="confirmModal" class="modal" hidden>
+      <div class="scrim" data-close="confirm"></div>
+      <div class="confirm-card" role="dialog" aria-modal="true">
+        <h3 id="confirmTitle">确认</h3>
+        <p id="confirmBody"></p>
+        <div class="confirm-actions">
+          <button id="confirmCancel" class="btn ghost" type="button">取消</button>
+          <button id="confirmOk" class="btn danger" type="button">确认</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
