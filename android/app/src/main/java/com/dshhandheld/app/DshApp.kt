@@ -28,32 +28,9 @@ import uniffi.dsh_core.RetrySnapshot
 /** 回合结束后等待空闲确认的窗口：避免 Goal 自动续跑/快速连续轮次每轮都弹通知。 */
 private const val TURN_NOTIFY_IDLE_GRACE_MS = 3_000L
 
-/**
- * Application 级单例：持有 **唯一的 SSH 隧道** 与 App 级事件流/通知协调。
- *
- * - SshTunnel：**所有权在这里**。[ensureTunnel] 是唯一入口，按配置指纹复用；
- *   调用方拿到的都是同一条隧道（此前 MainActivity 与后台通知服务各建一条 =
- *   两个本地转发会话）。底层是 Rust russh 的 [uniffi.dsh_core.SshSession]。关闭只有
- *   [closeTunnel]（用户手动断开）或进程结束。
- * - SshTunnel.homeDir：Rust SSH 核心读写 `$HOME/.ssh/known_hosts` 用（由这里注入 filesDir），
- *   SshTunnel 自身无 Context。
- *
- * WebView 降级壳已移除（2026-12-18）：本类不再保活 WebView / ContextWrapper，也不再维护
- * 页面忙碌状态；唯一界面是原生 Compose 页。事件流（[HarnessEventsClient]）仍负责权威回合
- * 状态与任务完成通知。
- *
- * 后台行为：**不做保活**（2026-10-31 用户决定）。
- *
- * 曾经有一层前台服务（TunnelService，0.1.8 起）专门让进程不进 cached 队列，
- * 另外还试过 WiFiLock 关 Wi-Fi 省电。两者都已移除 —— 结论是：这个 App 不需要
- * 「后台一直活着」，需要的是**重连可靠**。所以现在的策略是：
- *
- * - 进程被冻结/回收**不视为故障**，回到前台时按需重建隧道；
- * - 重建的时机与判据交给 [SshTunnel] 的看门狗 + 回到前台时的健康检查；
- * - 阈值按真机链路质量放宽（见 rust/dsh-core/src/tunnel.rs 的 PROBE_* 常量），避免把好隧道拆掉。
- *
- * 任务完成通知仍由 [Notifier] + Host 事件流提供，与隧道保活无关。
- */
+/** Process owner of the retained WebView, the selected SSH session and its notifications.
+ * Rust supervises SSH retries. Only a verified grant for this dial may start a WebView
+ * login or event subscription, even when two hosts use the same localhost port. */
 class DshApp : Application() {
 
     /** WebView 保留实例（WebView 方案默认界面；跨 Activity 重建保活）。 */
@@ -82,6 +59,13 @@ class DshApp : Application() {
         return WebView(w).also { view ->
             retainedWebView = view
         }
+    }
+
+    /** Called on the UI thread before disposing a dead renderer. */
+    fun discardWebView(view: WebView) {
+        if (retainedWebView !== view) return
+        retainedWebView = null
+        retainedWebViewContext = null
     }
 
     /** Activity 销毁时把 WebView context 换回 application，释放 Activity 引用。 */
@@ -116,23 +100,9 @@ class DshApp : Application() {
         DiagLog.i(TAG, "Activity stopped（可见数 $n）")
     }
 
-    /**
-     * 当前 SSH 隧道（唯一实例）。只由 [ensureTunnel] / [closeTunnel] 改动；
-     * 其他模块只读，**不要自己 close**（会打断原生页的会话流与事件流）。
-     */
-    @Volatile
-    var sshTunnel: SshTunnel? = null
-        private set
+    private val owner = SessionOwner<SshTunnel>()
+    val sshTunnel: SshTunnel? get() = owner.current?.tunnel
 
-    /**
-     * 最近一次拨号失败的原因（**只在 [ensureTunnel] 返回 null 时有意义**；成功路径会清空它）。
-     *
-     * 数据来自 [SshTunnel.lastError]（Rust SSH 的真实错误）或本类的认证解析（密钥不可用等）。
-     * 为什么要有它：失败原因此前只进 DiagLog，UI 上所有失败都塌缩成
-     * 「连不上你的电脑（检查地址/账号/密码）」。而「主机身份变了」「私钥带口令/格式不对」
-     * 是两件**用户下一步动作完全不同**的事，其中最糟的一种（主机密钥不匹配）
-     * 在手机上还无路可走 —— 见 MainActivity.resetKnownHosts。
-     */
     @Volatile
     var lastTunnelError: String? = null
         private set
@@ -168,24 +138,8 @@ class DshApp : Application() {
 
     private val tunnelObservers = CopyOnWriteArrayList<TunnelObserver>()
 
-    /**
-     * 只保护 [sshTunnel] / [tunnelFingerprint] / [dialGeneration] 这几个字段，临界区永远是
-     * 常数级。**主线程会拿它**（「断开连接」按钮 → [closeTunnel]），所以这里绝不能出现
-     * 拨号、`reap()` 这类阻塞动作 —— 2026-09-14 的审计就是在这一条上发现 ANR 的。
-     */
-    private val tunnelLock = Any()
-
-    /** 串行化拨号（同一时刻只允许一条）。拨号是长阻塞（最坏 3×15s），只在后台线程上拿。 */
+    /** Only background workers take this lock. */
     private val dialLock = Any()
-
-    private var tunnelFingerprint: String? = null
-
-    /**
-     * 拨号代数：每次 [closeTunnel] 自增。拨号开始时记下当时的代数，发布结果前对不上就丢弃
-     * —— 用户在拨号期间点了「断开连接」时，这次拨号已经作废，不能把隧道又发布出去
-     * （否则「断开」被一个迟到的后台结果逆转）。
-     */
-    private var dialGeneration = 0L
 
     /** 正在后台回收旧隧道的线程；下一次拨号前 join 它，端口稳定才不会被自己人白漂一次。 */
     @Volatile
@@ -205,19 +159,17 @@ class DshApp : Application() {
      * 区别在隧道死掉之后：`sshTunnel` 仍指向那个对象（复用判定还要用它），而这里返回 null。
      * 判据是非阻塞的 [SshTunnel.isUp]（进程在 + 端口占着），主线程可以随时调。
      */
-    fun liveTunnel(): SshTunnel? = sshTunnel?.takeIf { it.isUp }
+    fun liveTunnel(): SshTunnel? = sshTunnel?.takeIf { tunnel ->
+        runCatching { tunnel.isUp }.getOrDefault(false) && sshTunnel === tunnel
+    }
 
-    /** 「任务完成」通知开关是否开着（决定回合结束时要不要发通知，见 [onHostTurnStatus]）。 */
+    /** 「任务完成」通知开关是否开着（决定回合结束时要不要发通知，见 [handleHostTurnStatusOnMain]）。 */
     fun turnNotifyEnabled(): Boolean = prefs.getBoolean(PREF_NOTIF_TURN, false)
 
-    /**
-     * 订阅 Host 权威回合状态的客户端（见 [HarnessEventsClient] 的类注释）。
-     *
-     * 2026-09-25 注入层移除后，这条事件流是「一轮在不在跑」的**唯一**来源 ——
-     * 它同时负责权威回合状态（[runningSession]）与任务完成通知。
-     */
+    // Only touch the subscription on the main thread, never from the Rust event pump.
     private var eventsClient: HarnessEventsClient? = null
     private var eventsBase: String? = null
+    private var eventsGrant: WebAuth? = null
 
     /**
      * 事件流报告的「正在跑」的会话集合与待发通知（均在主线程访问；事件线程只负责 post）。
@@ -238,76 +190,74 @@ class DshApp : Application() {
         }
     }
 
-    /**
-     * 按当前隧道同步事件订阅。
-     *
-     * 多个入口都要调它：隧道起来/关掉、Base 更新/恢复、用户改开关、进程重建。独立成一处
-     * 是为了不出现「隧道换了端口而订阅还指着旧端口」这种静默失效（3080 ⇄ 13080）。
-     * 同步阻塞：Base 事件线程与连接成功线程可能同时到达，不加锁会并发起两个事件流。
-     *
-     * **不再按通知开关决定订不订**：开关只该管「要不要打扰用户」，而回合状态还用于
-     * 通知准确性与事件流生命周期（注入层已移除，现在只剩这一条路）。
-     */
-    @Synchronized
-    fun syncEventsClient(baseOverride: String? = null) {
-        val base = baseOverride ?: liveTunnel()?.localBaseUrl
-        if (base == null) { stopEventsClient(); return }
-        if (eventsClient != null && eventsBase == base) {
-            // 同一基址的隧道恢复/重连：事件流可能还在长退避里等，立即叫醒重连。
+    /** No URL-keyed credentials: localhost:3080 may already be forwarding to a different PC. */
+    internal fun webAuth(base: String): WebAuth? {
+        val lease = owner.current ?: return null
+        return lease.auth?.takeIf { lease.tunnel.localBaseUrl == base && owner.current === lease }
+    }
+
+    /** Background only. Publication is conditional even if the SSH command finished after cancel. */
+    fun refreshLaunchToken(tunnel: SshTunnel?, remotePortOverride: Int? = null): String? {
+        val lease = owner.current ?: return null
+        if (lease.tunnel !== tunnel || (remotePortOverride != null && remotePortOverride != lease.remotePort)) return null
+        val before = lease.auth
+        val grant = owner.refresh(lease) { TokenFetcher.fetch(lease.tunnel, lease.remotePort) } ?: return null
+        if (before !== grant) {
+            DiagLog.i(TAG, "登录令牌已验证，更新事件订阅 dial=${lease.ticket}")
+            syncEventsClient()
+        }
+        return grant.token
+    }
+
+    /** Serialize subscription changes and notification delivery on the main thread.
+     * A callback already in the main queue must still belong to the active subscription. */
+    fun syncEventsClient() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            turnNotifyHandler.post { syncEventsClient() }
+            return
+        }
+        val lease = owner.current
+        val base = liveTunnel()?.localBaseUrl
+        val grant = lease?.auth
+        if (lease == null || base == null || grant == null || owner.current !== lease) {
+            stopEventsClient()
+            return
+        }
+        if (eventsGrant === grant && eventsBase == base) {
             eventsClient?.nudgeNow()
             return
         }
         stopEventsClient()
-        eventsBase = base
-        // 具名参数（不能用尾随 lambda）：新增的 onSessionNamed 是最后一个参数，
-        // 尾随写法会把它当成 onStatus，编译能过但语义完全错位。
-        eventsClient = HarnessEventsClient(
-            baseUrl = base,
-            tokenProvider = { SecurePrefs.getString(prefs, TokenFetcher.PREF_SERVER_TOKEN)?.trim().orEmpty() },
-            onStatus = { sessionId, running -> onHostTurnStatus(sessionId, running) },
-            onSessionNamed = { id, name -> sessionNames[id] = name },
-        ).also { it.start() }
-        DiagLog.i(TAG, "事件流：订阅 $base（权威回合状态）")
-    }
-
-    private val tokenGeneration = java.util.concurrent.atomic.AtomicLong(0)
-
-    /**
-     * 刷新 dsh launch token 的唯一入口（**后台线程**调用）：
-     * 串行抓取（[TokenFetcher.fetch] 自身同步）→ 写 SecurePrefs → 递增 tokenGeneration →
-     * 同步/唤醒 App 级事件流。Activity 与原生页不再直接调 TokenFetcher，避免多条刷新路径
-     * 各自为政、刷新后事件流仍连旧 token/旧长退避。
-     */
-    fun refreshLaunchToken(
-        tunnel: SshTunnel? = liveTunnel() ?: sshTunnel,
-        remotePortOverride: Int? = null,
-    ): String? {
-        val t = tunnel ?: return null
-        val token = TokenFetcher.fetch(t, prefs, remotePortOverride)
-        if (token != null) {
-            val generation = tokenGeneration.incrementAndGet()
-            DiagLog.i(TAG, "token 刷新成功（generation=$generation），同步事件流")
-            syncEventsClient()
+        fun valid() = owner.current === lease && lease.auth === grant && lease.tunnel.localBaseUrl == base
+        lateinit var client: HarnessEventsClient
+        fun deliver(action: () -> Unit) {
+            turnNotifyHandler.post { if (eventsClient === client && valid()) action() }
         }
-        return token
+        client = HarnessEventsClient(
+            baseUrl = base,
+            tokenProvider = { if (valid()) grant.token else null },
+            onStatus = { id, running -> deliver { handleHostTurnStatusOnMain(id, running) } },
+            onSessionNamed = { id, name -> deliver { sessionNames[id] = name } },
+            onAuthRejected = {
+                // Runs on the event worker. An unchanged token must not restart its backoff.
+                if (valid()) refreshLaunchToken(lease.tunnel)
+            },
+        )
+        eventsBase = base
+        eventsGrant = grant
+        eventsClient = client
+        client.start()
+        DiagLog.i(TAG, "事件流：订阅 $base dial=${lease.ticket}")
     }
 
     private fun stopEventsClient() {
         eventsClient?.stop()
         eventsClient = null
         eventsBase = null
+        eventsGrant = null
     }
 
-
-    /**
-     * C1：会话 id → 名字。由事件流的 `api-session/added` 填（见 [HarnessEventsClient]）。
-     * 拿不到就不放进来 —— 通知侧退回「id 后 6 位」，不编造名字。
-     */
-    private val sessionNames = java.util.concurrent.ConcurrentHashMap<String, String>()
-
-    private fun onHostTurnStatus(sessionId: String, running: Boolean) {
-        turnNotifyHandler.post { handleHostTurnStatusOnMain(sessionId, running) }
-    }
+    private val sessionNames = HashMap<String, String>()
 
     private fun handleHostTurnStatusOnMain(sessionId: String, running: Boolean) {
         if (running) {
@@ -395,9 +345,8 @@ class DshApp : Application() {
         if (prefs.getBoolean(PREF_NOTIF_TURN, false)) {
             Notifier.ensureChannels(this)
         }
-        // 冷启动时隧道可能还没恢复：syncEventsClient 自己会在没有隧道时什么都不做，
-        // 等 ensureTunnel 成功那条路径再把它挂上。
-        syncEventsClient()
+        // Legacy global tokens cannot be attributed to a specific host. Never migrate or use them.
+        prefs.edit().remove("server_token").remove("url").apply()
     }
 
     private fun pkgVersion(): String = try {
@@ -479,167 +428,80 @@ class DshApp : Application() {
 
     // ── 隧道所有权 ────────────────────────────────────────────────
 
-    /**
-     * 取得 SSH 配置 [cfg] 对应的隧道，必要时新建。**阻塞**（拨号 ~1-3s，失败最坏 3×15s），
-     * 必须在后台线程调用。失败返回 null。
-     *
-     * 复用规则：已有隧道且配置指纹一致且 [SshTunnel.isHealthy] → 直接返回。
-     * [force] = true 时强制重建（用户在连接屏明确点了「连接」，可能是在修一条
-     * 自己觉得有问题的隧道）。
-     *
-     * ## 两把锁（2026-09-14 审计后拆开）
-     *
-     * 原先是「一把锁 + 整段拨号都在锁内」，于是主线程的「断开连接」要排队等拨号结束，
-     * 最长几十秒 —— 那是必然 ANR。现在：
-     *  - [tunnelLock]：只做字段级短临界区，主线程可以安全地拿；
-     *  - [dialLock]：串行化拨号，长阻塞只发生在后台线程上；
-     *  - [dialGeneration]：拨号期间发生过「断开/换配置」就丢弃这次结果。
-     *
-     * 初始失败后由 Rust TunnelManager 持久自动重试（RetrySnapshot 事件）；本方法只负责
-     * 主动拨号/复用/替换旧隧道，返回 null 时隧道对象可能仍挂在本类上等待 Rust 重试。
-     */
-    fun ensureTunnel(cfg: SshConfig, force: Boolean = false): SshTunnel? {
-        // 主动拨号开始：旧隧道的 Rust 初始重试在下方的替换分支里 close()；先把 UI 状态清零。
-        clearRetryState("主动拨号")
-
-        val fp = cfg.fingerprint()
-        // 先短看一眼能不能复用（健康探针本身要发真流量，放到锁外做）
-        val reusable = synchronized(tunnelLock) {
-            val cur = sshTunnel
-            if (!force && cur != null && tunnelFingerprint == fp) cur else null
+    /** Reserve before scheduling a worker. Disconnect and host changes revoke the old grant
+     * immediately, not after a queued dial finally acquires the slow lock. Main thread only. */
+    fun beginDial(): Long {
+        val old = owner.invalidate()
+        stopEventsClient()
+        runningSessions.clear()
+        sessionNames.clear()
+        pendingTurnNotifications.values.forEach { turnNotifyHandler.removeCallbacks(it) }
+        pendingTurnNotifications.clear()
+        retryState = TunnelRetryState()
+        lastTunnelError = null
+        if (old != null) {
+            pendingClose = Thread({ old.close() }, "tunnel-close").apply { isDaemon = true; start() }
         }
-        if (reusable != null && reusable.isHealthy()) {
-            // 探针期间用户可能点了「断开连接」（closeTunnel 把 sshTunnel 置空）——
-            // 返回一条已经不在册的隧道等于把「断开」逆转（审计 M10）。这里再确认一次身份。
-            val stillOurs = synchronized(tunnelLock) { sshTunnel === reusable }
-            if (stillOurs && reusable.isUp) {
-                DiagLog.i(TAG, "ensureTunnel: 复用已有隧道 ${reusable.localBaseUrl}")
-                clearRetryState("隧道可用")
-                return reusable
-            }
-            DiagLog.i(TAG, "ensureTunnel: 复用判定期间现场已变（仍是当前隧道=$stillOurs），重新拨号")
-        }
-        synchronized(dialLock) {
-            // 等上一次「断开」的回收线程收完旧 owner：否则新拨号会看到端口还被占着，
-            // 白白漂到 13080（origin 一变 cookie/localStorage 全换一份）。
-            pendingClose?.let { th ->
-                runCatching { th.join(CLOSE_JOIN_MS) }
-                    .onFailure { Thread.currentThread().interrupt() }  // 别把中断标志吞掉
-            }
-            // 排队等锁期间别人可能已经拨好了
-            val again = synchronized(tunnelLock) {
-                val cur = sshTunnel
-                if (!force && cur != null && tunnelFingerprint == fp) cur else null
-            }
-            if (again != null && again.isHealthy()) {
-                DiagLog.i(TAG, "ensureTunnel: 复用已有隧道 ${again.localBaseUrl}（等锁期间建立）")
-                clearRetryState("隧道可用")
-                return again
-            }
-            val (obsolete, generation) = synchronized(tunnelLock) {
-                val cur = sshTunnel
-                sshTunnel = null
-                tunnelFingerprint = null
-                cur to dialGeneration
-            }
-            // 收旧 owner 必须在选端口之前完成；它是阻塞的（每个进程最多 1.5s），
-            // 所以刻意放在短锁之外 —— 代价由后台线程承担。
-            obsolete?.close()
+        return owner.generation
+    }
 
-            val t = build(cfg)
-            if (t == null) {
-                // 配置本身不完整（缺地址 / 缺认证材料）：拨号压根没发生，重试没有意义 ——
-                // 不排自动重试，该做的是回连接屏把配置补齐。
-                DiagLog.w(TAG, "ensureTunnel: 配置不完整，不拨号")
-                return null
-            }
-            t.onStateChange = { s ->
-                // 只记日志：状态条由 ①②③ 引导流程表达，connecting/connected 属内部
-                // 状态（曾显示为「隧道: connected」，是术语）。
-                DiagLog.i(TAG, "tunnel state: $s")
-                // 但「可用性」必须告诉界面（审计 H5）：看门狗重建失败时原先只有这行日志。
-                when {
-                    s == "connected" -> notifyTunnelAlive(true)
-                    s.startsWith("failed") -> {
-                        lastTunnelError = t.lastError ?: lastTunnelError
-                        notifyTunnelAlive(false)
-                    }
-                    else -> Unit   // connecting / reconnecting 还不改变「可用」判定
-                }
-            }
-            t.onLocalBaseChanged = { b ->
-                DiagLog.i(TAG, "tunnel base changed: $b")
-                tunnelObservers.forEach { it.onTunnelBaseChanged(b) }
-            }
-            t.onBaseUpdated = { b ->
-                // 每次 Base 事件（包括同端口重连）都同步事件流；首次连接时 sshTunnel 尚未
-                // 发布（由下方成功分支负责），只在已发布后处理，避免把作废的拨号挂上去。
-                if (synchronized(tunnelLock) { sshTunnel === t }) {
-                    DiagLog.i(TAG, "tunnel base updated: $b")
-                    syncEventsClient(b)
-                }
-            }
-            t.onRetryEvent = { snapshot ->
-                handleRustRetrySnapshot(t, generation, cfg, snapshot)
-            }
+    /** Blocking, worker only. Rust owns all retries after start(); the short owner lock
+     * protects publication, never SSH, shutdown, token discovery or observers. */
+    fun ensureTunnel(cfg: SshConfig, ticket: Long): SshTunnel? = synchronized(dialLock) {
+        if (ticket != owner.generation) return null
+        pendingClose?.join(CLOSE_JOIN_MS)
+        if (ticket != owner.generation) return null
+        val t = build(cfg) ?: return null
+        var published = false
+        try {
+            observe(t, cfg, ticket)
             t.start()
-            if (t.localBaseUrl == null) {
+            val base = t.localBaseUrl
+            val waiting = if (base == null) t.retrySnapshot() else null
+            synchronized(owner) {
+                if (ticket != owner.generation) return null
                 lastTunnelError = t.lastError
-                val snapshot = t.retrySnapshot()
-                if (snapshot == null) {
-                    DiagLog.w(TAG, "ensureTunnel: 拨号失败且 Rust 未进入初始重试（${lastTunnelError ?: "原因未记录"}）")
-                    t.close()
-                    return null
-                }
-                val published = synchronized(tunnelLock) {
-                    if (dialGeneration != generation) {
-                        false
-                    } else {
-                        sshTunnel = t
-                        tunnelFingerprint = fp
-                        true
-                    }
-                }
-                if (!published) {
-                    DiagLog.i(TAG, "ensureTunnel: 拨号期间用户已断开/已换配置，丢弃这次拨号结果")
-                    t.close()
-                    return null
-                }
-                // Rust 已同步发布首个等待快照；先更新字段，ConnectController 返回即可读到 Retrying。
-                retryAttempt = snapshot.attempt
-                retryNextAt = if (snapshot.nextInMs > 0) SystemClock.elapsedRealtime() + snapshot.nextInMs else 0L
-                retryLastError = snapshot.lastError
-                snapshot.lastError?.let { lastTunnelError = it }
-                retryHandler.post { notifyRetryState() }
-                DiagLog.w(
-                    TAG,
-                    "ensureTunnel: 首轮拨号失败（${lastTunnelError ?: "原因未记录"}），Rust 初始重试 attempt=${snapshot.attempt} nextInMs=${snapshot.nextInMs}",
-                )
-                return null
+                if (base == null && waiting == null) return null
+                if (!owner.publish(ticket, t, cfg.remotePort)) return null
+                published = true
+                if (waiting != null) retryState = retryFrom(waiting)
             }
-            val published = synchronized(tunnelLock) {
-                if (dialGeneration != generation) {
-                    false
-                } else {
-                    sshTunnel = t
-                    tunnelFingerprint = fp
-                    true
-                }
-            }
-            if (!published) {
-                // 用户已断开/已换配置：这次结果作废。
-                DiagLog.i(TAG, "ensureTunnel: 拨号期间用户已断开/已换配置，丢弃这次拨号结果")
-                t.close()
-                return null
-            }
-            lastTunnelError = null
-            clearRetryState("隧道可用")
-
-            DiagLog.i(TAG, "ensureTunnel: 已建立 ${t.localBaseUrl}")
-            // 隧道刚起来：把权威回合状态的订阅挂上（页面被冻时通知只能靠它）。
-            syncEventsClient()
-            return t
+            DiagLog.i(TAG, "ensureTunnel: dial=$ticket base=$base retry=${waiting?.attempt}")
+            if (base != null) t else null
+        } finally {
+            if (!published) t.close()
         }
+    }
+
+    private fun observe(t: SshTunnel, cfg: SshConfig, ticket: Long) {
+        fun dispatch(action: () -> Unit) {
+            retryHandler.post {
+                if (owner.generation == ticket && sshTunnel === t) action()
+            }
+        }
+        t.onStateChange = { state ->
+            DiagLog.i(TAG, "tunnel dial=$ticket state=$state")
+            if (state.startsWith("failed") || state == "reconnecting") dispatch {
+                if (state.startsWith("failed")) lastTunnelError = t.lastError
+                stopEventsClient()
+                notifyTunnelAlive(false)
+            }
+        }
+        // Rust emits connected BEFORE Base. Only Base is safe to use for navigation.
+        t.onBaseUpdated = { base ->
+            dispatch {
+                if (base != t.localBaseUrl) return@dispatch
+                lastTunnelError = null
+                syncEventsClient()
+                notifyTunnelAlive(true)
+            }
+        }
+        t.onLocalBaseChanged = { base ->
+            dispatch {
+                if (base == t.localBaseUrl) tunnelObservers.forEach { it.onTunnelBaseChanged(base) }
+            }
+        }
+        t.onRetryEvent = { snapshot -> dispatch { handleRetry(t, cfg, snapshot) } }
     }
 
     // ── Rust 初始重试的状态适配（Kotlin 只保留 UI 观察）────────────────────
@@ -664,171 +526,33 @@ class DshApp : Application() {
     /** 把 Rust 快照回调切回主线程；只做状态映射，不发起任何拨号。 */
     private val retryHandler = Handler(Looper.getMainLooper())
 
-    /** 序列内已排出的重试次数；0 = 不在重试（由 Rust RetrySnapshot 驱动）。 */
-    @Volatile
-    private var retryAttempt = 0
+    @Volatile private var retryState = TunnelRetryState()
+    fun currentRetryState(): TunnelRetryState = retryState
 
-    /** 下一次自动拨号的时刻（elapsedRealtime 基准；0 = 既没挂起也没在拨）。 */
-    @Volatile
-    private var retryNextAt = 0L
-
-    /** 最近一次拨号失败的原因（给界面一行说明；拨通/取消时清空）。 */
-    @Volatile
-    private var retryLastError: String? = null
-
-    /** 当前自动重试状态（任何线程可读；主线程读到的一定是最新快照）。 */
-    fun currentRetryState(): TunnelRetryState =
-        TunnelRetryState(retryAttempt, retryNextAt, retryLastError)
-
-    /**
-     * 取消挂起的 UI 重试状态（不碰隧道/Rust 重试器本身）。
-     *
-     * 真正停止 Rust 初始重试是 [closeTunnel]（会 shutdown TunnelManager）。
-     * 保留此入口用于旧调用方/诊断语义；当前连接屏的停止/编辑/取消都走 [closeTunnel]。
-     */
-    fun cancelTunnelRetry(reason: String) = clearRetryState(reason)
-
-    private fun notifyRetryState() {
-        val s = currentRetryState()
-        DiagLog.i(
-            TAG,
-            "自动重试状态（Rust）：attempt=${s.attempt} " +
-                "nextInMs=${if (s.nextAtMs > 0L) s.nextAtMs - SystemClock.elapsedRealtime() else 0} " +
-                "err=${s.lastError ?: "-"}"
-        )
-        tunnelObservers.forEach { o ->
-            runCatching { o.onRetryStateChanged(s.attempt, s.nextAtMs, s.lastError) }
-                .onFailure { DiagLog.w(TAG, "观察者 onRetryStateChanged 抛异常：${it.message}") }
-        }
+    private fun retryFrom(snapshot: RetrySnapshot): TunnelRetryState = when (snapshot.phase) {
+        RetryPhase.WAITING -> TunnelRetryState(snapshot.attempt,
+            SystemClock.elapsedRealtime() + snapshot.nextInMs.coerceAtLeast(0), snapshot.lastError)
+        RetryPhase.DIALING -> TunnelRetryState(snapshot.attempt, 0L, snapshot.lastError)
+        RetryPhase.SUCCEEDED -> TunnelRetryState()
+        RetryPhase.EXHAUSTED -> TunnelRetryState(lastError = snapshot.lastError)
     }
 
-    /** 本地清空重试状态并通知界面（Rust 侧的停止由 closeTunnel/替换隧道负责）。 */
-    private fun clearRetryState(reason: String) {
-        val had = retryAttempt != 0 || retryNextAt != 0L || retryLastError != null
-        retryAttempt = 0
-        retryNextAt = 0L
-        retryLastError = null
-        if (had) {
-            DiagLog.i(TAG, "自动重试：序列结束（$reason）")
-            retryHandler.post { notifyRetryState() }
+    private fun handleRetry(t: SshTunnel, cfg: SshConfig, snapshot: RetrySnapshot) {
+        val old = retryState
+        if (snapshot.phase == RetryPhase.WAITING && old.attempt == snapshot.attempt && old.nextAtMs > 0) return
+        val next = retryFrom(snapshot)
+        retryState = next
+        lastTunnelError = next.lastError
+        DiagLog.i(TAG, "自动重试：${snapshot.phase} attempt=${snapshot.attempt} nextInMs=${snapshot.nextInMs}")
+        if (snapshot.phase == RetryPhase.SUCCEEDED) {
+            val base = t.localBaseUrl ?: return
+            tunnelObservers.forEach { it.onAutoRetryConnected(cfg, base) }
         }
+        tunnelObservers.forEach { it.onRetryStateChanged(next.attempt, next.nextAtMs, next.lastError) }
     }
 
-    /**
-     * Rust 初始重试快照 -> 界面状态。
-     *
-     * Waiting: 倒计时（next_in_ms 转成 elapsedRealtime 基准）；Dialing: nextAtMs=0；
-     * Succeeded: 清空后通知 [TunnelObserver.onAutoRetryConnected]，由连接屏补 token/落盘/开屏；
-     * Exhausted: 清空并保留最后错误，连接屏回到「连接失败」等用户手动操作。
-     */
-    private fun handleRustRetrySnapshot(
-        t: SshTunnel,
-        generation: Long,
-        cfg: SshConfig,
-        snapshot: RetrySnapshot,
-    ) {
-        retryHandler.post {
-            if (dialGeneration != generation) {
-                DiagLog.i(TAG, "自动重试：Rust 快照来自已取消/替换的拨号（phase=${snapshot.phase}），忽略")
-                return@post
-            }
-            val current = synchronized(tunnelLock) {
-                sshTunnel === t || (sshTunnel == null && dialGeneration == generation)
-            }
-            if (!current) {
-                DiagLog.i(TAG, "自动重试：Rust 快照不属于当前隧道（phase=${snapshot.phase}），忽略")
-                return@post
-            }
-            when (snapshot.phase) {
-                RetryPhase.WAITING -> {
-                    // ensureTunnel 已把 start() 同步发布的同一 Waiting 快照写进字段；随后事件泵
-                    // 再送达时不要重算 nextAt（否则倒计时会多走一截）或重复通知观察者。
-                    if (retryAttempt == snapshot.attempt && retryNextAt > 0L && snapshot.nextInMs > 0) {
-                        snapshot.lastError?.let { lastTunnelError = it }
-                        return@post
-                    }
-                    retryAttempt = snapshot.attempt
-                    retryNextAt = SystemClock.elapsedRealtime() +
-                        snapshot.nextInMs.coerceAtLeast(0)
-                    retryLastError = snapshot.lastError
-                    snapshot.lastError?.let { lastTunnelError = it }
-                    notifyRetryState()
-                }
-                RetryPhase.DIALING -> {
-                    retryAttempt = snapshot.attempt
-                    retryNextAt = 0L
-                    retryLastError = snapshot.lastError
-                    snapshot.lastError?.let { lastTunnelError = it }
-                    notifyRetryState()
-                }
-                RetryPhase.SUCCEEDED -> {
-                    retryAttempt = 0
-                    retryNextAt = 0L
-                    retryLastError = null
-                    lastTunnelError = null
-                    val base = snapshot.base ?: t.localBaseUrl
-                    if (base != null && synchronized(tunnelLock) { sshTunnel === t }) {
-                        DiagLog.i(TAG, "自动重试：Rust 第 ${snapshot.attempt} 次拨号成功 base=$base")
-                        tunnelObservers.forEach { o ->
-                            runCatching { o.onAutoRetryConnected(cfg, base) }
-                                .onFailure { DiagLog.w(TAG, "观察者 onAutoRetryConnected 抛异常：${it.message}") }
-                        }
-                    }
-                    notifyRetryState()
-                }
-                RetryPhase.EXHAUSTED -> {
-                    retryAttempt = 0
-                    retryNextAt = 0L
-                    retryLastError = snapshot.lastError
-                    snapshot.lastError?.let { lastTunnelError = it }
-                    DiagLog.w(TAG, "自动重试：Rust 已连试 ${snapshot.attempt} 次仍未成功，停止（等用户手动重试）")
-                    notifyRetryState()
-                }
-            }
-        }
-    }
-
-
-    /**
-     * 关闭隧道（用户手动断开）。谁都不该在别处 close，否则会打断原生页会话流。
-     *
-     * **绝不阻塞调用方**：主线程（「断开连接」按钮）会调它，所以这里只做常数级的字段
-     * 清理 + 自增 [dialGeneration]（作废所有在飞的拨号结果），真正的进程回收交给后台线程。
-     * 回收线程记在 [pendingClose]，下一次拨号前会被 join —— 「端口稳定」仍然成立，
-     * 只是这份代价不再由 UI 线程付（原先它要排队等拨号锁，是 ANR 来源）。
-     */
-    fun closeTunnel() {
-        // 用户主动断开：**必须**撤掉挂起的自动重试，否则「断开」会在几秒后被一次自动
-        // 重拨推翻（用户看到的就是「点了断开又自己连上」）。代数同时自增，在飞的自动
-        // 拨号的迟到结果也会被丢弃。
-        clearRetryState("用户断开连接")
-        val closing = synchronized(tunnelLock) {
-            dialGeneration++
-            val cur = sshTunnel
-            sshTunnel = null
-            tunnelFingerprint = null
-            cur
-        }
-
-        // 订阅也停掉：它的目标是那条隧道里的 127.0.0.1:3080，隧道没了重连只会白转。
-        stopEventsClient()
-        // 明确告诉界面「已经不可用」：主动断开时界面自己会刷新，但看门狗/后台路径不一定。
-        notifyTunnelAlive(false)
-        if (closing != null) {
-            val th = Thread { closing.close() }
-            th.name = "tunnel-close"
-            th.isDaemon = true
-            pendingClose = th
-            th.start()
-        }
-    }
-
-    /** 建隧道。配置不完整或认证材料不可用时置 [lastTunnelError] 并返回 null。 */
     private fun build(cfg: SshConfig): SshTunnel? {
-        if (!cfg.isComplete) {
-            lastTunnelError = "SSH 配置不完整（地址或账号为空）"
-            return null
-        }
+        if (!cfg.isComplete) return null
         val auth = resolveAuth(cfg) ?: return null
         return SshTunnel(
             sshHost = cfg.host,
@@ -845,13 +569,7 @@ class DshApp : Application() {
 
     /** 解析认证信息；旧的 dropbear 格式私钥路径迁移回原始 OpenSSH 导入文件。 */
     private fun resolveAuth(cfg: SshConfig): SshTunnel.Auth? {
-        val auth = cfg.toAuth()
-        if (auth == null) {
-            // 私钥方式但没给路径 → 配置不可用
-            lastTunnelError = "私钥路径为空"
-            return null
-        }
-        lastTunnelError = null
+        val auth = cfg.toAuth() ?: return null
         if (auth is SshTunnel.Auth.KeyPair) {
             // 旧版本导入时会把 OpenSSH 私钥转成 dropbear 格式（id_dropbear_converted）；
             // Rust 核心直接读 OpenSSH 原文件，原始导入文件还在时改用它。
@@ -863,6 +581,7 @@ class DshApp : Application() {
         }
         return auth
     }
+
     companion object {
         private const val TAG = "DshApp"
         /** 新拨号前最多等多久让上一次「断开」把旧 owner 收完（正常 <100ms）。 */
@@ -872,17 +591,11 @@ class DshApp : Application() {
          * 「任务完成时提醒我」开关的偏好键。
          *
          * 定义在这里（而不是 MainActivity）是因为**读写分居两处**：开关在连接屏，
-         * 判断在 [onHostTurnStatus]。键名写两遍就会漂移成「开了没反应」。
+         * 判断在 [handleHostTurnStatusOnMain]。键名写两遍就会漂移成「开了没反应」。
          */
         const val PREF_NOTIF_TURN = "notif_turn_done"
 
-        /**
-         * 启动时自动连接偏好（连接页右上角「连接设置」里的开关，缺省 true）。
-         *
-         * 2026-12-19 连接页重新设计后改为显式用户偏好：取消连接 / 断开连接不再偷偷把它改成 false，
-         * 只由用户拨动开关；旧版 prefs["url"] 在启动时迁移成 true 并清理（ConnectController.start）。
-         * 冷启动分支见 [StartupDecision]。
-         */
+        /** 只有用户设置开关会改变自动连接偏好；取消或断开不会改写它。 */
         const val PREF_AUTO_CONNECT = "auto_connect"
 
 

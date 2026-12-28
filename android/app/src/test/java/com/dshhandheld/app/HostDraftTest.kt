@@ -25,13 +25,27 @@ class HostDraftTest {
     }
 
     @Test
-    fun keyAuthRequiresPathAndPreservesPassphrase() {
+    fun keyAuthRequiresPathAndDoesNotReuseOldPasswordAuthPassphrase() {
         val draft = HostDraft(id = "h1", host = "h", user = "u", authType = SshConfig.AUTH_KEY, keyPath = "/k")
         val merged = mergeHostDraft(existing, draft)
         assertEquals(SshConfig.AUTH_KEY, merged.authType)
         assertEquals("/k", merged.keyPath)
-        assertEquals("kp", merged.keyPass)
+        assertEquals("", merged.keyPass)
         assertEquals("", merged.password)
+    }
+
+    @Test
+    fun keyPassphraseIsKeptOnlyForSameKeyAuthAndSameKeyFile() {
+        val keyExisting = existing.copy(authType = SshConfig.AUTH_KEY, keyPath = "/keys/id_ed25519", password = "")
+        val sameFile = mergeHostDraft(keyExisting, HostDraft(id = "h1", host = "h", user = "u", authType = SshConfig.AUTH_KEY, keyPath = "/keys/id_ed25519"))
+        assertEquals("kp", sameFile.keyPass)
+        val blankPath = mergeHostDraft(keyExisting, HostDraft(id = "h1", host = "h", user = "u", authType = SshConfig.AUTH_KEY))
+        assertEquals("/keys/id_ed25519", blankPath.keyPath)
+        assertEquals("kp", blankPath.keyPass)
+        val otherFile = mergeHostDraft(keyExisting, HostDraft(id = "h1", host = "h", user = "u", authType = SshConfig.AUTH_KEY, keyPath = "/keys/id_rsa"))
+        assertEquals("", otherFile.keyPass)
+        val withNewPass = mergeHostDraft(keyExisting, HostDraft(id = "h1", host = "h", user = "u", authType = SshConfig.AUTH_KEY, keyPath = "/keys/id_rsa", keyPass = "new-kp"))
+        assertEquals("new-kp", withNewPass.keyPass)
     }
 
     @Test
@@ -57,5 +71,27 @@ class HostDraftTest {
         assertEquals(2222, merged.port)
         assertEquals(" pass ", merged.keyPass)
         assertTrue(merged.usesKey)
+    }
+
+    @Test
+    fun changingSshEndpointRequiresPasswordAgain() {
+        val hostChanged = HostDraft(id = "h1", host = "10.0.0.9", user = "xsj", port = "22")
+        assertEquals("请填写电脑登录密码", runCatching { mergeHostDraft(existing, hostChanged) }.exceptionOrNull()?.message)
+        val userChanged = HostDraft(id = "h1", host = "192.168.0.133", user = "other", port = "22")
+        assertEquals("请填写电脑登录密码", runCatching { mergeHostDraft(existing, userChanged) }.exceptionOrNull()?.message)
+        val portChanged = HostDraft(id = "h1", host = "192.168.0.133", user = "xsj", port = "2222")
+        assertEquals("请填写电脑登录密码", runCatching { mergeHostDraft(existing, portChanged) }.exceptionOrNull()?.message)
+
+        val withPassword = mergeHostDraft(existing, hostChanged.copy(password = "new-secret"))
+        assertEquals("new-secret", withPassword.password)
+        assertEquals("10.0.0.9", withPassword.host)
+    }
+
+    @Test
+    fun sameEndpointIgnoresHostCaseAndWhitespaceAndKeepsPassword() {
+        val same = HostDraft(id = "h1", host = " 192.168.0.133 ", user = " xsj ", port = "22", remotePort = "4080")
+        val merged = mergeHostDraft(existing, same)
+        assertEquals("secret", merged.password)
+        assertEquals(4080, merged.remotePort)
     }
 }

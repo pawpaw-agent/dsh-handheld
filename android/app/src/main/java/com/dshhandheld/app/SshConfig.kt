@@ -1,7 +1,6 @@
 package com.dshhandheld.app
 
 import android.content.SharedPreferences
-import com.dshhandheld.diag.DiagLog
 import com.dshhandheld.protocol.SshTunnel
 import org.json.JSONObject
 import java.io.File
@@ -140,24 +139,9 @@ data class SshConfig(
         /** 从加密偏好里读；未配置或解析失败返回 null。 */
         fun load(prefs: SharedPreferences): SshConfig? =
             parse(SecurePrefs.getString(prefs, PREF_KEY))
-
-        /** 写入加密偏好。 */
-        fun save(prefs: SharedPreferences, config: SshConfig) {
-            SecurePrefs.putString(prefs, PREF_KEY, config.toJson().toString())
-        }
     }
 }
 
-/**
- * 多主机：主机列表 + 当前生效的那条。
- *
- * 分工刻意如此：**`ssh_json` 永远是「当前生效」的那一条** —— 建隧道（[DshApp]）、
- * 复用指纹、连接屏预填都只认它，所以切换主机 = 把选中的那条写进 `ssh_json`，
- * 下游一个字都不用改。列表单独放 `ssh_hosts_json`。
- *
- * 迁移：老版本只有一条 `ssh_json`。首次读列表时若列表为空而旧配置在，就把它包成
- * 一条写回去（并持久化，避免每次读都生成新 id）。
- */
 /** 一台电脑的登录身份：user@host:port（主机名小写、两端去空白）；空/非法返回 null。 */
 internal fun hostEndpointKey(config: SshConfig): String? {
     val host = config.host.trim().lowercase()
@@ -229,10 +213,6 @@ internal fun upsertHosts(hosts: List<SshConfig>, config: SshConfig, newId: Strin
 }
 
 object SshHosts {
-    private const val LIST_KEY = "ssh_hosts_json"
-    private const val ACTIVE_KEY = "ssh_active_host"
-    private const val TAG = "SshHosts"
-
     fun newId(): String = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
 
     // ── 纯逻辑：不碰 SharedPreferences，JVM 单测直接跑（见 app/src/test/.../SshHostsTest.kt）
@@ -280,55 +260,20 @@ object SshHosts {
     // ── 带 I/O 的薄封装 ──
 
     /** 全部主机（读取时自动去重旧数据并落盘）。空列表 = 还没配过任何主机。 */
-    fun list(prefs: SharedPreferences): List<SshConfig> {
-        val stored = parseList(SecurePrefs.getString(prefs, LIST_KEY))
-        if (stored.isNotEmpty()) {
-            val storedActive = activeId(prefs)
-            val (deduped, active) = dedupeHosts(stored, storedActive)
-            if (deduped != stored || active != storedActive) {
-                DiagLog.i(TAG, "主机列表去重/规范化：${stored.size} 条 → ${deduped.size} 条，当前=${active.ifBlank { "无" }}")
-                save(prefs, deduped, active)
-            }
-            return deduped
-        }
-        // 迁移：老版本只有一条 ssh_json
-        val legacy = SshConfig.load(prefs) ?: return emptyList()
-        val migrated = legacy.copy(id = legacy.id.ifBlank { newId() })
-        save(prefs, listOf(migrated), migrated.id)
-        DiagLog.i(TAG, "已把旧的单条配置迁移成主机列表：id=${migrated.id}")
-        return listOf(migrated)
-    }
+    fun list(prefs: SharedPreferences): List<SshConfig> = HostStorage.list(prefs)
 
-    fun activeId(prefs: SharedPreferences): String =
-        SecurePrefs.getString(prefs, ACTIVE_KEY).orEmpty()
+    fun activeId(prefs: SharedPreferences): String = HostStorage.activeId(prefs)
 
-    /** 写列表，并把当前那条同步进 `ssh_json`（下游只认它）。 */
-    fun save(prefs: SharedPreferences, hosts: List<SshConfig>, active: String) {
-        SecurePrefs.putString(prefs, LIST_KEY, encodeList(hosts))
-        SecurePrefs.putString(prefs, ACTIVE_KEY, active)
-        hosts.firstOrNull { it.id == active }?.let { SshConfig.save(prefs, it) }
-    }
+    /** 写列表，并把当前那条同步进 `ssh_json`（下游只认它）；失败抛异常且不落半截数据。 */
+    fun save(prefs: SharedPreferences, hosts: List<SshConfig>, active: String) =
+        HostStorage.save(prefs, hosts, active)
 
     /** 新增或更新（按 id；新配置与已有主机同 user@host:port 时更新已有条目），并设为当前。返回落库后的那条（带 id）。 */
-    fun upsert(prefs: SharedPreferences, config: SshConfig): SshConfig {
-        val (hosts, saved) = upsertHosts(list(prefs), config, newId())
-        save(prefs, hosts, saved.id)
-        return saved
-    }
+    fun upsert(prefs: SharedPreferences, config: SshConfig): SshConfig = HostStorage.upsert(prefs, config)
 
-    /** 删除一条；删的若是当前那条，就把列表里第一条接上（没有则清空当前）。 */
-    fun remove(prefs: SharedPreferences, id: String): List<SshConfig> {
-        val hosts = list(prefs).filterNot { it.id == id }
-        val active = activeAfterRemove(hosts, id, activeId(prefs))
-        save(prefs, hosts, active)
-        DiagLog.i(TAG, "已删除主机 $id，剩 ${hosts.size} 条，当前=${active.ifBlank { "无" }}")
-        return hosts
-    }
+    /** 删除一条；删的若是当前那条，就把列表里第一条接上（没有则清空当前并移除 ssh_json）。 */
+    fun remove(prefs: SharedPreferences, id: String): List<SshConfig> = HostStorage.remove(prefs, id)
 
     /** 只切当前，不改内容。id 不在列表里时退到第一条（避免 ssh_json 与 active 脱节）。 */
-    fun setActive(prefs: SharedPreferences, id: String) {
-        val hosts = list(prefs)
-        val active = if (hosts.any { it.id == id }) id else hosts.firstOrNull()?.id.orEmpty()
-        save(prefs, hosts, active)
-    }
+    fun setActive(prefs: SharedPreferences, id: String) = HostStorage.setActive(prefs, id)
 }

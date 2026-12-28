@@ -31,6 +31,7 @@ import android.webkit.DownloadListener
 import android.webkit.HttpAuthHandler
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -54,7 +55,6 @@ import com.dshhandheld.diag.DiagLog
 import com.dshhandheld.diag.diagnosticSummary
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -73,13 +73,15 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var manager: ConnectionManager
     private val alive = AtomicBoolean(false)
+    private val authState = WebAuthState()
+    private val historyReset = HistoryResetGate()
+    private val remoteOpenGate = RemoteOpenGate()
 
     private var localPageReady = false
     private var localPageLoading = false
-    @Volatile private var webVisible = false
-    private var tokenAck = false
-    private var authFailed = false
-    private var authReloads = 0
+    private var webViewUsable = false
+    private var pendingKeyPath: String? = null
+    private var keyRequest = 0L
     @Volatile private var lastStateJson = "{}"
     @Volatile private var activeBridge: NativeBridge? = null
 
@@ -92,6 +94,26 @@ class MainActivity : Activity() {
 
     private fun app(): DshApp = application as DshApp
 
+    /**
+     * 远程页面是否可见的唯一事实来源：ConnectionManager（同时持久化 PREF_WEB_VISIBLE）。
+     * 不再在 Activity 另存一份，避免两处状态不同步。
+     */
+    private val webVisible: Boolean
+        get() = this::manager.isInitialized && manager.webVisible
+
+    private fun setWebVisible(visible: Boolean) {
+        if (!this::manager.isInitialized) return
+        if (manager.webVisible != visible) manager.markWebVisible(visible)
+    }
+
+    /** 取当前拨号会话的登录票；没有有效票返回 null（调用方不导航）。 */
+    private fun webAuth(base: String) = try {
+        app().webAuth(base)
+    } catch (e: Exception) {
+        DiagLog.w(TAG, "webAuth: 读取会话登录票异常 ${e.javaClass.simpleName}: ${e.message}")
+        null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         alive.set(true)
@@ -102,31 +124,10 @@ class MainActivity : Activity() {
         val app = app()
         webView = app.obtainWebView(this).apply {
             (parent as? ViewGroup)?.removeView(this)
-            if (!settings.userAgentString.contains(UA_MARKER)) {
-                settings.userAgentString = settings.userAgentString + " " + UA_MARKER
-            }
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                allowFileAccess = true
-                allowContentAccess = false
-                allowFileAccessFromFileURLs = false
-                allowUniversalAccessFromFileURLs = false
-                builtInZoomControls = false
-                displayZoomControls = false
-                setSupportZoom(false)
-                loadWithOverviewMode = false
-                useWideViewPort = false
-                setSupportMultipleWindows(true)
-                textZoom = 100
-            }
-            webViewClient = buildWebViewClient()
-            webChromeClient = buildChromeClient()
-            setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                enqueueDownload(url, userAgent, contentDisposition, mimeType)
-            })
+            configureWebView(this)
         }
-        root.addView(webView, FrameLayout.LayoutParams(
+        webViewUsable = true
+        root.addView(webView, 0, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         ))
@@ -147,108 +148,213 @@ class MainActivity : Activity() {
 
         val currentUrl = webView.url.orEmpty()
         val live = app.liveTunnel()
-        val currentRemoteBase = if (currentUrl.startsWith("http")) originOf(currentUrl) else ""
+        val liveRawBase = live?.localBaseUrl.orEmpty()
+        val liveBase = WebNavigation.normalizeBase(liveRawBase)
+        val blocked = prefs.getBoolean(KEY_REMOTE_OPEN_BLOCKED, false)
+        if (blocked) remoteOpenGate.suppress()
         val savedWebVisible = prefs.getBoolean(ConnectionManager.PREF_WEB_VISIBLE, false)
-        val retainRemote = live != null && savedWebVisible && currentRemoteBase == live.localBaseUrl
-
+        // A saved localhost URL or dial number alone does not identify a retained document.
+        val retainedAuth = if (blocked || !savedWebVisible || liveBase.isEmpty()) null else {
+            webAuth(liveRawBase)?.takeIf { ticket ->
+                webView.tag === ticket.documentBinding && WebNavigation.originOf(currentUrl) == liveBase
+            }
+        }
         manager = ConnectionManager(app, prefs, bridgeListener)
-        if (retainRemote) {
-            webVisible = true
-            tokenAck = true
-            manager.markWebVisible(true)
-            webView.removeJavascriptInterface(BRIDGE_NAME)
-            DiagLog.i(TAG, "onCreate: 保留远程 WebView base=$currentRemoteBase")
+        if (retainedAuth != null) {
+            authState.restore(liveBase, retainedAuth)
+            setWebVisible(true)
+            activeBridge = null
+            runCatching { webView.removeJavascriptInterface(BRIDGE_NAME) }
+            WebZoom.applyTextZoom(webView, prefs)
+            WebZoom.applyScale(webView, prefs)
+            DiagLog.i(TAG, "onCreate: 保留远程 WebView base=$liveBase gen=${retainedAuth.generation}")
             manager.start()
         } else {
-            webVisible = false
             manager.markWebVisible(false)
             loadLocalPage()
-            manager.start()
+            if (blocked) {
+                DiagLog.i(TAG, "onCreate: renderer 崩溃后自动重连已禁用，保持本地连接页")
+                manager.start(autoConnect = false)
+            } else {
+                manager.start()
+            }
         }
-        DiagLog.i(TAG, "onCreate: webVisible=$webVisible page=${pageKind(currentUrl)} live=${live?.localBaseUrl}")
+        DiagLog.i(TAG, "onCreate: webVisible=$webVisible blocked=$blocked page=${WebNavigation.pageKind(currentUrl)} live=${live?.localBaseUrl}")
+    }
+
+    /** 配置 WebView 能力、客户端与下载监听（首次创建与 renderer 崩溃重建共用）。 */
+    private fun configureWebView(view: WebView) {
+        if (!view.settings.userAgentString.contains(UA_MARKER)) {
+            view.settings.userAgentString = view.settings.userAgentString + " " + UA_MARKER
+        }
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = true
+            allowContentAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
+            builtInZoomControls = false
+            displayZoomControls = false
+            setSupportZoom(false)
+            loadWithOverviewMode = false
+            useWideViewPort = false
+            setSupportMultipleWindows(true)
+            textZoom = 100
+        }
+        view.webViewClient = buildWebViewClient()
+        view.webChromeClient = buildChromeClient()
+        view.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            enqueueDownload(url, userAgent, contentDisposition, mimeType)
+        })
     }
 
     private fun buildWebViewClient(): WebViewClient = object : WebViewClient() {
         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+            if (!webViewUsable || (view != null && view !== webView)) return
             url ?: return
-            if (url.startsWith(LOCAL_URL)) {
-                webVisible = false
-                manager.markWebVisible(false)
+            if (WebNavigation.isLocalPage(url)) {
+                if (webVisible) {
+                    // 迟到的本地页面开始：远程导航已发起/已可见，不能反过来取消它或改回本地态。
+                    DiagLog.w(TAG, "onPageStarted: 远程会话期间收到迟到的本地页面开始，忽略")
+                    return
+                }
+                setWebVisible(false)
                 localPageLoading = true
                 localPageReady = false
-                authFailed = false
-            } else if (url.startsWith("http")) {
-                webVisible = true
-                activeBridge = null
-                manager.markWebVisible(true)
-                localPageLoading = false
-                localPageReady = false
-                progressBar?.visibility = View.VISIBLE
+                progressBar?.visibility = View.GONE
+                return
             }
+            if (!WebNavigation.isRemoteHttp(url)) return
+            if (authState.isAwaitingNavigation) {
+                // 正在清 cookie 准备导航新会话：此时出现的远程页面开始来自旧文档，中止它。
+                DiagLog.w(TAG, "onPageStarted: 等待清 cookie 期间收到旧远程页面开始，忽略")
+                runCatching { webView.stopLoading() }
+                return
+            }
+            if (!webVisible) {
+                // 已开始返回本地时，迟到的 401 文档不能打断或重复启动本地加载。
+                if (localPageLoading) return
+                DiagLog.w(TAG, "onPageStarted: 本地连接页状态下收到远程导航，中止并保持本地")
+                runCatching { webView.stopLoading() }
+                loadLocalPage()
+                return
+            }
+            val expectedBase = authState.base
+            if (expectedBase.isNotEmpty() && WebNavigation.originOf(url) != expectedBase) {
+                // 旧会话/旧文档（例如经保留实例或历史返回）不属于当前会话：绝不能显示。
+                DiagLog.w(TAG, "onPageStarted: 拒绝非当前会话文档 origin=${WebNavigation.originOf(url)} expected=$expectedBase")
+                runCatching { webView.stopLoading() }
+                loadLocalPage()
+                return
+            }
+            authState.onPageStarted(url)
+            setWebVisible(true)
+            activeBridge = null
+            localPageLoading = false
+            localPageReady = false
+            progressBar?.visibility = View.VISIBLE
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
+            if (!webViewUsable || (view != null && view !== webView)) return
             progressBar?.visibility = View.GONE
             url ?: return
-            if (url.startsWith(LOCAL_URL)) {
+            if (WebNavigation.isLocalPage(url)) {
+                if (webVisible) {
+                    // 远程会话中的本地 finish 是迟到的旧事件，不能把可见性改回本地。
+                    DiagLog.w(TAG, "onPageFinished: 远程会话期间收到迟到的本地页面完成，忽略")
+                    return
+                }
                 localPageLoading = false
                 localPageReady = true
-                webVisible = false
-                manager.markWebVisible(false)
+                setWebVisible(false)
+                // 本地页加载完成后清掉历史里的旧远程文档，防止跨拨号经返回键恢复旧页面。
+                if (historyReset.markLocalLoaded()) runCatching { webView.clearHistory() }
                 pushState()
                 DiagLog.i(TAG, "onPageFinished: 本地连接页就绪")
                 return
             }
-            if (!url.startsWith("http")) return
-            if (authFailed) {
-                DiagLog.w(TAG, "onPageFinished: 主框架认证失败，保留 authFailed page=${pageKind(url)}")
+            if (!WebNavigation.isRemoteHttp(url)) return
+            if (!webVisible) {
+                DiagLog.w(TAG, "onPageFinished: 本地页可见时忽略旧远程页面完成 page=${WebNavigation.pageKind(url)}")
                 return
             }
-            authReloads = 0
-            if (!url.contains("?token=")) {
-                tokenAck = true
-                DiagLog.i(TAG, "onPageFinished: 远程页面加载完成 ack=true page=${pageKind(url)}")
-                WebZoom.applyTextZoom(webView, prefs)
-                WebZoom.applyScale(webView, prefs)
-                manager.clearWebError()
-            } else {
-                DiagLog.i(TAG, "onPageFinished: token 交换中间页")
+            when (authState.onPageFinished(url)) {
+                WebAuthState.PageOutcome.IGNORED -> {
+                    DiagLog.w(TAG, "onPageFinished: 忽略（旧会话/认证失败/非当前基址）page=${WebNavigation.pageKind(url)}")
+                }
+                WebAuthState.PageOutcome.TOKEN_EXCHANGE -> {
+                    DiagLog.i(TAG, "onPageFinished: token 交换中间页")
+                }
+                WebAuthState.PageOutcome.LOADED -> {
+                    if (historyReset.markRemoteLoaded()) {
+                        runCatching { webView.clearHistory() }
+                        DiagLog.i(TAG, "onPageFinished: 已清空旧会话历史")
+                    }
+                    webView.tag = webAuth(authState.base)?.takeIf {
+                        authState.matches(authState.base, it)
+                    }?.documentBinding
+                    WebZoom.applyTextZoom(webView, prefs)
+                    WebZoom.applyScale(webView, prefs)
+                    if (managerReady()) manager.clearWebError()
+                    DiagLog.i(TAG, "onPageFinished: 远程页面加载完成 ack=true page=${WebNavigation.pageKind(url)}")
+                }
             }
         }
 
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            if (view != null && view !== webView) return true
             val url = request?.url?.toString() ?: return false
-            if (url.startsWith(LOCAL_URL) || url.startsWith("about:") || TunnelOrigin.isTunnel(url)) return false
+            if (WebNavigation.isLocalPage(url) || url.startsWith("about:") || TunnelOrigin.isTunnel(url)) return false
             return openExternally(url)
         }
 
         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+            if (!webViewUsable || (view != null && view !== webView)) return
+            // 旧远程页面错误在本地可见或等待清 cookie 时不得影响本地/新会话。
+            if (!webVisible || authState.isAwaitingNavigation) return
             if (request?.isForMainFrame != true) return
             if (error?.errorCode == -3 || error?.errorCode == ERROR_ABORTED) return
             val url = request.url?.toString().orEmpty()
-            if (!url.startsWith("http")) return
+            if (!WebNavigation.isRemoteHttp(url)) return
+            if (!isCurrentSessionUrl(url)) return
             val msg = error?.description?.toString()?.ifBlank { "网络错误" } ?: "网络错误"
-            DiagLog.w(TAG, "onReceivedError: code=${error?.errorCode} desc=$msg page=${pageKind(url)}")
-            manager.reportWebError("页面加载失败：$msg")
+            DiagLog.w(TAG, "onReceivedError: code=${error?.errorCode} desc=$msg page=${WebNavigation.pageKind(url)}")
+            if (managerReady()) manager.reportWebError("页面加载失败：$msg")
         }
 
         override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, resp: WebResourceResponse?) {
+            if (!webViewUsable || (view != null && view !== webView)) return
+            // 旧远程页面错误在本地可见或等待清 cookie 时不得影响本地/新会话。
+            if (!webVisible || authState.isAwaitingNavigation) return
             if (request?.isForMainFrame != true) return
             val url = request.url?.toString().orEmpty()
-            if (!url.startsWith("http")) return
+            if (!WebNavigation.isRemoteHttp(url)) return
+            if (!isCurrentSessionUrl(url)) return
             val code = resp?.statusCode ?: 0
-            DiagLog.w(TAG, "onReceivedHttpError: HTTP $code page=${pageKind(url)}")
+            DiagLog.w(TAG, "onReceivedHttpError: HTTP $code page=${WebNavigation.pageKind(url)}")
             if (code == 401 || code == 403) {
-                authFailed = true
                 handleAuthFailure()
             } else {
-                manager.reportWebError("页面返回 HTTP $code")
+                if (managerReady()) manager.reportWebError("页面返回 HTTP $code")
             }
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {
+            if ((view != null && view !== webView) || !webVisible || authState.isAwaitingNavigation) {
+                handler?.cancel()
+                return
+            }
             handler ?: return
             showAuthDialog(handler, host)
+        }
+
+        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+            val crashed = view ?: return true
+            DiagLog.e(TAG, "onRenderProcessGone: didCrash=${detail?.didCrash()} priority=${detail?.rendererPriorityAtExit()}")
+            handleRendererGone(crashed)
+            return true
         }
     }
 
@@ -258,7 +364,7 @@ class MainActivity : Activity() {
             val origin = request.origin?.toString().orEmpty()
             val wantsMic = request.resources?.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) == true
             if (!wantsMic || !TunnelOrigin.isTunnel(origin)) {
-                DiagLog.i(TAG, "页面权限请求：拒绝（page=${pageKind(origin)}）")
+                DiagLog.i(TAG, "页面权限请求：拒绝（page=${WebNavigation.pageKind(origin)}）")
                 request.deny()
                 return
             }
@@ -279,13 +385,14 @@ class MainActivity : Activity() {
             val level = msg.messageLevel()
             if (level == ConsoleMessage.MessageLevel.WARNING || level == ConsoleMessage.MessageLevel.ERROR) {
                 val text = msg.message().orEmpty().replace('\n', ' ').take(300)
-                val line = "页面 console $text @${pageKind(msg.sourceId())}:${msg.lineNumber()}"
+                val line = "页面 console $text @${WebNavigation.pageKind(msg.sourceId())}:${msg.lineNumber()}"
                 if (level == ConsoleMessage.MessageLevel.ERROR) DiagLog.e(TAG, line) else DiagLog.w(TAG, line)
             }
             return true
         }
 
         override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+            if (view != null && view !== webView) return false
             val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
             val probe = WebView(this@MainActivity)
             probe.settings.javaScriptEnabled = false
@@ -295,6 +402,10 @@ class MainActivity : Activity() {
                     runOnUiThread { runCatching { probe.destroy() } }
                     return true
                 }
+                override fun onRenderProcessGone(v: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    runCatching { probe.destroy() }
+                    return true
+                }
             }
             transport.webView = probe
             resultMsg.sendToTarget()
@@ -302,6 +413,7 @@ class MainActivity : Activity() {
         }
 
         override fun onProgressChanged(view: WebView?, newProgress: Int) {
+            if (!webViewUsable || (view != null && view !== webView)) return
             val bar = progressBar ?: return
             if (newProgress >= 100) bar.visibility = View.GONE else {
                 bar.visibility = View.VISIBLE
@@ -314,6 +426,10 @@ class MainActivity : Activity() {
             filePathCallback: ValueCallback<Array<Uri>>?,
             fileChooserParams: FileChooserParams?,
         ): Boolean {
+            if (!webViewUsable || (view != null && view !== webView)) {
+                filePathCallback?.onReceiveValue(null)
+                return false
+            }
             webFileCallback?.onReceiveValue(null)
             webFileCallback = filePathCallback
             val accepts = fileChooserParams?.acceptTypes?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
@@ -346,65 +462,162 @@ class MainActivity : Activity() {
 
     // ── local/remote navigation ────────────────────────────────────────────
 
+    private fun managerReady(): Boolean = this::manager.isInitialized
+
+    private fun isCurrentSessionUrl(url: String): Boolean {
+        val expected = authState.base
+        return expected.isEmpty() || WebNavigation.originOf(url) == expected
+    }
+
+    // ── local/remote navigation ────────────────────────────────────────────
+
     private fun loadLocalPage() {
-        if (!alive.get()) return
-        webVisible = false
+        if (!alive.get() || !this::webView.isInitialized || !webViewUsable) return
+        authState.onLocalPageStarted()
+        webView.tag = null
+        setWebVisible(false)
         localPageLoading = true
         localPageReady = false
-        manager.markWebVisible(false)
         progressBar?.visibility = View.GONE
-        webView.settings.textZoom = 100
-        webView.stopLoading()
-        webView.removeJavascriptInterface(BRIDGE_NAME)
+        runCatching { webView.settings.textZoom = 100 }
+        runCatching { webView.stopLoading() }
+        runCatching { webView.removeJavascriptInterface(BRIDGE_NAME) }
         val bridge = NativeBridge()
         activeBridge = bridge
-        webView.addJavascriptInterface(bridge, BRIDGE_NAME)
-        webView.loadUrl(LOCAL_URL)
+        runCatching { webView.addJavascriptInterface(bridge, BRIDGE_NAME) }
+        runCatching { webView.loadUrl(WebNavigation.LOCAL_PAGE_URL) }
         DiagLog.i(TAG, "loadLocalPage")
     }
 
     private fun openRemote(base: String) {
-        if (base.isBlank()) return
-        val current = webView.url.orEmpty()
-        if (webVisible && current.startsWith("http") && originOf(current) == base && !authFailed) {
-            DiagLog.i(TAG, "openRemote: 已在目标基址，不重载 $base")
-            return
+        if (!alive.get() || !webViewUsable) return
+        val auth = webAuth(base)
+        val plan = authState.onOpen(
+            base = base,
+            auth = auth,
+            currentUrl = webView.url.orEmpty(),
+            remoteVisible = webVisible,
+        )
+        DiagLog.i(
+            TAG,
+            "openRemote: base=$base action=${plan.action} gen=${auth?.generation} tokenLen=${auth?.token?.length ?: 0}",
+        )
+        when (plan.action) {
+            WebAuthState.OpenAction.NO_TICKET -> {
+                DiagLog.w(TAG, "openRemote: 没有有效登录票，不导航")
+                if (managerReady()) manager.reportWebError("无法获取登录令牌，请重试")
+            }
+            WebAuthState.OpenAction.STAY -> {
+                DiagLog.i(TAG, "openRemote: 已在目标会话页面，不重载 base=$base")
+            }
+            WebAuthState.OpenAction.LOAD -> {
+                if (plan.clearHistory) historyReset.arm()
+                navigateRemote(plan.url)
+            }
+            WebAuthState.OpenAction.LOAD_AFTER_COOKIE_CLEAR -> {
+                if (plan.clearHistory) historyReset.arm()
+                clearCookiesThenLoad(plan.requestId)
+            }
         }
-        webVisible = true
+    }
+
+    private fun navigateRemote(url: String) {
+        if (!alive.get() || !webViewUsable) return
+        setWebVisible(true)
+        webView.tag = null
         activeBridge = null
         localPageLoading = false
         localPageReady = false
-        manager.markWebVisible(true)
-        authFailed = false
-        webView.removeJavascriptInterface(BRIDGE_NAME)
-        val token = SecurePrefs.getString(prefs, TokenFetcher.PREF_SERVER_TOKEN)?.trim().orEmpty()
-        val needsToken = token.isNotEmpty() && !tokenAck
-        if (needsToken) {
-            DiagLog.i(TAG, "openRemote: 清空 cookie jar 后重新换 token")
-            CookieManager.getInstance().removeAllCookies(null)
+        runCatching { webView.removeJavascriptInterface(BRIDGE_NAME) }
+        runCatching { webView.stopLoading() }
+        progressBar?.visibility = View.VISIBLE
+        runCatching { webView.loadUrl(url) }
+    }
+
+    /**
+     * 异步清空共享 cookie jar，完成后再带新 token 导航；迟到的旧回调按 requestId 丢弃。
+     * 清空失败或加载前发现的票已变化一律 fail closed（回本地报错），绝不带旧票硬导航。
+     */
+    private fun clearCookiesThenLoad(requestId: Long) {
+        runOnUiThread {
+            if (!alive.get()) return@runOnUiThread
+            val failed = try {
+                CookieManager.getInstance().removeAllCookies {
+                    runOnUiThread {
+                        if (!alive.get()) return@runOnUiThread
+                        val pending = authState.onCookiesCleared(requestId) ?: return@runOnUiThread
+                        // 清 cookie 期间用户可能已切主机，请求号不变也需要重新核对同一会话的票。
+                        val fresh = webAuth(pending.base)
+                        if (!authState.matches(pending.base, fresh)) {
+                            authState.cancelPending()
+                            DiagLog.w(TAG, "openRemote: 清 cookie 完成后登录票已变化，放弃本次导航")
+                            if (managerReady()) manager.reportWebError("登录状态已变化，请重试")
+                            return@runOnUiThread
+                        }
+                        DiagLog.i(TAG, "openRemote: cookie 已清空，开始换票导航")
+                        navigateRemote(pending.url)
+                    }
+                }
+                false
+            } catch (e: Exception) {
+                DiagLog.w(TAG, "openRemote: 清空 cookie 失败 ${e.javaClass.simpleName}: ${e.message}")
+                true
+            }
+            if (failed) {
+                val current = authState.onCookieClearFailed(requestId)
+                if (current && managerReady()) manager.reportWebError("无法清空登录状态，请重试")
+            }
         }
-        prefs.edit().putString(KEY_LAST_URL, base).apply()
-        val url = if (needsToken) "$base/?token=$token" else base
-        DiagLog.i(TAG, "openRemote: url=$base ack=$tokenAck tokenLen=${token.length} needsToken=$needsToken")
-        webView.loadUrl(url)
     }
 
     private fun showLocalFromWeb() {
-        webVisible = false
-        manager.markWebVisible(false)
         loadLocalPage()
     }
 
     private fun handleAuthFailure() {
-        if (authReloads >= 2) {
-            manager.reportWebError("认证失败：登录令牌无法换票，请检查电脑上的 dsh 是否在运行")
+        webView.tag = null
+        when (authState.onAuthFailure()) {
+            WebAuthState.AuthOutcome.GIVE_UP -> {
+                DiagLog.w(TAG, "handleAuthFailure: 401 换票重试已达上限，回本地连接页")
+                if (managerReady()) manager.reportWebError("认证失败：登录令牌无法换票，请检查电脑上的 dsh 是否在运行")
+            }
+            WebAuthState.AuthOutcome.RETRY -> {
+                DiagLog.i(TAG, "handleAuthFailure: 401 换票重试 #${authState.authRetryCount}")
+                if (managerReady()) manager.refreshTokenAndReloadWeb()
+            }
+        }
+    }
+
+    /** 用户显式要求打开远程页面/连接：解除 renderer 崩溃后的自动打开抑制。 */
+    private fun allowRemoteOpen() {
+        remoteOpenGate.allow()
+        prefs.edit().putBoolean(KEY_REMOTE_OPEN_BLOCKED, false).apply()
+    }
+
+    /** renderer 崩溃后抑制自动打开远程页面，并持久化到下次 Activity 重建。 */
+    private fun suppressRemoteOpen() {
+        remoteOpenGate.suppress()
+        prefs.edit().putBoolean(KEY_REMOTE_OPEN_BLOCKED, true).apply()
+    }
+
+    /** 释放编辑器里“已导入但未保存”的私钥；仍被主机引用或主机列表读取失败时保留。 */
+    private fun releasePendingKey() {
+        keyRequest++
+        val path = pendingKeyPath ?: return
+        pendingKeyPath = null
+        deleteUnusedKey(path)
+    }
+
+    private fun deleteUnusedKey(path: String) {
+        if (path.isBlank()) return
+        // 必须用 HostStorage 快照：manager.hosts() 读取失败会返回空列表，可能误删仍被引用的私钥。
+        val snapshot = runCatching { HostStorage.read(prefs) }.getOrNull()
+        if (snapshot == null || snapshot.corrupt) {
+            DiagLog.w(TAG, "释放私钥跳过：主机配置不可读")
             return
         }
-        authReloads++
-        authFailed = true
-        tokenAck = false
-        DiagLog.i(TAG, "handleAuthFailure: 401 换票重试 #$authReloads")
-        manager.refreshTokenAndReloadWeb()
+        runCatching { KeyFiles.deleteUnused(filesDir, path, snapshot.hosts) }
+            .onFailure { DiagLog.w(TAG, "释放私钥失败：${it.javaClass.simpleName}") }
     }
 
     private val bridgeListener = object : ConnectionManager.Listener {
@@ -412,13 +625,23 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (!alive.get()) return@runOnUiThread
                 if (!webVisible) {
-                    if (!localPageLoading && !localPageReady) loadLocalPage() else pushState()
+                    if (!localPageLoading && !localPageReady) loadLocalPage()
+                    else if (localPageReady) pushState()
                 }
             }
         }
 
         override fun onOpenWeb(base: String) {
-            runOnUiThread { if (alive.get()) openRemote(base) }
+            runOnUiThread {
+                if (!alive.get()) return@runOnUiThread
+                if (!remoteOpenGate.isOpenAllowed) {
+                    // renderer 崩溃后禁止自动重开远程页面，避免崩溃→重载循环；只留在本地等用户显式打开。
+                    DiagLog.i(TAG, "onOpenWeb: renderer 崩溃后自动打开已抑制，保持本地连接页 base=$base")
+                    if (!webVisible && localPageReady) pushState()
+                    return@runOnUiThread
+                }
+                openRemote(base)
+            }
         }
 
         override fun onShowLocal() {
@@ -443,18 +666,22 @@ class MainActivity : Activity() {
     }
 
     private fun callLocalJs(js: String) {
-        if (alive.get() && !webVisible && localPageReady) webView.evaluateJavascript(js, null)
+        if (alive.get() && webViewUsable && !webVisible && localPageReady) {
+            runCatching { webView.evaluateJavascript(js, null) }
+        }
     }
 
     private fun pushState() {
+        if (!managerReady()) return
         val state = buildStateJson()
         lastStateJson = state
-        if (alive.get() && !webVisible && localPageReady) {
-            webView.evaluateJavascript("window.DshUi&&DshUi.onState($state);", null)
+        if (alive.get() && webViewUsable && !webVisible && localPageReady) {
+            runCatching { webView.evaluateJavascript("window.DshUi&&DshUi.onState($state);", null) }
         }
     }
 
     private fun buildStateJson(): String {
+        if (!managerReady()) return "{}"
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName?.toString() ?: "?" }.getOrDefault("?")
         val rust = runCatching { RustCore.version() }.getOrDefault("?")
         return manager.stateJson(version, rust)
@@ -532,7 +759,20 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun saveHost(json: String): String = onUiString {
             if (!localOnly()) return@onUiString "{\"ok\":false,\"error\":\"仅连接页可用\"}"
-            manager.saveHost(json)
+            val result = manager.saveHost(json)
+            // 保存成功后 H5 仍会调 discardKey；这里先释放待定导入文件（被主机引用则 KeyFiles 会保留），
+            // 兼容保存触发本地页重载导致旧桥随后失效的情况。
+            val saved = runCatching { JSONObject(result).optBoolean("ok") }.getOrDefault(false)
+            if (saved) releasePendingKey()
+            result
+        }
+
+        /** 私钥编辑器关闭时释放已导入但未保存的文件；保存过/仍被引用或主机列表不可读时保留。 */
+        @JavascriptInterface
+        fun discardKey(): String = onUiString {
+            if (!localOnly()) return@onUiString "{}"
+            releasePendingKey()
+            "{}"
         }
 
         @JavascriptInterface
@@ -544,6 +784,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun connectHost(id: String): String = onUiString {
             if (!localOnly()) return@onUiString "{}"
+            allowRemoteOpen()
             manager.connectHost(id)
             "{}"
         }
@@ -551,6 +792,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun connectActive(): String = onUiString {
             if (!localOnly()) return@onUiString "{}"
+            allowRemoteOpen()
             manager.connectActive()
             "{}"
         }
@@ -572,6 +814,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun retry(): String = onUiString {
             if (!localOnly()) return@onUiString "{}"
+            allowRemoteOpen()
             manager.retry()
             "{}"
         }
@@ -579,6 +822,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun openWeb(): String = onUiString {
             if (!localOnly()) return@onUiString "{}"
+            allowRemoteOpen()
             manager.openWeb()
             "{}"
         }
@@ -616,6 +860,7 @@ class MainActivity : Activity() {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*" + "/" + "*"
                 }
+                keyRequest++
                 runCatching { startActivityForResult(intent, REQ_PICK_KEY) }
                     .onFailure { err ->
                         val msg = err.message.orEmpty()
@@ -686,6 +931,69 @@ class MainActivity : Activity() {
         }
     }
 
+    // ── renderer crash recovery ───────────────────────────────────────────
+
+    /**
+     * 渲染进程崩溃：丢弃不可复用的 WebView、重建新实例并回到本地连接页。
+     * 同时抑制自动重开远程页面（持久化），只有用户显式 openWeb/connect/retry 才恢复；
+     * 下次 Activity 重建时 onCreate 会走 manager.start(autoConnect = false)。
+     */
+    private fun handleRendererGone(crashed: WebView) {
+        if (!this::webView.isInitialized || crashed !== webView) {
+            // 旧 WebView 的迟到回调：只解除共享引用，不动当前页面。
+            app().discardWebView(crashed)
+            return
+        }
+        DiagLog.e(TAG, "renderer 进程崩溃：丢弃 WebView 并回本地连接页")
+        authState.onRendererGone()
+        historyReset.disarm()
+        suppressRemoteOpen()
+        releasePendingKey()
+        activeBridge = null
+        localPageLoading = false
+        localPageReady = false
+        progressBar?.visibility = View.GONE
+        runCatching { webFileCallback?.onReceiveValue(null) }
+        webFileCallback = null
+        captureOutput = null
+        runCatching { pendingMicRequest?.deny() }
+        pendingMicRequest = null
+        if (managerReady()) manager.markWebVisible(false)
+        webViewUsable = false
+        app().discardWebView(crashed)
+        destroyCrashedWebView(crashed)
+        if (!alive.get()) return
+        val recreated = runCatching { recreateWebView() }
+        if (recreated.isFailure) {
+            DiagLog.e(TAG, "重建 WebView 失败：${recreated.exceptionOrNull()?.javaClass?.simpleName}")
+            return
+        }
+        loadLocalPage()
+    }
+
+    private fun destroyCrashedWebView(view: WebView) {
+        // 崩溃后的 WebView 不可复用：先摘掉回调/引用，再尽量销毁；任何一步失败都只记日志。
+        runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+        runCatching { view.stopLoading() }
+        runCatching { view.removeJavascriptInterface(BRIDGE_NAME) }
+        runCatching { view.webViewClient = WebViewClient() }
+        runCatching { view.webChromeClient = WebChromeClient() }
+        runCatching { view.setDownloadListener(null) }
+        runCatching { view.destroy() }
+            .onFailure { DiagLog.w(TAG, "销毁崩溃 WebView 失败：${it.javaClass.simpleName}") }
+    }
+
+    private fun recreateWebView() {
+        val view = app().obtainWebView(this)
+        configureWebView(view)
+        root.addView(view, 0, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        webView = view
+        webViewUsable = true
+    }
+
     // ── Activity results / permissions ─────────────────────────────────────
 
     private fun captureIntentOrNull(): Intent? {
@@ -726,30 +1034,43 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == REQ_PICK_KEY) {
+            val bridge = activeBridge ?: return
+            val request = keyRequest
             if (resultCode != RESULT_OK) {
                 callLocalJs("window.DshUi&&DshUi.onKeyPicked(false,'','')")
                 return
             }
-            val uri = data?.data ?: return
-            val dir = File(filesDir, "ssh_keys").apply { mkdirs() }
-            val dest = File(dir, "key-${System.currentTimeMillis()}")
+            val uri = data?.data
+            if (uri == null) {
+                callLocalJs("window.DshUi&&DshUi.onKeyPicked(false,'','','未选择私钥文件')")
+                return
+            }
             Thread {
-                val ok = try {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(dest).use { output -> input.copyTo(output) }
-                    }
-                    dest.exists() && dest.length() > 0L
-                } catch (e: Exception) {
-                    DiagLog.w(TAG, "导入私钥失败：${e.javaClass.simpleName}: ${e.message}")
-                    false
+                val outcome = runCatching {
+                    val input = contentResolver.openInputStream(uri)
+                        ?: throw java.io.IOException("读取私钥失败")
+                    // KeyFiles 不负责关闭输入流；限长/空文件等异常由它抛出并清理半成品。
+                    input.use { stream -> KeyFiles.importKey(filesDir, stream) }
                 }
                 runOnUiThread {
-                    val js = if (ok) {
-                        "window.DshUi&&DshUi.onKeyPicked(true,${JSONObject.quote(dest.absolutePath)},${JSONObject.quote(dest.name)})"
-                    } else {
-                        "window.DshUi&&DshUi.onKeyPicked(false,'','读取私钥失败')"
+                    val file = outcome.getOrNull()
+                    if (!alive.get() || activeBridge !== bridge || request != keyRequest || webVisible) {
+                        if (file != null) deleteUnusedKey(file.absolutePath)
+                        return@runOnUiThread
                     }
-                    callLocalJs(js)
+                    if (file != null) {
+                        releasePendingKey()
+                        pendingKeyPath = file.absolutePath
+                        callLocalJs(
+                            "window.DshUi&&DshUi.onKeyPicked(true," +
+                                JSONObject.quote(file.absolutePath) + "," + JSONObject.quote(file.name) + ")"
+                        )
+                    } else {
+                        val err = outcome.exceptionOrNull()
+                        DiagLog.w(TAG, "导入私钥失败：${err?.javaClass?.simpleName}: ${err?.message}")
+                        val msg = (err as? java.io.IOException)?.message?.takeIf { it.isNotBlank() } ?: "读取私钥失败"
+                        callLocalJs("window.DshUi&&DshUi.onKeyPicked(false,'','',${JSONObject.quote(msg)})")
+                    }
                 }
             }.apply { name = "dsh-key-import"; isDaemon = true }.start()
         }
@@ -783,7 +1104,7 @@ class MainActivity : Activity() {
 
     private fun enqueueDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?) {
         val filename = runCatching { URLUtil.guessFileName(url, contentDisposition, mimeType) }.getOrDefault("dsh-download")
-        DiagLog.i(TAG, "onDownloadStart: mime=$mimeType page=${pageKind(url)}")
+        DiagLog.i(TAG, "onDownloadStart: mime=$mimeType page=${WebNavigation.pageKind(url)}")
         try {
             val request = DownloadManager.Request(Uri.parse(url)).apply {
                 setMimeType(mimeType ?: "application/octet-stream")
@@ -846,24 +1167,32 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        webView.onResume()
-        webView.resumeTimers()
+        if (webViewUsable) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
         val app = app()
         app.sshTunnel?.nudgeNow()
         app.syncEventsClient()
-        if (webVisible && webView.url?.startsWith("http") == true) {
-            webView.evaluateJavascript(
-                "window.dispatchEvent(new Event('offline'));setTimeout(function(){window.dispatchEvent(new Event('online'));},0);",
-                null
-            )
+        if (webViewUsable && webVisible && WebNavigation.isRemoteHttp(webView.url)) {
+            runCatching {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new Event('offline'));setTimeout(function(){window.dispatchEvent(new Event('online'));},0);",
+                    null
+                )
+            }
         } else {
             pushState()
         }
-        DiagLog.i(TAG, "onResume: page=${pageKind(webView.url)} tunnel=${app.sshTunnel != null}")
+        DiagLog.i(
+            TAG,
+            "onResume: page=${WebNavigation.pageKind(if (webViewUsable) webView.url else null)} tunnel=${app.sshTunnel != null}"
+        )
     }
 
     override fun onPause() {
         super.onPause()
+        if (!webViewUsable) return
         webView.onPause()
         val busy = (application as? DshApp)?.pageBusy == true
         if (busy) DiagLog.i(TAG, "onPause: 页面正在生成，保留定时器")
@@ -874,15 +1203,18 @@ class MainActivity : Activity() {
         DiagLog.i(TAG, "onDestroy: isFinishing=$isFinishing")
         alive.set(false)
         activeBridge = null
-        if (::manager.isInitialized) manager.dispose()
+        authState.cancelPending()
+        if (managerReady()) manager.dispose()
+        releasePendingKey()
         val app = application as? DshApp
         app?.releaseWebViewContext()
-        if (::webView.isInitialized) {
-            webView.webViewClient = WebViewClient()
-            webView.webChromeClient = WebChromeClient()
-            webView.setDownloadListener(null)
-            webView.removeJavascriptInterface(BRIDGE_NAME)
+        if (this::webView.isInitialized && webViewUsable) {
+            runCatching { webView.webViewClient = WebViewClient() }
+            runCatching { webView.webChromeClient = WebChromeClient() }
+            runCatching { webView.setDownloadListener(null) }
+            runCatching { webView.removeJavascriptInterface(BRIDGE_NAME) }
         }
+        webViewUsable = false
         super.onDestroy()
     }
 
@@ -893,18 +1225,31 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (!webViewUsable) {
+            moveTaskToBack(true)
+            return
+        }
         if (webVisible) {
             if (isImeVisible()) {
                 (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
                     ?.hideSoftInputFromWindow(webView.windowToken, 0)
                 return
             }
+            if (historyReset.isPending) {
+                // 新会话页面尚未加载完成：绝不 goBack 回到旧会话文档。
+                DiagLog.i(TAG, "BACK: 新会话导航尚未完成，禁止回退旧历史 → 加载本地连接页")
+                showLocalFromWeb()
+                return
+            }
             val history = webView.copyBackForwardList()
             val prevUrl = if (history.currentIndex > 0) history.getItemAtIndex(history.currentIndex - 1)?.url.orEmpty() else ""
-            if (webView.canGoBack() && !prevUrl.startsWith(LOCAL_URL)) {
+            val prevIsCurrentSession = WebNavigation.originOf(prevUrl) == authState.base
+            if (webView.canGoBack() && !WebNavigation.isLocalPage(prevUrl) &&
+                !WebNavigation.hasTokenQuery(prevUrl) && prevIsCurrentSession
+            ) {
                 webView.goBack()
             } else {
-                DiagLog.i(TAG, "BACK: 远程页面无历史（或上一页是本地连接页）→ 加载本地连接页")
+                DiagLog.i(TAG, "BACK: 远程页面无当前会话历史（或上一页是本地/换票/旧会话页）→ 加载本地连接页")
                 showLocalFromWeb()
             }
             return
@@ -913,10 +1258,12 @@ class MainActivity : Activity() {
             moveTaskToBack(true)
             return
         }
-        webView.evaluateJavascript("(window.DshUi&&DshUi.handleBack)?DshUi.handleBack():false") { handled ->
-            if (handled == "true") return@evaluateJavascript
-            moveTaskToBack(true)
-        }
+        runCatching {
+            webView.evaluateJavascript("(window.DshUi&&DshUi.handleBack)?DshUi.handleBack():false") { handled ->
+                if (handled == "true") return@evaluateJavascript
+                moveTaskToBack(true)
+            }
+        }.onFailure { moveTaskToBack(true) }
     }
 
     private fun isImeVisible(): Boolean {
@@ -960,24 +1307,12 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
-    private fun pageKind(url: String?): String = when {
-        url.isNullOrBlank() -> "empty"
-        url.startsWith(LOCAL_URL) -> "local"
-        TunnelOrigin.isTunnel(url) -> "tunnel"
-        else -> "other"
-    }
-
-    private fun originOf(url: String): String = runCatching {
-        val u = Uri.parse(url)
-        "${u.scheme}://${u.authority}"
-    }.getOrDefault("")
-
     companion object {
         private const val TAG = "DshHandheld"
-        private const val LOCAL_URL = "file:///android_asset/ui/index.html"
         private const val BRIDGE_NAME = "DshNative"
         private const val UA_MARKER = " DSHHandheld"
-        private const val KEY_LAST_URL = "url"
+        /** renderer 崩溃后禁止自动重开远程页面（直到用户显式打开/连接）。 */
+        private const val KEY_REMOTE_OPEN_BLOCKED = "web_remote_open_blocked"
         private const val ERROR_ABORTED = -3
         private const val REQ_PICK_KEY = 2001
         private const val REQ_WEB_FILE = 2002
