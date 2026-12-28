@@ -109,6 +109,13 @@ jobs:
         run: |
           python3 tools/check-kotlin-comments.py
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Check local H5 interactions in Chrome
+        run: node tools/test-h5.mjs
+
       - name: Run unit tests
         run: |
           cd android

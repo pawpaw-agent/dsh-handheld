@@ -26,6 +26,16 @@ class DshErrorMappingTest {
     }
 
     @Test
+    fun exchangeRateLimitOrServerFaultDoesNotReissueCredentials() {
+        for (code in listOf(429, 500, 503)) {
+            val detail = "token exchange rejected: HTTP $code"
+            assertFalse(isAuthRefreshRequired(RuntimeException(detail)))
+            assertFalse(isAuthRefreshRequired(RuntimeException("token exchange rejected", DshException.Http(code, detail))))
+        }
+        assertFalse(isAuthRefreshRequired(DshException.Protocol("token exchange returned no session cookie")))
+    }
+
+    @Test
     fun wrappedTypedErrorsAndLegacyMessagesStillDetectUnauthorized() {
         val wrapped = IllegalArgumentException("wrapped", DshException.Unauthorized("HTTP 401"))
         assertTrue(isAuthRefreshRequired(wrapped))

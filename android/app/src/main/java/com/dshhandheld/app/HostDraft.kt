@@ -51,16 +51,26 @@ fun mergeHostDraft(existing: SshConfig?, draft: HostDraft): SshConfig {
         else -> throw IllegalArgumentException("不支持的认证方式")
     }
     val keepExisting = existing != null && (draft.id.isBlank() || draft.id == existing.id)
+    // 换了 SSH 端点（用户/地址/端口任一变化）就不能沿用旧密码；必须重新输入。
+    val keepPassword = keepExisting &&
+        existing.authType == SshConfig.AUTH_PASSWORD &&
+        host.equals(existing.host.trim(), ignoreCase = true) &&
+        sshPort == existing.port &&
+        user == existing.user.trim()
     val password = if (authType == SshConfig.AUTH_PASSWORD) {
-        draft.password.ifEmpty { if (keepExisting) existing?.password.orEmpty() else "" }
+        draft.password.ifEmpty { if (keepPassword) existing?.password.orEmpty() else "" }
             .also { if (it.isEmpty()) throw IllegalArgumentException("请填写电脑登录密码") }
     } else ""
     val keyPath = if (authType == SshConfig.AUTH_KEY) {
         draft.keyPath.trim().ifEmpty { if (keepExisting) existing?.keyPath.orEmpty() else "" }
             .also { if (it.isEmpty()) throw IllegalArgumentException("请选择私钥文件") }
     } else ""
+    // 只有旧认证就是私钥且仍指向同一个私钥文件时才沿用口令；换文件必须重新输入。
+    val keepKeyPass = keepExisting &&
+        existing.authType == SshConfig.AUTH_KEY &&
+        keyPath == existing.keyPath.trim()
     val keyPass = if (authType == SshConfig.AUTH_KEY) {
-        draft.keyPass.ifEmpty { if (keepExisting) existing?.keyPass.orEmpty() else "" }
+        draft.keyPass.ifEmpty { if (keepKeyPass) existing?.keyPass.orEmpty() else "" }
     } else ""
     return SshConfig(
         id = draft.id.ifBlank { existing?.id.orEmpty() },
