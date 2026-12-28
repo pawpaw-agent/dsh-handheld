@@ -75,7 +75,7 @@ jobs:
   test:
     name: Unit tests + UI regression
     runs-on: ubuntu-latest
-    # 与 build 并行：单测只跑纯逻辑（SshConfig / SshHosts / StartupDecision / HostHealth 等），
+    # 与 build 并行：单测只跑纯逻辑（SshConfig / SshHosts / HostHealth / HostChipPos 等），
     # 不需要 Rust 产物，也不需要真机。
     steps:
       - uses: actions/checkout@v7
@@ -109,12 +109,11 @@ jobs:
         run: |
           python3 tools/check-kotlin-comments.py
 
-      - name: Run unit tests + Roborazzi UI regression
+      - name: Run unit tests
         run: |
           cd android
-          # 纯逻辑测试 + Robolectric Compose 交互测试 + 截图 golden 校验
-          # （截图基线在 android/app/src/test/screenshots/，更新用 :app:recordRoborazziDebug）
-          ./gradlew :app:verifyRoborazziDebug --no-daemon
+          # 纯逻辑测试（WebView-only 后已移除 Compose/Robolectric/Roborazzi 回归）
+          ./gradlew :app:testDebugUnitTest --no-daemon
 
       # 测试报告在失败时才有价值 —— 挂上去，省得只看到一个红叉。
       - name: Upload test report on failure
@@ -124,14 +123,12 @@ jobs:
           name: unit-test-report
           path: |
             android/app/build/reports/tests/testDebugUnitTest/
-            android/app/build/reports/roborazzi/
-            android/app/build/outputs/roborazzi/
           if-no-files-found: ignore
 
   build:
     name: Build debug APK
     runs-on: ubuntu-latest
-    # 只依赖 Rust 核心产物：APK 要把 libdsh_core.so 打进 jniLibs。仅原生 Compose UI（WebView 壳已移除）。
+    # 只依赖 Rust 核心产物：APK 要把 libdsh_core.so 打进 jniLibs。WebView-only（原生 UI 已移除）。
     needs: [build-rust]
 
     steps:

@@ -22,19 +22,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
 import uniffi.dsh_core.RetryPhase
 import uniffi.dsh_core.RetrySnapshot
-
-/** Host 会话列表事件（api-session/added|removed|status|activity|error，或 events/ready 重连提示）。 */
-internal data class HostSessionEvent(val name: String, val args: JSONArray)
 
 /** 回合结束后等待空闲确认的窗口：避免 Goal 自动续跑/快速连续轮次每轮都弹通知。 */
 private const val TURN_NOTIFY_IDLE_GRACE_MS = 3_000L
@@ -231,17 +220,6 @@ class DshApp : Application() {
     private var eventsBase: String? = null
 
     /**
-     * 会话列表/回合状态的 App 级实时事件总线。
-     * 由 [HarnessEventsClient] 在事件线程 tryEmit；原生首页/抽屉/当前会话在组合线程收集，
-     * 与 Web 端一样由 api-session 系列事件驱动会话列表，而不是只在手动刷新/重进时拉一次。
-     */
-    private val hostSessionEventFlow = MutableSharedFlow<HostSessionEvent>(
-        extraBufferCapacity = 128,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
-    internal val hostSessionEvents: SharedFlow<HostSessionEvent> = hostSessionEventFlow.asSharedFlow()
-
-    /**
      * 事件流报告的「正在跑」的会话集合与待发通知（均在主线程访问；事件线程只负责 post）。
      *
      * 这是**权威**回合状态：页面适配层移除后，它自己就是完整的一路来源。
@@ -251,61 +229,6 @@ class DshApp : Application() {
     private val turnNotifyHandler = Handler(Looper.getMainLooper())
     private val runningSessions = HashSet<String>()
     private val pendingTurnNotifications = HashMap<String, Runnable>()
-
-    /** 通知点击的会话直达请求（MainActivity 写入，原生页消费后清空）。 */
-    private val _openSessionRequest = MutableStateFlow<String?>(null)
-    internal val openSessionRequest: StateFlow<String?> = _openSessionRequest.asStateFlow()
-
-    fun requestOpenSession(sessionId: String) {
-        val id = sessionId.trim()
-        if (id.isNotEmpty()) _openSessionRequest.value = id
-    }
-
-    fun clearOpenSessionRequest(sessionId: String) {
-        _openSessionRequest.compareAndSet(sessionId, null)
-    }
-
-    /** Launcher 快捷方式「新建会话」请求（MainActivity 写入，原生页消费后清空）。 */
-    private val _newConversationRequest = MutableStateFlow<Long?>(null)
-    internal val newConversationRequest: StateFlow<Long?> = _newConversationRequest.asStateFlow()
-
-    fun requestNewConversation() {
-        _newConversationRequest.value = System.nanoTime()
-    }
-
-    fun clearNewConversationRequest(id: Long) {
-        if (_newConversationRequest.value == id) _newConversationRequest.value = null
-    }
-
-    /** Launcher 快捷方式「插件管理」请求（MainActivity 写入，原生页消费后清空）。 */
-    private val _openPluginsRequest = MutableStateFlow<Long?>(null)
-    internal val openPluginsRequest: StateFlow<Long?> = _openPluginsRequest.asStateFlow()
-
-    fun requestOpenPlugins() {
-        _openPluginsRequest.value = System.nanoTime()
-    }
-
-    fun clearOpenPluginsRequest(id: Long) {
-        if (_openPluginsRequest.value == id) _openPluginsRequest.value = null
-    }
-
-    /** 系统分享进入的草稿内容（MainActivity 写入，原生首页消费后清空）。 */
-    private val _sharedDraftRequest = MutableStateFlow<SharedDraftRequest?>(null)
-    internal val sharedDraftRequest: StateFlow<SharedDraftRequest?> = _sharedDraftRequest.asStateFlow()
-
-    fun requestSharedDraft(text: String, image: NativePickedImage?) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty() && image == null) return
-        _sharedDraftRequest.value = SharedDraftRequest(
-            id = System.nanoTime(),
-            text = trimmed,
-            image = image,
-        )
-    }
-
-    fun clearSharedDraftRequest(id: Long) {
-        if (_sharedDraftRequest.value?.id == id) _sharedDraftRequest.value = null
-    }
 
     /** 取消所有尚未发出的回合完成通知（关闭通知开关时调用）。 */
     fun cancelPendingTurnNotifications() {
@@ -343,13 +266,6 @@ class DshApp : Application() {
             tokenProvider = { SecurePrefs.getString(prefs, TokenFetcher.PREF_SERVER_TOKEN)?.trim().orEmpty() },
             onStatus = { sessionId, running -> onHostTurnStatus(sessionId, running) },
             onSessionNamed = { id, name -> sessionNames[id] = name },
-            onSessionEvent = { name, args ->
-                hostSessionEventFlow.tryEmit(HostSessionEvent(name, args))
-            },
-            onReady = {
-                // 事件流重连后 Host 不会重放断线期间的通知；通知 UI 补拉一次会话快照。
-                hostSessionEventFlow.tryEmit(HostSessionEvent("events/ready", JSONArray()))
-            },
         ).also { it.start() }
         DiagLog.i(TAG, "事件流：订阅 $base（权威回合状态）")
     }
@@ -973,29 +889,8 @@ class DshApp : Application() {
         /** 普通偏好文件名（开关不是凭据，不必走 SecurePrefs）。 */
         const val PREFS = "dsh-handheld"
 
-        /** WebView 方案：连接后默认打开 WebView；原生 Compose 页保留为实验入口。 */
-        const val PREF_OPEN_NATIVE = "open_native_shell"
-
-        /** 旧原生页请求回到 WebView 的 Intent extra（兼容旧入口）。 */
-        const val EXTRA_OPEN_WEB = "open_web"
-
-        /** 上次打开的会话 id：冷启动/重进首页时自动恢复，用户显式回首页/新会话时清空。 */
-        const val PREF_LAST_SESSION_ID = "native_last_session_id"
     }
 
     /** 普通偏好；与 MainActivity 共用同一个文件，键名见 [PREF_NOTIF_TURN]。 */
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
-
-    /** 上次打开的会话 id；未记录时返回空串。 */
-    internal fun lastSessionId(): String = prefs.getString(PREF_LAST_SESSION_ID, "").orEmpty().trim()
-
-    internal fun rememberLastSessionId(sessionId: String) {
-        val id = sessionId.trim()
-        if (id.isEmpty()) return
-        if (lastSessionId() != id) prefs.edit().putString(PREF_LAST_SESSION_ID, id).apply()
-    }
-
-    internal fun clearLastSessionId() {
-        if (prefs.contains(PREF_LAST_SESSION_ID)) prefs.edit().remove(PREF_LAST_SESSION_ID).apply()
-    }
 }

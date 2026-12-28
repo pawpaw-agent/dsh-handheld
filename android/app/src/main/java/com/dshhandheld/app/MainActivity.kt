@@ -633,8 +633,6 @@ class MainActivity : Activity() {
 
         /** 诊断页里的「WebView 远程调试」开关（真机取证用；默认关）。 */
         const val PREF_WEBVIEW_DEBUG = "webview_debug"
-        /** WebView 版一次性默认偏好标记（见 onCreate）。 */
-        const val PREF_WEBVIEW_DEFAULT_APPLIED = "webview_build_default_applied"
 
         // 2026-11-05：界面注入已全部移除（用户要求零注入，避免 dsh 升级时的兼容性问题）。
         // dsh 0.2.2 起自带移动端 UI：抽屉式侧栏、内容不位移、顶栏开关、行内归档/置顶按钮。
@@ -723,14 +721,6 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences(DshApp.PREFS, Context.MODE_PRIVATE)
-        // WebView 方案一次性默认：覆盖升级时即使旧偏好里 open_native_shell=true，也先进入 WebView；
-        // 之后仍可在连接设置里手动切回原生实验界面。
-        if (!prefs.getBoolean(PREF_WEBVIEW_DEFAULT_APPLIED, false)) {
-            prefs.edit()
-                .putBoolean(DshApp.PREF_OPEN_NATIVE, false)
-                .putBoolean(PREF_WEBVIEW_DEFAULT_APPLIED, true)
-                .apply()
-        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             // WebView 远程调试：debug 包始终开；release 包按**诊断页里的开关**（默认关）。
@@ -1127,29 +1117,13 @@ class MainActivity : Activity() {
             // 后半句是审计 M2：`断开连接` 改成「保留页面」之后，断开再重开 Activity 的现场是
             // 「prefs[url] 已删、隧道已关、而 webView.url 仍是 http」—— 只看 URL 就会把人直接
             // 送进一个打不开的页面，连连接屏入口都没有；隧道不在时自然落到下面那支。
-            if (preferNativeShell()) {
-                DiagLog.i(TAG, "onCreate: 分支1 打开原生界面（pref openNative=true）")
-                showScreen(Screen.CONNECT)
-                openNativeShell()
-            } else {
-                DiagLog.i(TAG, "onCreate: 分支1 直接回网页（复用保活 WebView，不重连不重载）")
-                showScreen(Screen.WEB)
-            }
+            DiagLog.i(TAG, "onCreate: 分支1 直接回网页（复用保活 WebView，不重连不重载）")
+            showScreen(Screen.WEB)
         } else {
             DiagLog.i(TAG, "onCreate: 分支3 停留连接屏（无保存 url 且 WebView 非正式页面：$currentUrl）")
         }
 
 
-    }
-
-    /** 连接后是否默认打开原生界面（实验）；关闭时保持 WebView 默认。 */
-    private fun preferNativeShell(): Boolean =
-        prefs.getBoolean(DshApp.PREF_OPEN_NATIVE, false)
-
-    /** 打开 Compose 原生界面；WebView 可由原生页的「网页」按钮或连接屏主按钮按需打开。 */
-    private fun openNativeShell() {
-        DiagLog.i(TAG, "openNativeShell: 启动 NativeClientActivity")
-        startActivity(Intent(this@MainActivity, NativeClientActivity::class.java))
     }
 
     /** 启动时从保存的 SSH 配置恢复隧道，成功后把 WebView 指向新的本地端口 URL。 */
@@ -1215,23 +1189,13 @@ class MainActivity : Activity() {
                     return@onUi
                 }
                 connectFailed = false
-                if (preferNativeShell()) {
-                    DiagLog.i(TAG, "autoConnectSsh: 打开原生界面（pref）")
-                    showScreen(Screen.CONNECT)
-                    sshTokenAck = false
-                    showPhase(ConnectPhase.IDLE)
-                    refreshConnectState()
-                    endConnect()
-                    openNativeShell()
-                } else {
-                    // lastUrl 与 prefs["url"] 由 connectWeb 自己写，这里不必再来一遍。
-                    showScreen(Screen.WEB)
-                    sshTokenAck = false
-                    connectWeb(base)
-                    showPhase(ConnectPhase.IDLE)
-                    refreshConnectState()
-                    endConnect()
-                }
+                // lastUrl 与 prefs["url"] 由 connectWeb 自己写，这里不必再来一遍。
+                showScreen(Screen.WEB)
+                sshTokenAck = false
+                connectWeb(base)
+                showPhase(ConnectPhase.IDLE)
+                refreshConnectState()
+                endConnect()
             }
         }.apply { name = "ssh-autoconnect"; isDaemon = true }.start()
     }
@@ -1379,15 +1343,6 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(10)
         })
-        // 原生模式（实验）入口：仅供已连接隧道时使用，WebView 主流程不变。
-        brandRow.addView(UiKit.text(this@MainActivity, "原生（实验）", 12f, COL_ACCENT).apply {
-            gravity = Gravity.CENTER
-            isClickable = true
-            setPadding(dp(12), 0, dp(4), 0)
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, NativeClientActivity::class.java))
-            }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
         // 诊断入口留在常显的品牌行：隧道坏掉时这一屏是唯一还能操作的地方。
         // 触摸高度给到 48dp —— 旧版是 12sp 文字 + 6dp 内边距（≈30dp），偏小。
         brandRow.addView(UiKit.text(this@MainActivity, "诊断", 12f, COL_DIM).apply {
@@ -1938,41 +1893,6 @@ class MainActivity : Activity() {
         }, rowParams(top = dp(14), width = ViewGroup.LayoutParams.MATCH_PARENT))
 
 
-        // ── 2c 连接后默认外壳 ───────────────────────────────────
-        val nativeSwitch = android.widget.Switch(this@MainActivity).apply {
-            isChecked = prefs.getBoolean(DshApp.PREF_OPEN_NATIVE, false)
-        }
-        val nativeHint = UiKit.text(this@MainActivity, "", 11f, COL_MUTED)
-        fun refreshNativeHint() {
-            nativeHint.text = if (nativeSwitch.isChecked) {
-                "默认：连接后直接进入原生界面（实验）。关闭原生页回到连接屏；在原生页点「网页」可随时切到 WebView 降级模式（设置页、终端、语音等仍可走网页）。"
-            } else {
-                "已关闭：连接后打开 dsh 网页（降级）。也可以随时从连接屏品牌行的「原生（实验）」进入原生界面。"
-            }
-        }
-        nativeSwitch.setOnCheckedChangeListener { _, checked ->
-            prefs.edit().putBoolean(DshApp.PREF_OPEN_NATIVE, checked).apply()
-            refreshNativeHint()
-            notice(if (checked) "已开启：连接后进入原生界面" else "已关闭：连接后打开网页界面")
-        }
-        refreshNativeHint()
-        content.addView(LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.bg_card)
-            setPadding(dp(16), dp(14), dp(16), dp(16))
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(UiKit.text(this@MainActivity, "连接后直接使用原生界面（实验）", 14f, COL_TEXT))
-                    addView(nativeHint, rowParams(top = dp(6), width = ViewGroup.LayoutParams.MATCH_PARENT))
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(nativeSwitch, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)
-                ).apply { gravity = Gravity.CENTER_VERTICAL })
-            }, rowParams(width = ViewGroup.LayoutParams.MATCH_PARENT))
-        }, rowParams(top = dp(14), width = ViewGroup.LayoutParams.MATCH_PARENT))
         // ── 3 贴底动作区 ───────────────────────────────────────
         val actionZone = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
@@ -2476,16 +2396,6 @@ class MainActivity : Activity() {
     private fun finishConnectedUi(base: String, label: String, persist: () -> Unit) {
         persist()
         connectFailed = false
-        if (preferNativeShell()) {
-            DiagLog.i(TAG, "$label: 打开原生界面（pref）")
-            sshTokenAck = false
-            showScreen(Screen.CONNECT)
-            showPhase(ConnectPhase.IDLE)
-            refreshConnectState()
-            endConnect()
-            openNativeShell()
-            return
-        }
         // 同 origin 恢复：隧道端口没漂、WebView 上那一页还停在同一个 origin 时，
         // **不重载**。页面自己的重连（SSE/fetch 重试）会接到新隧道上；cookie 在同一
         // authority 下仍然有效；万一服务端重启过导致 401，onReceivedHttpError 那条
@@ -3033,18 +2943,6 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(DshApp.EXTRA_OPEN_WEB, false)) {
-            val base = (application as DshApp).liveTunnel()?.localBaseUrl
-            if (base != null) {
-                DiagLog.i(TAG, "onNewIntent: 从原生界面切换到网页降级模式")
-                sshTokenAck = false
-                showScreen(Screen.WEB)
-                connectWeb(base)
-            } else {
-                status("还没连上电脑，请先连接", true)
-                showConnectScreen()
-            }
-        }
     }
 
     override fun onPause() {

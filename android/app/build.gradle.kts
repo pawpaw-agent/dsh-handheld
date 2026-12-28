@@ -1,9 +1,5 @@
 plugins {
     id("com.android.application")
-    // 不再声明 `org.jetbrains.kotlin.android`：AGP 9 内置 Kotlin，见顶级 build.gradle.kts。
-    // Compose 编译器插件（版本与 AGP 内置 Kotlin 2.2.10 对齐）。
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("io.github.takahirom.roborazzi")
 }
 
 // ── 发布签名 ────────────────────────────────────────────────────────────────
@@ -77,27 +73,8 @@ android {
         // 另注：36 会把 `windowOptOutEdgeToEdgeEnforcement` 一并废弃并禁用（没有回头路），
         // 所以 35→36 之前必须先确认终端那一半是好的。
         targetSdk = 35
-        versionCode = 44
-        versionName = "0.2.1-webview"
-    }
-
-    testOptions {
-        unitTests {
-            // 纯逻辑单测仍保持 false；Robolectric + Compose UI 测试需要 Android 资源。
-            isReturnDefaultValues = false
-            isIncludeAndroidResources = true
-            all {
-                // Robolectric 运行期会下载 android-all-instrumented；本地可指向镜像，CI 默认 Maven Central。
-                it.systemProperty(
-                    "robolectric.dependency.repo.url",
-                    System.getenv("ROBOLECTRIC_REPO_URL") ?: "https://repo1.maven.org/maven2",
-                )
-            }
-        }
-    }
-
-    buildFeatures {
-        compose = true
+        versionCode = 45
+        versionName = "0.2.2-webview"
     }
 
     lint {
@@ -130,9 +107,6 @@ android {
 
     packaging {
         jniLibs {
-            // terminal-emulator 的 AAR 自带 libtermux.so（本地 pty）。原生面板只用它的 Java 状态机，
-            // 不引入本地 PTY/JNI，因此把该 so 从 APK 中排除。
-            excludes += "**/libtermux.so"
             // 等价于原先写在 AndroidManifest 里的 android:extractNativeLibs="true"。
             // AGP 9 起在 manifest 里**显式**写那个属性会直接构建失败：
             //   android:extractNativeLibs is set to "true" in AndroidManifest.xml. Avoid
@@ -160,63 +134,10 @@ android {
 }
 
 dependencies {
-    // 升级上限受**两个**独立约束，二者都必须满足：
-    //
-    // 1) AAR 元数据的 minCompileSdk —— 不得超过当前 compileSdk 37
-    //    core 1.13.1 → 34；1.15.0 → 35；1.17.0/1.18.0 → 36；1.19.0 → 37（并要求 AGP ≥ 9.1.0）
-    //    实测方法：解包 AAR 看 META-INF/com/android/build/gradle/aar-metadata.properties
-    //
-    // 2) 传递依赖的 kotlin-stdlib metadata 版本 —— 不得高于 Kotlin 编译器可读上限。
-    //    这条曾把项目锁死：Kotlin 1.9.22 只能读到 metadata 2.0.0，而 core-ktx 1.16 起
-    //    引入 kotlin-stdlib 2.1.20（metadata 2.1.0），一升就编译失败：
-    //      "Module was compiled with an incompatible version of Kotlin"
-    //    2026-12-20 起 KGP 覆盖为 2.4.21（markdown-renderer 0.46 要求），编译上限已足够；
-    //    core-ktx 暂仍 pin 在 1.18.0（compileSdk 37 已打开 1.19.0 的升级路径，单独变更）。
+    // WebView-only 构建：只保留 Android 基础库 + Rust 核心的 UniFFI/JNA 桥。
     implementation("androidx.core:core-ktx:1.18.0")
-    // Compose 原生 UI（当前唯一的界面层；WebView 降级壳已移除）。
-    // BOM 2026.08.00 解析为 Compose 1.12.1（0.46 markdown-renderer 的 Compose 1.12.1 依赖对齐）；
-    // Compose 1.12 + markdown 0.46 的 Android 产物要求 compileSdk 37。
-    implementation(platform("androidx.compose:compose-bom:2026.08.00"))
-    implementation("androidx.activity:activity-compose:1.12.4")
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    // 参考 dsh web 重做原生 UI 所需的开源组件（版本兼容性见 docs）：
-    // - markdown-renderer 0.46.0：Kotlin 2.4.21 / compileSdk 37 / Java 21 字节码；m3 模块提供
-    //   Markdown(streamingMarkdownState) 流式重载，只重解析不稳定尾部（rememberStreamingMarkdownState）；
-    //   静态内容仍用 rememberMarkdownState(retainState=true) 避免重解析 Loading 空白。
-    //   -code 模块内部用 Highlights 做代码高亮。
-    // - highlights 1.2.0：Kotlin 2.2.0 编译，兼容。
-    implementation("com.mikepenz:multiplatform-markdown-renderer-m3:0.46.0")
-    implementation("com.mikepenz:multiplatform-markdown-renderer-code:0.46.0")
-    implementation("dev.snipme:highlights:1.2.0")
-    // 文件预览渲染器：HTML 静态净化（MIT）与 SVG 矢量渲染（Apache-2.0）。
-    implementation("org.jsoup:jsoup:1.21.2")
-    implementation("com.caverock:androidsvg-aar:1.4")
-    // PDF 文本搜索（Apache-2.0，PDFBox-Android 2.0.27.0）：PDF 页面文本提取/搜索，不参与 PDF 渲染。
-    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    // 终端 VT 状态机（Apache-2.0，Termux terminal-emulator 0.118.1，JitPack）：只用纯 Java 的
-    // `TerminalEmulator` / `TerminalBuffer` 解析 ANSI（SGR/光标/清屏/scrollback/备用屏），屏幕由
-    // Compose Canvas 自绘。不启动本地 PTY、不调用 `TerminalSession`/JNI；打包时排除 libtermux.so。
-    // 许可：terminal-emulator 属 Termux 仓库 LICENSE.md「Exceptions」列出的 Apache-2.0 模块；
-    // 随附许可证文本需同步补进 assets/licenses。
-    implementation("com.github.termux.termux-app:terminal-emulator:0.118.1")
-    // Rust 核心的 UniFFI Kotlin 绑定运行在 JNA 上；AAR 自带 Android 侧的 libjnidispatch。
     implementation("net.java.dev.jna:jna:5.19.1@aar")
-    // 单测（JVM，不进 APK）。org.json 是**必须**的：它在 Android 上是框架提供的类，
-    // 单测里的 android.jar 只是抛异常的桩，不引真实实现则 JSON 往返测试全红。
+    // 纯逻辑单测（JVM，不进 APK）。org.json 在 Android 上由框架提供，单测里需要真实实现。
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
-    // Compose UI 交互回归：Robolectric + Compose UI Test（JVM 运行，无需模拟器）。
-    testImplementation("org.robolectric:robolectric:4.18.1")
-    testImplementation("androidx.test.ext:junit:1.3.0")
-    testImplementation("androidx.test:core:1.7.0")
-    testImplementation("androidx.compose.ui:ui-test-junit4")
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.82.0")
-    // 2026-09-25：旧的原生终端（TUI 模式）依赖已移除（Termux terminal-view / vendored
-    // com.termux.*）；终端面板现由原生 Compose 实现承接（WebView 壳已移除）。
 }
