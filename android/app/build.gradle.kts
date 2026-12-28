@@ -73,8 +73,8 @@ android {
         // 另注：36 会把 `windowOptOutEdgeToEdgeEnforcement` 一并废弃并禁用（没有回头路），
         // 所以 35→36 之前必须先确认终端那一半是好的。
         targetSdk = 35
-        versionCode = 45
-        versionName = "0.2.2-webview"
+        versionCode = 48
+        versionName = "0.2.5-webview"
     }
 
     lint {
