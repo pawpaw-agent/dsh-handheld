@@ -321,10 +321,13 @@
   }
   function closeConfirm() { $('confirmModal').hidden = true; confirmOpen = false; confirmAction = null; }
 
-  function openDiag() {
+  function openDiag(checkResult) {
     var text = '';
     try { text = hasNative() ? window.DshNative.diagnostics() : ''; } catch (e) { text = '读取诊断失败：' + e; }
-    $('diagText').textContent = text || '（无诊断信息）';
+    var header = checkResult ? checkResult + '\n\n' : '';
+    $('diagText').textContent = header + (text || '（无诊断信息）');
+    $('diagText').scrollTop = 0;
+    $('diagCopyBtn').disabled = !text;
     $('diagModal').hidden = false;
     diagOpen = true;
   }
@@ -357,7 +360,13 @@
     $('autoConnectSwitch').addEventListener('change', function () { nativeVoid('setAutoConnect', this.checked); });
     $('notifySwitch').addEventListener('change', function () { nativeVoid('setNotify', this.checked); });
 
-    $('diagBtn').addEventListener('click', openDiag);
+    $('diagBtn').addEventListener('click', function () { openDiag(); });
+    $('diagCheckBtn').addEventListener('click', function () {
+      var result = nativeJson('checkTunnel');
+      if (!result || !(result.started || result.busy)) { toast('当前没有可检测的隧道'); return; }
+      this.disabled = true;
+      this.textContent = '检测中…';
+    });
     $('diagCopyBtn').addEventListener('click', function () {
       var ok = nativeJson('copyText', 'DSH 诊断信息', $('diagText').textContent);
       toast(ok && ok.ok ? '已复制诊断信息' : '复制失败');
@@ -414,6 +423,12 @@
       render();
     },
     toast: function (msg) { toast(msg || ''); },
+    onTunnelCheck: function (result) {
+      $('diagCheckBtn').disabled = false;
+      $('diagCheckBtn').textContent = '检测隧道';
+      if (!diagOpen) return;
+      openDiag(result);
+    },
     onProbe: function (id, ok, ms) {
       var h = null;
       for (var i = 0; i < (state.hosts || []).length; i++) if (state.hosts[i].id === id) h = state.hosts[i];
