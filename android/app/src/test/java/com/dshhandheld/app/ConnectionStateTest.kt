@@ -23,7 +23,7 @@ class ConnectionStateTest {
 
     private fun connected(at: String): ConnectionState = ConnectionState().also {
         it.beginConnect(intent, openWeb = true)
-        it.dialConnected(at, authOk = true, open = true)
+        it.authCompleted(at, verified = true)
     }
 
     @Test
@@ -84,7 +84,7 @@ class ConnectionStateTest {
     fun `首次连接成功但取 token 失败时不导航并留在本地`() {
         val s = ConnectionState()
         s.beginConnect(intent, openWeb = true)
-        val effects = s.dialConnected(base, authOk = false, open = true)
+        val effects = s.authCompleted(base, verified = false)
         assertEquals(ConnectionPhase.CONNECTED, s.phase)
         assertEquals(base, s.connectedBase)
         assertEquals(ConnectionState.AUTH_FAILED_MESSAGE, s.webError)
@@ -99,7 +99,7 @@ class ConnectionStateTest {
     fun `认证成功后成功路径只发出一次打开网页`() {
         val s = ConnectionState()
         s.beginConnect(intent, openWeb = true)
-        val effects = s.dialConnected(base, authOk = true, open = true)
+        val effects = s.authCompleted(base, verified = true)
         assertEquals(listOf<ConnectionEffect>(StateChanged, OpenWeb(base)), effects)
         assertNull(s.webError)
         assertFalse(s.wantWeb)
@@ -110,7 +110,7 @@ class ConnectionStateTest {
         noOpen.beginConnect(intent, openWeb = false)
         assertEquals(
             listOf<ConnectionEffect>(StateChanged),
-            noOpen.dialConnected(base, authOk = true, open = false),
+            noOpen.authCompleted(base, verified = true),
         )
     }
 
@@ -120,7 +120,8 @@ class ConnectionStateTest {
         s.markWebVisible(true)
         s.reportWebError("页面加载失败：网络错误")
         assertEquals("页面加载失败：网络错误", s.webError)
-        val ready = s.webAuthReady(base)
+        s.openWebLive(base)
+        val ready = s.authCompleted(base, verified = true)
         assertEquals(listOf<ConnectionEffect>(StateChanged, OpenWeb(base)), ready)
         assertNull(s.webError)
         assertFalse(s.wantWeb)
@@ -142,15 +143,15 @@ class ConnectionStateTest {
     fun `认证失败时网页可见则回本地，本地时只更新错误`() {
         val onWeb = connected()
         onWeb.markWebVisible(true)
-        val effects = onWeb.authFailed()
+        val effects = onWeb.authCompleted(base, verified = false)
         assertEquals(listOf<ConnectionEffect>(ShowLocal, StateChanged), effects)
         assertFalse(onWeb.webVisible)
         assertEquals(ConnectionState.AUTH_FAILED_MESSAGE, onWeb.webError)
         assertFalse(onWeb.wantWeb)
-        assertTrue("本地已是同一认证错误时不重复刷新本地页", onWeb.authFailed().isEmpty())
+        assertTrue("本地已是同一认证错误时不重复刷新本地页", onWeb.authCompleted(base, verified = false).isEmpty())
 
         val local = connected()
-        val localEffects = local.authFailed()
+        val localEffects = local.authCompleted(base, verified = false)
         assertEquals(listOf<ConnectionEffect>(ShowLocal, StateChanged), localEffects)
         assertFalse(local.webVisible)
         assertEquals(ConnectionState.AUTH_FAILED_MESSAGE, local.webError)
@@ -225,9 +226,9 @@ class ConnectionStateTest {
         assertTrue(s.tunnelAlive(base).isEmpty())
         assertEquals(ConnectionPhase.CONNECTING, s.phase)
         assertNull(s.connectedBase)
-        assertTrue(s.baseChanged(base, live = true).isEmpty())
+        assertTrue(s.tunnelAlive(newBase).isEmpty())
         assertEquals(ConnectionPhase.CONNECTING, s.phase)
-        assertTrue(s.retryChanged(2, 100L, "boom", null, "boom").isEmpty())
+        assertTrue(s.retryChanged(RetryMirror(2, 100L, "boom"), "boom").isEmpty())
         assertEquals(ConnectionPhase.CONNECTING, s.phase)
         assertEquals(RetryMirror(), s.retry)
     }
@@ -235,30 +236,30 @@ class ConnectionStateTest {
     @Test
     fun `重试状态变化的各分支`() {
         val healthy = connected()
-        assertEquals(listOf<ConnectionEffect>(StateChanged), healthy.retryChanged(0, 0L, null, null, null))
+        assertTrue(healthy.retryChanged(RetryMirror(), null).isEmpty())
         assertEquals(ConnectionPhase.CONNECTED, healthy.phase)
         assertNull(healthy.error)
 
         val retrying = ConnectionState()
         retrying.beginConnect(intent, openWeb = true)
         retrying.dialFailed("permission denied", RetryMirror(1, 10L, "permission denied"))
-        retrying.retryChanged(2, 200L, "connection refused", null, null)
+        retrying.retryChanged(RetryMirror(2, 200L, "connection refused"), null)
         assertEquals(ConnectionPhase.RETRYING, retrying.phase)
         assertEquals(RetryMirror(2, 200L, "connection refused"), retrying.retry)
         assertTrue(retrying.error!!.contains("没有 SSH 服务"))
 
-        retrying.retryChanged(0, 0L, null, null, "boom")
+        retrying.retryChanged(RetryMirror(0, 0L, null), "boom")
         assertEquals(ConnectionPhase.FAILED, retrying.phase)
         assertEquals("boom", retrying.error)
 
         val timeout = ConnectionState()
         timeout.beginConnect(intent, openWeb = true)
         timeout.dialFailed("permission denied", RetryMirror(1, 10L, "permission denied"))
-        timeout.retryChanged(0, 0L, "timed out", null, null)
+        timeout.retryChanged(RetryMirror(0, 0L, "timed out"), null)
         assertEquals(ConnectionPhase.FAILED, timeout.phase)
         assertTrue(timeout.error!!.contains("连不上这台电脑"))
 
-        retrying.retryChanged(0, 0L, null, base, null)
+        retrying.tunnelAlive(base)
         assertEquals(ConnectionPhase.CONNECTED, retrying.phase)
         assertEquals(base, retrying.connectedBase)
         assertNull(retrying.error)
@@ -270,7 +271,7 @@ class ConnectionStateTest {
         s.beginConnect(intent, openWeb = true)
         s.dialFailed("timed out", RetryMirror(attempt = 1, nextAtMs = 10L, lastError = "timed out"))
         assertTrue(s.wantWeb)
-        val effects = s.autoRetryConnected(base)
+        val effects = s.tunnelAlive(base)
         assertEquals(listOf<ConnectionEffect>(StateChanged), effects)
         assertEquals(ConnectionPhase.CONNECTED, s.phase)
         assertEquals(base, s.connectedBase)
@@ -283,11 +284,11 @@ class ConnectionStateTest {
     @Test
     fun `基址变化更新连接基址`() {
         val s = connected()
-        val effects = s.baseChanged(newBase, live = true)
+        val effects = s.tunnelAlive(newBase)
         assertEquals(listOf<ConnectionEffect>(StateChanged), effects)
         assertEquals(ConnectionPhase.CONNECTED, s.phase)
         assertEquals(newBase, s.connectedBase)
-        assertTrue("无活隧道时不改状态", s.baseChanged("http://127.0.0.1:1", live = false).isEmpty())
+        assertTrue("旧地址的迟到取票不能回滚基址", s.authCompleted(base, verified = true).isEmpty())
         assertEquals(newBase, s.connectedBase)
     }
 
@@ -295,7 +296,7 @@ class ConnectionStateTest {
     fun `启动时复用已有隧道不拨号`() {
         val s = ConnectionState()
         s.markWebVisible(true)
-        val effects = s.startWithLive(base)
+        val effects = s.tunnelAlive(base)
         assertEquals(listOf<ConnectionEffect>(StateChanged), effects)
         assertEquals(ConnectionPhase.CONNECTED, s.phase)
         assertEquals(base, s.connectedBase)
@@ -303,7 +304,7 @@ class ConnectionStateTest {
         assertEquals(RetryMirror(), s.retry)
         assertTrue(s.webVisible)
         assertFalse("启动复用不是新的开页意愿", s.wantWeb)
-        assertTrue(s.startWithLive(base).isEmpty())
+        assertTrue(s.tunnelAlive(base).isEmpty())
     }
 
     @Test
@@ -344,11 +345,56 @@ class ConnectionStateTest {
     @Test
     fun `认证在后台补齐后清除认证错误`() {
         val s = connected()
-        s.authFailed()
+        s.authCompleted(base, verified = false)
         assertEquals(ConnectionState.AUTH_FAILED_MESSAGE, s.webError)
-        assertEquals(listOf<ConnectionEffect>(StateChanged), s.authEnsured(base))
+        assertEquals(listOf<ConnectionEffect>(StateChanged), s.authCompleted(base, verified = true))
         assertNull(s.webError)
-        assertTrue(s.authEnsured(base).isEmpty())
+        assertTrue(s.authCompleted(base, verified = true).isEmpty())
+    }
+
+    @Test
+    fun `认证完成只消费一次打开意愿且后台取票保留页面错误`() {
+        val s = connected()
+        s.reportWebError("HTTP 500")
+        assertTrue(s.authCompleted(base, verified = true).isEmpty())
+        assertEquals("HTTP 500", s.webError)
+        s.openWebLive(base)
+        assertEquals(listOf(StateChanged, OpenWeb(base)), s.authCompleted(base, verified = true))
+        assertTrue(s.authCompleted(base, verified = true).isEmpty())
+    }
+
+    @Test
+    fun `渲染进程退出后初次取票仍结束连接中但不导航`() {
+        val s = ConnectionState()
+        s.beginConnect(intent, openWeb = true)
+        s.markWebVisible(false)
+        assertEquals(listOf(StateChanged), s.authCompleted(base, verified = true))
+        assertEquals(ConnectionPhase.CONNECTED, s.phase)
+        assertFalse(s.wantWeb)
+    }
+
+    @Test
+    fun `断线和取消后到达的认证结果不能复活连接`() {
+        val s = connected()
+        s.openWebLive(base)
+        s.tunnelLost(RetryMirror(), "offline")
+        assertTrue(s.authCompleted(base, verified = true).isEmpty())
+        assertEquals(ConnectionPhase.FAILED, s.phase)
+        s.cancelled()
+        assertTrue(s.authCompleted(base, verified = false).isEmpty())
+        assertNull(s.webError)
+        assertEquals(ConnectionPhase.IDLE, s.phase)
+    }
+
+    @Test
+    fun `重试成功的快照不会重复触发恢复`() {
+        val s = ConnectionState()
+        s.beginConnect(intent, openWeb = true)
+        s.dialFailed("offline", RetryMirror(1))
+        s.tunnelAlive(base)
+        assertTrue(s.retryChanged(RetryMirror(), null).isEmpty())
+        assertEquals(listOf(OpenWeb(base)), s.authCompleted(base, verified = true))
+        assertTrue(s.tunnelAlive(base).isEmpty())
     }
 
     @Test

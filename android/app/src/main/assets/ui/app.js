@@ -498,7 +498,7 @@
         if (acquire('probe:' + id, 600)) { toast('正在测试连接…'); nativeVoid('probeHost', id); }
       } else if (act === 'delete' && host) {
         showConfirm('删除电脑', '确定删除「' + hostLabel(host) + '」吗？已保存的登录凭据也会一起删除。', '删除', function () {
-          if (!acquire('deleteHost', 400)) return;
+          if (!acquire('delete:' + id, 400)) return;
           var result = nativeJson('deleteHost', id);
           if (result && result.ok === true) {
             toast('已删除');

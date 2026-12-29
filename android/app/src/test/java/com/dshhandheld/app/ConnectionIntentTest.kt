@@ -84,7 +84,7 @@ class ConnectionIntentTest {
         assertNotNull(first)
         assertNull("正在打开时不重复发", tracker.begin(1L, base, force = false))
         assertTrue(tracker.isCurrent(first!!))
-        assertTrue(tracker.succeed(first))
+        assertTrue(tracker.finish(first, base, verified = true))
         assertNull("已打开后同一票据基址不重复打开", tracker.begin(1L, base, force = false))
     }
 
@@ -93,13 +93,13 @@ class ConnectionIntentTest {
         val tracker = WebOpenTracker()
         val base = "http://127.0.0.1:3080"
         val first = tracker.begin(1L, base, force = false)!!
-        assertTrue(tracker.fail(first))
+        assertTrue(tracker.finish(first, base, verified = false))
         val retry = tracker.begin(1L, base, force = false)!!
         val forced = tracker.begin(1L, base, force = true)!!
         assertFalse("被新请求取代的旧结果必须失效", tracker.isCurrent(retry))
         assertTrue(tracker.isCurrent(forced))
-        assertFalse(tracker.succeed(retry))
-        assertTrue(tracker.succeed(forced))
+        assertFalse(tracker.finish(retry, base, verified = true))
+        assertTrue(tracker.finish(forced, base, verified = true))
     }
 
     @Test
@@ -107,9 +107,9 @@ class ConnectionIntentTest {
         val tracker = WebOpenTracker()
         val base = "http://127.0.0.1:3080"
         val opened = tracker.begin(1L, base, force = false)!!
-        assertTrue(tracker.succeed(opened))
+        assertTrue(tracker.finish(opened, base, verified = true))
         assertNull(tracker.begin(1L, base, force = false))
-        tracker.interrupt()
+        tracker.reset()
         val reopened = tracker.begin(1L, base, force = false)
         assertNotNull(reopened)
         assertFalse(tracker.isCurrent(opened))
@@ -122,7 +122,7 @@ class ConnectionIntentTest {
         val inFlight = tracker.begin(1L, base, force = false)!!
         tracker.reset()
         assertFalse(tracker.isCurrent(inFlight))
-        assertFalse(tracker.succeed(inFlight))
+        assertFalse(tracker.finish(inFlight, base, verified = true))
         val next = tracker.begin(2L, base, force = false)
         assertNotNull(next)
         assertTrue(tracker.isCurrent(next!!))
@@ -135,6 +135,30 @@ class ConnectionIntentTest {
         val moved = tracker.begin(1L, "http://127.0.0.1:13080", force = false)!!
         assertFalse(tracker.isCurrent(old))
         assertTrue(tracker.isCurrent(moved))
+    }
+
+    @Test
+    fun `手动打开复用后台补票且回调只能交付一次`() {
+        val tracker = WebOpenTracker()
+        val base = "http://127.0.0.1:3080"
+        val pending = tracker.begin(5, base, force = false)!!
+        assertNull(tracker.begin(5, base, force = false, explicit = true))
+        assertTrue(tracker.finish(pending, base, verified = true))
+        assertFalse(tracker.finish(pending, base, verified = false))
+        assertNull(tracker.begin(5, base, force = false))
+        assertNotNull(tracker.begin(5, base, force = false, explicit = true))
+    }
+
+    @Test
+    fun `取票期间换端口或掉线不能记为打开成功`() {
+        val tracker = WebOpenTracker()
+        val base = "http://127.0.0.1:3080"
+        for (live in listOf(null, "http://127.0.0.1:13080")) {
+            val pending = tracker.begin(5, base, force = false)!!
+            assertFalse(tracker.finish(pending, live, verified = true))
+            assertFalse(tracker.isCurrent(pending))
+        }
+        assertNotNull(tracker.begin(5, base, force = false))
     }
 
     @Test

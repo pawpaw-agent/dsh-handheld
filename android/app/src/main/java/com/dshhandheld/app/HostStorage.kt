@@ -162,24 +162,32 @@ internal object HostStorage {
         return read
     }
 
-    /** 新增或更新并设为当前；损坏记录存在时拒绝写入，失败抛异常。 */
-    @Synchronized
-    fun upsert(prefs: SharedPreferences, config: SshConfig): SshConfig {
-        val read = ensureWritable(prefs)
-        val (hosts, saved) = upsertHosts(read.hosts, config, SshHosts.newId())
-        writeSnapshot(prefs, hosts, saved.id)
-        return saved
+    /** 只有提交成功才返回差异。重置隧道、回收私钥都以同一次事务为准。 */
+    class Change(val before: Read, val hosts: List<SshConfig>, val active: SshConfig?) {
+        val activeChanged: Boolean get() {
+            val old = before.hosts.firstOrNull { it.id == before.activeId }
+            return old?.id != active?.id || old?.fingerprint() != active?.fingerprint()
+        }
     }
 
-    /** 删除一条；删的若是当前那条，就把列表里第一条接上（没有则清空并移除 ssh_json）。 */
+    fun upsert(prefs: SharedPreferences, config: SshConfig): SshConfig =
+        checkNotNull(upsert(prefs) { config }.active)
+
     @Synchronized
-    fun remove(prefs: SharedPreferences, id: String): List<SshConfig> {
-        val read = ensureWritable(prefs)
-        val hosts = read.hosts.filterNot { it.id == id }
-        val active = SshHosts.activeAfterRemove(hosts, id, read.activeId)
+    fun upsert(prefs: SharedPreferences, build: (List<SshConfig>) -> SshConfig): Change {
+        val before = ensureWritable(prefs)
+        val (hosts, saved) = upsertHosts(before.hosts, build(before.hosts), SshHosts.newId())
+        writeSnapshot(prefs, hosts, saved.id)
+        return Change(before, hosts, saved)
+    }
+
+    @Synchronized
+    fun remove(prefs: SharedPreferences, id: String): Change {
+        val before = ensureWritable(prefs)
+        val hosts = before.hosts.filterNot { it.id == id }
+        val active = SshHosts.activeAfterRemove(hosts, id, before.activeId)
         writeSnapshot(prefs, hosts, active)
-        logI("已删除主机 $id，剩 ${hosts.size} 条，当前=${active.ifBlank { "无" }}")
-        return hosts
+        return Change(before, hosts, hosts.firstOrNull { it.id == active })
     }
 
     /** 只切当前，不改内容。id 不在列表里时退到第一条（避免 ssh_json 与 active 脱节）。 */

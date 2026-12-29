@@ -83,67 +83,34 @@ class CallbackGate {
     }
 }
 
-/**
- * Coalesces the several events that ask to open the DSH web page for the same
- * dial ticket and base (initial dial, Rust retry success, same-port recovery, base change).
- *
- * - the same key while an attempt is in flight or already opened is skipped unless forced;
- * - [interrupt] is called when the tunnel drops so a later recovery may open again;
- * - every new request supersedes old ones, so a slow token refresh for an old base/ticket
- *   cannot navigate after a newer request or a reset.
- */
-class WebOpenTracker {
-    private data class RequestKey(val ticket: Long, val base: String)
+/** 主线程独占。后台补票和开页共享请求，手动打开可复用正在执行的补票。 */
+internal class WebOpenTracker {
+    class Request(val ticket: Long, val base: String)
 
-    private var epoch = 0L
-    private var inFlight: RequestKey? = null
-    private var opened: RequestKey? = null
+    private var pending: Request? = null
+    private var completed: Request? = null
 
-    /** Returns a request id, or null when the same ticket+base is already opening/opened. */
-    @Synchronized
-    fun begin(ticket: Long, base: String, force: Boolean): Long? {
-        val key = RequestKey(ticket, base)
-        if (!force && (inFlight == key || opened == key)) return null
-        epoch++
-        inFlight = key
-        return epoch
+    fun begin(ticket: Long, base: String, force: Boolean, explicit: Boolean = false): Request? {
+        fun Request.matches() = this.ticket == ticket && this.base == base
+        if (!force && (pending?.matches() == true || (!explicit && completed?.matches() == true))) return null
+        completed = null
+        return Request(ticket, base).also { pending = it }
     }
 
-    @Synchronized
-    fun isCurrent(requestId: Long): Boolean = requestId == epoch
+    fun isCurrent(request: Request): Boolean = pending === request
 
-    /** Mark the navigation as handed to the Activity. Returns false if superseded. */
-    @Synchronized
-    fun succeed(requestId: Long): Boolean {
-        if (requestId != epoch) return false
-        opened = inFlight
-        inFlight = null
+    /** 消费一次回调。过期、已经交付、隧道被替换或换端口的结果不得改变界面。 */
+    fun finish(request: Request, liveBase: String?, verified: Boolean): Boolean {
+        if (!isCurrent(request)) return false
+        pending = null
+        if (request.base != liveBase) return false
+        if (verified) completed = request
         return true
     }
 
-    /** Open failed: allow the next request to retry the same ticket+base. */
-    @Synchronized
-    fun fail(requestId: Long): Boolean {
-        if (requestId != epoch) return false
-        inFlight = null
-        opened = null
-        return true
-    }
-
-    /** Tunnel went down: old in-flight results are stale and a recovery may reopen. */
-    @Synchronized
-    fun interrupt() {
-        epoch++
-        inFlight = null
-        opened = null
-    }
-
-    /** Cancel / switch / dispose: drop every pending and remembered open. */
-    @Synchronized
     fun reset() {
-        epoch++
-        inFlight = null
-        opened = null
+        pending = null
+        completed = null
     }
 }
 

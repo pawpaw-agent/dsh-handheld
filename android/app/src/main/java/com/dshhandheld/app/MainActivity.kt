@@ -16,7 +16,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CountDownTimer
 import android.os.Environment
-import android.os.Looper
 import android.os.Message
 import android.provider.MediaStore
 import android.text.InputType
@@ -55,8 +54,6 @@ import com.dshhandheld.diag.DiagLog
 import com.dshhandheld.diag.diagnosticSummary
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -610,7 +607,7 @@ class MainActivity : Activity() {
 
     private fun deleteUnusedKey(path: String) {
         if (path.isBlank()) return
-        // 必须用 HostStorage 快照：manager.hosts() 读取失败会返回空列表，可能误删仍被引用的私钥。
+        // 配置损坏不等于列表为空，不可误删仍有引用的私钥。
         val snapshot = runCatching { HostStorage.read(prefs) }.getOrNull()
         if (snapshot == null || snapshot.corrupt) {
             DiagLog.w(TAG, "释放私钥跳过：主机配置不可读")
@@ -620,48 +617,29 @@ class MainActivity : Activity() {
             .onFailure { DiagLog.w(TAG, "释放私钥失败：${it.javaClass.simpleName}") }
     }
 
+    // ConnectionManager.Listener 的投递点都在主线程，无须二次排队。
     private val bridgeListener = object : ConnectionManager.Listener {
         override fun onStateChanged() {
-            runOnUiThread {
-                if (!alive.get()) return@runOnUiThread
-                if (!webVisible) {
-                    if (!localPageLoading && !localPageReady) loadLocalPage()
-                    else if (localPageReady) pushState()
-                }
-            }
+            if (!alive.get() || webVisible) return
+            if (localPageReady) pushState() else if (!localPageLoading) loadLocalPage()
         }
 
         override fun onOpenWeb(base: String) {
-            runOnUiThread {
-                if (!alive.get()) return@runOnUiThread
-                if (!remoteOpenGate.isOpenAllowed) {
-                    // renderer 崩溃后禁止自动重开远程页面，避免崩溃→重载循环；只留在本地等用户显式打开。
-                    DiagLog.i(TAG, "onOpenWeb: renderer 崩溃后自动打开已抑制，保持本地连接页 base=$base")
-                    if (!webVisible && localPageReady) pushState()
-                    return@runOnUiThread
-                }
-                openRemote(base)
-            }
+            if (!alive.get()) return
+            if (remoteOpenGate.isOpenAllowed) openRemote(base) else onStateChanged()
         }
 
-        override fun onShowLocal() {
-            runOnUiThread { if (alive.get()) loadLocalPage() }
-        }
+        override fun onShowLocal() = loadLocalPage()
 
         override fun onToast(message: String) {
-            runOnUiThread {
-                if (!alive.get()) return@runOnUiThread
-                if (!webVisible && localPageReady) {
-                    callLocalJs("window.DshUi&&DshUi.toast(${JSONObject.quote(message)})")
-                } else Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
-            }
+            if (!alive.get()) return
+            if (!webVisible && localPageReady) {
+                callLocalJs("window.DshUi&&DshUi.toast(${JSONObject.quote(message)})")
+            } else Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
         }
 
         override fun onProbeResult(hostId: String, ok: Boolean, latencyMs: Long) {
-            runOnUiThread {
-                if (!alive.get() || webVisible || !localPageReady) return@runOnUiThread
-                callLocalJs("window.DshUi&&DshUi.onProbe(${JSONObject.quote(hostId)},$ok,$latencyMs)")
-            }
+            callLocalJs("window.DshUi&&DshUi.onProbe(${JSONObject.quote(hostId)},$ok,$latencyMs)")
         }
     }
 
@@ -673,52 +651,24 @@ class MainActivity : Activity() {
 
     private fun pushState() {
         if (!managerReady()) return
-        val state = buildStateJson()
-        lastStateJson = state
-        if (alive.get() && webViewUsable && !webVisible && localPageReady) {
-            runCatching { webView.evaluateJavascript("window.DshUi&&DshUi.onState($state);", null) }
-        }
+        lastStateJson = manager.stateJson(appVersion, rustVersion)
+        callLocalJs("window.DshUi&&DshUi.onState($lastStateJson);")
     }
 
-    private fun buildStateJson(): String {
-        if (!managerReady()) return "{}"
-        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName?.toString() ?: "?" }.getOrDefault("?")
-        val rust = runCatching { RustCore.version() }.getOrDefault("?")
-        return manager.stateJson(version, rust)
+    private val appVersion by lazy {
+        runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" }.getOrDefault("?")
     }
-
-    // ── NativeBridge (local H5 only) ───────────────────────────────────────
-
-    private fun onUiString(block: () -> String): String {
-        if (Looper.myLooper() == Looper.getMainLooper()) return block()
-        val latch = CountDownLatch(1)
-        var result = ""
-        var err: Throwable? = null
-        runOnUiThread {
-            try {
-                result = block()
-            } catch (t: Throwable) {
-                err = t
-            } finally {
-                latch.countDown()
-            }
-        }
-        latch.await(4, TimeUnit.SECONDS)
-        err?.let { throw it }
-        return result
-    }
-
-    private fun onUiVoid(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            block()
-        } else {
-            runOnUiThread(block)
-        }
-    }
+    private val rustVersion by lazy { runCatching { RustCore.version() }.getOrDefault("?") }
 
     inner class NativeBridge {
-        // A bridge from a previous document must not regain access on the next local load.
         private fun localOnly() = activeBridge === this && alive.get() && !webVisible
+        private val calls = LocalBridgeCalls(::localOnly, ::runOnUiThread)
+
+        private fun action(open: Boolean = false, block: () -> Unit): String = calls.call {
+            if (open) allowRemoteOpen()
+            block()
+            "{}"
+        }
 
         private val checking = AtomicBoolean()
         private val webVersion = runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull()
@@ -726,12 +676,9 @@ class MainActivity : Activity() {
             "(SDK ${Build.VERSION.SDK_INT})\nWebView ${webVersion ?: "?"}"
 
         @JavascriptInterface
-        fun ready() {
-            onUiVoid {
-                if (!localOnly()) return@onUiVoid
-                localPageReady = true
-                pushState()
-            }
+        fun ready() = calls.post {
+            localPageReady = true
+            pushState()
         }
 
         @JavascriptInterface
@@ -750,112 +697,61 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun refresh(): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
+        fun refresh(): String = calls.call {
             pushState()
             lastStateJson
         }
 
         @JavascriptInterface
-        fun saveHost(json: String): String = onUiString {
-            if (!localOnly()) return@onUiString "{\"ok\":false,\"error\":\"仅连接页可用\"}"
+        fun saveHost(json: String): String = calls.call("""{"ok":false,"error":"请返回连接页重试"}""") {
             val result = manager.saveHost(json)
-            // 保存成功后 H5 仍会调 discardKey；这里先释放待定导入文件（被主机引用则 KeyFiles 会保留），
-            // 兼容保存触发本地页重载导致旧桥随后失效的情况。
-            val saved = runCatching { JSONObject(result).optBoolean("ok") }.getOrDefault(false)
-            if (saved) releasePendingKey()
-            result
-        }
-
-        /** 私钥编辑器关闭时释放已导入但未保存的文件；保存过/仍被引用或主机列表不可读时保留。 */
-        @JavascriptInterface
-        fun discardKey(): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
-            releasePendingKey()
-            "{}"
+            if (result.optBoolean("ok")) releasePendingKey()
+            result.toString()
         }
 
         @JavascriptInterface
-        fun deleteHost(id: String): String = onUiString {
-            if (!localOnly()) return@onUiString "{\"ok\":false}"
-            manager.deleteHost(id)
-        }
+        fun discardKey(): String = action { releasePendingKey() }
 
         @JavascriptInterface
-        fun connectHost(id: String): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
-            allowRemoteOpen()
-            manager.connectHost(id)
-            "{}"
-        }
+        fun deleteHost(id: String): String = calls.call("""{"ok":false}""") { manager.deleteHost(id).toString() }
 
         @JavascriptInterface
-        fun connectActive(): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
-            allowRemoteOpen()
-            manager.connectActive()
-            "{}"
-        }
+        fun connectHost(id: String): String = action(open = true) { manager.connectHost(id) }
 
         @JavascriptInterface
-        fun cancel(): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
-            manager.cancel()
-            "{}"
-        }
+        fun connectActive(): String = action(open = true) { manager.connectActive() }
 
         @JavascriptInterface
-        fun disconnect(): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
-            manager.disconnect()
-            "{}"
-        }
+        fun cancel(): String = action { manager.cancel() }
 
         @JavascriptInterface
-        fun retry(): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
-            allowRemoteOpen()
-            manager.retry()
-            "{}"
-        }
+        fun disconnect(): String = action { manager.disconnect() }
 
         @JavascriptInterface
-        fun openWeb(): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
-            allowRemoteOpen()
-            manager.openWeb()
-            "{}"
-        }
+        fun retry(): String = action(open = true) { manager.retry() }
 
         @JavascriptInterface
-        fun setAutoConnect(enabled: Boolean): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
-            manager.setAutoConnect(enabled)
-            "{}"
-        }
+        fun openWeb(): String = action(open = true) { manager.openWeb() }
 
         @JavascriptInterface
-        fun setNotify(enabled: Boolean): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
-            if (!enabled) {
-                manager.setNotify(false)
-                return@onUiString "{}"
-            }
-            val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            if (granted) {
-                manager.setNotify(true)
-            } else {
+        fun setAutoConnect(enabled: Boolean): String = action { manager.setAutoConnect(enabled) }
+
+        @JavascriptInterface
+        fun setNotify(enabled: Boolean): String = action {
+            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
                 pendingNotifyRequest = true
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+            } else {
+                pendingNotifyRequest = false
+                manager.setNotify(enabled)
             }
-            "{}"
         }
 
         @JavascriptInterface
         fun pickKey(): String {
-            onUiVoid {
-                if (!localOnly()) return@onUiVoid
+            calls.post {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*" + "/" + "*"
@@ -872,18 +768,12 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun probeHost(id: String): String {
-            onUiVoid {
-                if (!localOnly()) return@onUiVoid
-                manager.probeHost(id)
-            }
+            calls.post { manager.probeHost(id) }
             return "{}"
         }
 
         @JavascriptInterface
-        fun resetKnownHosts(): String = onUiString {
-            if (!localOnly()) return@onUiString "{\"ok\":false}"
-            manager.resetKnownHosts()
-        }
+        fun resetKnownHosts(): String = calls.call("""{"ok":false}""") { manager.resetKnownHosts() }
 
         @JavascriptInterface
         fun diagnostics(): String {
@@ -916,8 +806,7 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun copyText(label: String, text: String): String = onUiString {
-            if (!localOnly()) return@onUiString "{}"
+        fun copyText(label: String, text: String): String = calls.call {
             val ok = runCatching {
                 val clipboard = getSystemService(ClipboardManager::class.java) ?: return@runCatching false
                 val clip = ClipData.newPlainText(label.ifBlank { "DSH" }, text)

@@ -272,7 +272,7 @@ object SshHosts {
     fun upsert(prefs: SharedPreferences, config: SshConfig): SshConfig = HostStorage.upsert(prefs, config)
 
     /** 删除一条；删的若是当前那条，就把列表里第一条接上（没有则清空当前并移除 ssh_json）。 */
-    fun remove(prefs: SharedPreferences, id: String): List<SshConfig> = HostStorage.remove(prefs, id)
+    fun remove(prefs: SharedPreferences, id: String): List<SshConfig> = HostStorage.remove(prefs, id).hosts
 
     /** 只切当前，不改内容。id 不在列表里时退到第一条（避免 ssh_json 与 active 脱节）。 */
     fun setActive(prefs: SharedPreferences, id: String) = HostStorage.setActive(prefs, id)

@@ -107,33 +107,11 @@ class DshApp : Application() {
     var lastTunnelError: String? = null
         private set
 
-    /** 隧道基址变化的订阅者（目前只有 MainActivity 订阅）。 */
+    /** 已在主线程校验隧道归属。只有 Rust Base 事件表示可打开网页，重试快照仅用于展示。 */
     interface TunnelObserver {
-        fun onTunnelBaseChanged(base: String) {}
-
-        /**
-         * 隧道「可用 ↔ 不可用」变了。
-         *
-         * 为什么要单独一条（2026-09-17 审计 H5）：看门狗的 `onStateChange` 原先只被
-         * [ensureTunnel] 写成一行日志，而界面判「连上没有」用的是 `sshTunnel != null` ——
-         * 看门狗重建失败时那个对象还在，于是界面稳定地显示「已连上电脑」、
-         * 点进去是死页面，只有切前后台才自愈。
-         */
-        fun onTunnelAliveChanged(alive: Boolean) {}
-
-        /**
-         * 自动重试状态变了（拨号失败 → 进入退避等待 / 开始拨号 / 拨通 / 被取消）。
-         *
-         * 参数与 [TunnelRetryState] 一一对应：[attempt] = 序列内第几次（**0 = 不在重试**），
-         * [nextAtMs] = 下一次拨号的时刻（[SystemClock.elapsedRealtime] 基准；0 = 正在拨号），
-         * [lastError] = 最近一次失败原因（Rust SSH 的原始机器文本，界面自己决定怎么翻译）。
-         *
-         * **带默认实现**：既有订阅者不必改动（目前只有 MainActivity 一处订阅）。
-         */
-        fun onRetryStateChanged(attempt: Int, nextAtMs: Long, lastError: String?) {}
-
-        /** 初始失败进入自动重试后拨通：界面据此补完 token/落盘/开屏，避免卡在「连接中…」。 */
-        fun onAutoRetryConnected(cfg: SshConfig, base: String) {}
+        fun onTunnelAvailable(base: String, changed: Boolean)
+        fun onTunnelLost()
+        fun onRetryStateChanged(retry: RetryMirror)
     }
 
     private val tunnelObservers = CopyOnWriteArrayList<TunnelObserver>()
@@ -193,20 +171,20 @@ class DshApp : Application() {
     /** No URL-keyed credentials: localhost:3080 may already be forwarding to a different PC. */
     internal fun webAuth(base: String): WebAuth? {
         val lease = owner.current ?: return null
-        return lease.auth?.takeIf { lease.tunnel.localBaseUrl == base && owner.current === lease }
+        return lease.auth?.takeIf { lease.tunnel.localBaseUrl == base && liveTunnel() === lease.tunnel && owner.current === lease }
     }
 
     /** Background only. Publication is conditional even if the SSH command finished after cancel. */
-    fun refreshLaunchToken(tunnel: SshTunnel?, remotePortOverride: Int? = null): String? {
+    internal fun refreshLaunchToken(tunnel: SshTunnel): WebAuth? {
         val lease = owner.current ?: return null
-        if (lease.tunnel !== tunnel || (remotePortOverride != null && remotePortOverride != lease.remotePort)) return null
+        if (lease.tunnel !== tunnel) return null
         val before = lease.auth
         val grant = owner.refresh(lease) { TokenFetcher.fetch(lease.tunnel, lease.remotePort) } ?: return null
         if (before !== grant) {
             DiagLog.i(TAG, "登录令牌已验证，更新事件订阅 dial=${lease.ticket}")
             syncEventsClient()
         }
-        return grant.token
+        return grant
     }
 
     /** Serialize subscription changes and notification delivery on the main thread.
@@ -291,11 +269,10 @@ class DshApp : Application() {
         turnNotifyHandler.postDelayed(pending, TURN_NOTIFY_IDLE_GRACE_MS)
     }
 
-    private fun notifyTunnelAlive(alive: Boolean) {
-        DiagLog.i(TAG, "隧道可用性：alive=$alive（通知 ${tunnelObservers.size} 个观察者）")
-        tunnelObservers.forEach { o ->
-            runCatching { o.onTunnelAliveChanged(alive) }
-                .onFailure { DiagLog.w(TAG, "观察者 onTunnelAliveChanged 抛异常：${it.message}") }
+    private inline fun notifyObservers(action: (TunnelObserver) -> Unit) {
+        tunnelObservers.forEach { observer ->
+            runCatching { action(observer) }
+                .onFailure { DiagLog.w(TAG, "隧道回调异常：${it.javaClass.simpleName}") }
         }
     }
 
@@ -437,7 +414,7 @@ class DshApp : Application() {
         sessionNames.clear()
         pendingTurnNotifications.values.forEach { turnNotifyHandler.removeCallbacks(it) }
         pendingTurnNotifications.clear()
-        retryState = TunnelRetryState()
+        retryState = RetryMirror()
         lastTunnelError = null
         if (old != null) {
             pendingClose = Thread({ old.close() }, "tunnel-close").apply { isDaemon = true; start() }
@@ -454,7 +431,7 @@ class DshApp : Application() {
         val t = build(cfg) ?: return null
         var published = false
         try {
-            observe(t, cfg, ticket)
+            observe(t, ticket)
             t.start()
             val base = t.localBaseUrl
             val waiting = if (base == null) t.retrySnapshot() else null
@@ -473,7 +450,7 @@ class DshApp : Application() {
         }
     }
 
-    private fun observe(t: SshTunnel, cfg: SshConfig, ticket: Long) {
+    private fun observe(t: SshTunnel, ticket: Long) {
         fun dispatch(action: () -> Unit) {
             retryHandler.post {
                 if (owner.generation == ticket && sshTunnel === t) action()
@@ -484,24 +461,19 @@ class DshApp : Application() {
             if (state.startsWith("failed") || state == "reconnecting") dispatch {
                 if (state.startsWith("failed")) lastTunnelError = t.lastError
                 stopEventsClient()
-                notifyTunnelAlive(false)
+                notifyObservers { it.onTunnelLost() }
             }
         }
         // Rust emits connected BEFORE Base. Only Base is safe to use for navigation.
-        t.onBaseUpdated = { base ->
+        t.onBaseUpdated = { base, changed ->
             dispatch {
                 if (base != t.localBaseUrl) return@dispatch
                 lastTunnelError = null
                 syncEventsClient()
-                notifyTunnelAlive(true)
+                notifyObservers { it.onTunnelAvailable(base, changed) }
             }
         }
-        t.onLocalBaseChanged = { base ->
-            dispatch {
-                if (base == t.localBaseUrl) tunnelObservers.forEach { it.onTunnelBaseChanged(base) }
-            }
-        }
-        t.onRetryEvent = { snapshot -> dispatch { handleRetry(t, cfg, snapshot) } }
+        t.onRetryEvent = { snapshot -> dispatch { handleRetry(snapshot) } }
     }
 
     // ── Rust 初始重试的状态适配（Kotlin 只保留 UI 观察）────────────────────
@@ -510,45 +482,29 @@ class DshApp : Application() {
     // Rust TunnelManager 持有；这里只把 Rust RetrySnapshot 映射成界面需要的
     // (attempt, nextAtMs, lastError) 并转发给 TunnelObserver，不再自己排定时器或拨号。
 
-    /**
-     * 自动重试的状态快照（给界面读）。
-     *
-     * [attempt] = 0 表示「不在重试」；[nextAtMs] 是下一次拨号的时刻，基准是
-     * [SystemClock.elapsedRealtime]（界面用 `nextAtMs - elapsedRealtime()` 算剩余秒数，
-     * 不受用户改系统时间影响），0 表示正在拨号、没有倒计时。
-     */
-    data class TunnelRetryState(
-        val attempt: Int = 0,
-        val nextAtMs: Long = 0L,
-        val lastError: String? = null,
-    )
-
     /** 把 Rust 快照回调切回主线程；只做状态映射，不发起任何拨号。 */
     private val retryHandler = Handler(Looper.getMainLooper())
 
-    @Volatile private var retryState = TunnelRetryState()
-    fun currentRetryState(): TunnelRetryState = retryState
+    @Volatile private var retryState = RetryMirror()
+    fun currentRetryState(): RetryMirror = retryState
 
-    private fun retryFrom(snapshot: RetrySnapshot): TunnelRetryState = when (snapshot.phase) {
-        RetryPhase.WAITING -> TunnelRetryState(snapshot.attempt,
+    private fun retryFrom(snapshot: RetrySnapshot): RetryMirror = when (snapshot.phase) {
+        RetryPhase.WAITING -> RetryMirror(snapshot.attempt,
             SystemClock.elapsedRealtime() + snapshot.nextInMs.coerceAtLeast(0), snapshot.lastError)
-        RetryPhase.DIALING -> TunnelRetryState(snapshot.attempt, 0L, snapshot.lastError)
-        RetryPhase.SUCCEEDED -> TunnelRetryState()
-        RetryPhase.EXHAUSTED -> TunnelRetryState(lastError = snapshot.lastError)
+        RetryPhase.DIALING -> RetryMirror(snapshot.attempt, 0L, snapshot.lastError)
+        RetryPhase.SUCCEEDED -> RetryMirror()
+        RetryPhase.EXHAUSTED -> RetryMirror(lastError = snapshot.lastError)
     }
 
-    private fun handleRetry(t: SshTunnel, cfg: SshConfig, snapshot: RetrySnapshot) {
+    private fun handleRetry(snapshot: RetrySnapshot) {
         val old = retryState
         if (snapshot.phase == RetryPhase.WAITING && old.attempt == snapshot.attempt && old.nextAtMs > 0) return
         val next = retryFrom(snapshot)
         retryState = next
         lastTunnelError = next.lastError
         DiagLog.i(TAG, "自动重试：${snapshot.phase} attempt=${snapshot.attempt} nextInMs=${snapshot.nextInMs}")
-        if (snapshot.phase == RetryPhase.SUCCEEDED) {
-            val base = t.localBaseUrl ?: return
-            tunnelObservers.forEach { it.onAutoRetryConnected(cfg, base) }
-        }
-        tunnelObservers.forEach { it.onRetryStateChanged(next.attempt, next.nextAtMs, next.lastError) }
+        // RetryPhase.SUCCEEDED follows Base; do not start another token exchange.
+        notifyObservers { it.onRetryStateChanged(next) }
     }
 
     private fun build(cfg: SshConfig): SshTunnel? {

@@ -21,9 +21,9 @@ sealed interface ConnectionEffect {
  * Pure connection state for the local page and the web gate.
  *
  * All transitions are main-thread only and return effects instead of touching Android.
- * Token discovery/refresh and the WebView stay in ConnectionManager; this class owns
+ * ConnectionManager handles token requests; MainActivity owns the WebView. This class owns
  * phase/error/base/retry/web-error/web-visible and the rules around them:
- * - a dial success only opens web after auth is ready (`dialConnected`/`webAuthReady`);
+ * - a dial success only opens web after auth is ready (`authCompleted`);
  * - a web/auth error always lands back on the local page (`ShowLocal`);
  * - while CONNECTING, tunnel events are ignored because the dial worker owns the outcome;
  * - events may request an open only when the user still wants web or is viewing web.
@@ -48,16 +48,28 @@ class ConnectionState {
 
     fun markWebVisible(visible: Boolean) {
         webVisible = visible
+        if (!visible) wantWeb = false
     }
 
-    /** Activity restarted with an already-live tunnel: reflect it without dialing. */
-    fun startWithLive(base: String): List<ConnectionEffect> {
+    /** 首次拨号由认证完成回调收尾。复用、恢复和显式打开共用其余状态迁移。 */
+    private fun setConnected(base: String): Boolean {
         val changed = phase != ConnectionPhase.CONNECTED || connectedBase != base ||
             error != null || retry != RetryMirror()
         phase = ConnectionPhase.CONNECTED
         connectedBase = base
         error = null
         retry = RetryMirror()
+        return changed
+    }
+
+    fun tunnelAlive(base: String): List<ConnectionEffect> {
+        if (phase == ConnectionPhase.CONNECTING || !setConnected(base)) return emptyList()
+        return listOf(ConnectionEffect.StateChanged)
+    }
+
+    fun openWebLive(base: String): List<ConnectionEffect> {
+        val changed = setConnected(base) || !wantWeb
+        wantWeb = true
         return if (changed) listOf(ConnectionEffect.StateChanged) else emptyList()
     }
 
@@ -100,61 +112,6 @@ class ConnectionState {
         return listOf(ConnectionEffect.StateChanged)
     }
 
-    /** Initial dial finished. A missing token never opens the web page. */
-    fun dialConnected(base: String, authOk: Boolean, open: Boolean): List<ConnectionEffect> {
-        phase = ConnectionPhase.CONNECTED
-        connectedBase = base
-        error = null
-        retry = RetryMirror()
-        wantWeb = false
-        val effects = mutableListOf<ConnectionEffect>()
-        if (authOk) {
-            webError = null
-            effects += ConnectionEffect.StateChanged
-            if (open) effects += ConnectionEffect.OpenWeb(base)
-        } else {
-            webError = AUTH_FAILED_MESSAGE
-            webVisible = false
-            effects += ConnectionEffect.ShowLocal
-            effects += ConnectionEffect.StateChanged
-        }
-        return effects
-    }
-
-    /** User explicitly asked to open the web UI while a tunnel is live. */
-    fun openWebLive(base: String): List<ConnectionEffect> {
-        val changed = phase != ConnectionPhase.CONNECTED || connectedBase != base ||
-            error != null || retry != RetryMirror() || !wantWeb
-        phase = ConnectionPhase.CONNECTED
-        connectedBase = base
-        error = null
-        retry = RetryMirror()
-        wantWeb = true
-        return if (changed) listOf(ConnectionEffect.StateChanged) else emptyList()
-    }
-
-    /** Rust initial retry succeeded. The manager then ensures auth and opens if wanted. */
-    fun autoRetryConnected(base: String): List<ConnectionEffect> {
-        phase = ConnectionPhase.CONNECTED
-        connectedBase = base
-        error = null
-        webError = null
-        retry = RetryMirror()
-        return listOf(ConnectionEffect.StateChanged)
-    }
-
-    /** Tunnel reported usable again (same-port recovery or retry success). */
-    fun tunnelAlive(base: String): List<ConnectionEffect> {
-        if (phase == ConnectionPhase.CONNECTING) return emptyList()
-        val changed = phase != ConnectionPhase.CONNECTED || connectedBase != base ||
-            error != null || retry != RetryMirror()
-        phase = ConnectionPhase.CONNECTED
-        connectedBase = base
-        error = null
-        retry = RetryMirror()
-        return if (changed) listOf(ConnectionEffect.StateChanged) else emptyList()
-    }
-
     /** Tunnel reported unusable while the manager still owns a session. */
     fun tunnelLost(retryState: RetryMirror, rawError: String?): List<ConnectionEffect> {
         if (phase == ConnectionPhase.CONNECTING) return emptyList()
@@ -167,90 +124,43 @@ class ConnectionState {
         return listOf(ConnectionEffect.StateChanged)
     }
 
-    /** Mirror Rust retry snapshots; the dial worker owns CONNECTING. */
-    fun retryChanged(
-        attempt: Int,
-        nextAtMs: Long,
-        lastError: String?,
-        liveBase: String?,
-        fallbackRawError: String?,
-    ): List<ConnectionEffect> {
-        if (phase == ConnectionPhase.CONNECTING) return emptyList()
-        retry = RetryMirror(attempt, nextAtMs, lastError)
-        if (phase == ConnectionPhase.CONNECTED) return listOf(ConnectionEffect.StateChanged)
-        if (attempt > 0) {
+    /** 仅 Base 表示隧道已就绪；Rust 的重试成功快照不是第二次连接。 */
+    fun retryChanged(next: RetryMirror, fallbackRawError: String?): List<ConnectionEffect> {
+        if (phase == ConnectionPhase.CONNECTING || phase == ConnectionPhase.CONNECTED || next == retry) {
+            return emptyList()
+        }
+        retry = next
+        val last = next.lastError
+        if (next.attempt > 0) {
             phase = ConnectionPhase.RETRYING
-            if (!lastError.isNullOrBlank()) error = message(lastError, lastError)
-        } else {
-            when {
-                liveBase != null -> {
-                    phase = ConnectionPhase.CONNECTED
-                    connectedBase = liveBase
-                    error = null
-                }
-                phase == ConnectionPhase.RETRYING && !lastError.isNullOrBlank() -> {
-                    phase = ConnectionPhase.FAILED
-                    error = message(lastError, lastError)
-                }
-                phase == ConnectionPhase.RETRYING -> {
-                    phase = ConnectionPhase.FAILED
-                    error = message(fallbackRawError, "连接失败")
-                }
+            if (!last.isNullOrBlank()) error = message(last, last)
+        } else if (phase == ConnectionPhase.RETRYING) {
+            phase = ConnectionPhase.FAILED
+            error = message(last?.takeIf { it.isNotBlank() } ?: fallbackRawError, "连接失败")
+        }
+        return listOf(ConnectionEffect.StateChanged)
+    }
+
+    /** 首拨、手动打开、后台补票和恢复共用此出口。按完成时的意愿决定是否导航。 */
+    fun authCompleted(base: String, verified: Boolean): List<ConnectionEffect> {
+        val initial = phase == ConnectionPhase.CONNECTING
+        if (initial) setConnected(base)
+        if (phase != ConnectionPhase.CONNECTED || connectedBase != base) return emptyList()
+        if (!verified) {
+            if (!webVisible && webError == AUTH_FAILED_MESSAGE) {
+                wantWeb = false
+                return emptyList()
             }
+            return reportWebError(AUTH_FAILED_MESSAGE)
         }
-        return listOf(ConnectionEffect.StateChanged)
-    }
-
-    /** Tunnel local base changed (usually a new forwarded port). */
-    fun baseChanged(base: String, live: Boolean): List<ConnectionEffect> {
-        if (phase == ConnectionPhase.CONNECTING) return emptyList()
-        if (!live) return emptyList()
-        phase = ConnectionPhase.CONNECTED
-        connectedBase = base
-        error = null
-        retry = RetryMirror()
-        return listOf(ConnectionEffect.StateChanged)
-    }
-
-    /** Token is verified for [base]; only now may the web page be opened. */
-    fun webAuthReady(base: String): List<ConnectionEffect> {
-        val changed = phase != ConnectionPhase.CONNECTED || connectedBase != base ||
-            error != null || webError != null || retry != RetryMirror()
-        phase = ConnectionPhase.CONNECTED
-        connectedBase = base
-        error = null
-        webError = null
-        retry = RetryMirror()
+        val open = wantWeb || webVisible
         wantWeb = false
-        val effects = mutableListOf<ConnectionEffect>()
-        if (changed) effects += ConnectionEffect.StateChanged
-        effects += ConnectionEffect.OpenWeb(base)
-        return effects
-    }
-
-    /** Auth was ensured without navigating (events subscription / later open). */
-    fun authEnsured(base: String): List<ConnectionEffect> {
-        var changed = false
-        if (webError == AUTH_FAILED_MESSAGE) {
-            webError = null
-            changed = true
+        val clearError = webError != null && (open || webError == AUTH_FAILED_MESSAGE)
+        if (clearError) webError = null
+        return buildList {
+            if (initial || clearError) add(ConnectionEffect.StateChanged)
+            if (open) add(ConnectionEffect.OpenWeb(base))
         }
-        if (phase == ConnectionPhase.CONNECTED && connectedBase != base) {
-            connectedBase = base
-            changed = true
-        }
-        return if (changed) listOf(ConnectionEffect.StateChanged) else emptyList()
-    }
-
-    /** Token could not be verified; never navigate, return to the local page. */
-    fun authFailed(): List<ConnectionEffect> {
-        val wasVisible = webVisible
-        val same = webError == AUTH_FAILED_MESSAGE
-        webError = AUTH_FAILED_MESSAGE
-        webVisible = false
-        wantWeb = false
-        if (same && !wasVisible) return emptyList()
-        return listOf(ConnectionEffect.ShowLocal, ConnectionEffect.StateChanged)
     }
 
     /** WebView main-frame error: always return to the local page and show the reason. */

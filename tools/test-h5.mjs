@@ -407,6 +407,18 @@ async function main() {
       assert.equal(await evalPage("document.querySelectorAll('#hostList .host-card').length"), 1);
     });
 
+    await runTest("快速确认删除：同一台去重，不同电脑各提交一次", async () => {
+      await freshPage();
+      const hostB = { ...hostA, id: "h2", host: "192.168.1.11", active: false };
+      await pushState(baseState({ hosts: [hostA, hostB], activeId: "h1" }));
+      await resetCalls();
+      await evalPage(`for (const id of ["h1", "h1", "h2"]) {
+        document.querySelector('#hostList button[data-act="delete"][data-id="' + id + '"]').click();
+        document.getElementById("confirmOk").click();
+      }`);
+      assert.deepEqual(await calls(), [["deleteHost", "h1"], ["deleteHost", "h2"]]);
+    });
+
     await runTest("删除成功：仅成功后提示已删除，并更新空列表", async () => {
       await freshPage();
       await pushState(baseState({ hosts: [hostA], activeId: "h1" }));

@@ -2,7 +2,7 @@
 
 **把 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）装进口袋的 Android 客户端。**
 
-> **2026-12-28 · 0.2.8-webview**：本地 H5 连接页通过仅限本地文档的 `NativeBridge` 调用 Android，远程页面由 WebView 显示。`ConnectionManager` 负责界面连接状态，`DshApp` 持有进程内隧道和认证，Rust 核心负责 SSH 及重试。
+> **2026-12-29 · 0.2.9-webview**：`ConnectionManager` 统一协调拨号、恢复和网页认证，`HostCatalog` 管理主机编辑和本地页面可见字段。`DshApp` 持有进程内隧道和登录票，Rust 负责 SSH 与重试。仅本地连接页可以使用 `NativeBridge`。
 
 **服务端零改动**：不用装服务端插件，也不需要 `--host 0.0.0.0`。
 

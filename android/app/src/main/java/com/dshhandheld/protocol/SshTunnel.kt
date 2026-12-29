@@ -18,7 +18,7 @@ import uniffi.dsh_core.TunnelManager
  * - `nudgeNow()` 清零失败计数并立即打断退避睡眠
  *
  * Kotlin 只做两件事：启动 Rust 监督器，并把 Rust 事件队列转成 [onStateChange] /
- * [onLocalBaseChanged] / [onRetryEvent] 回调（事件泵线程，500ms 轮询）。
+ * [onBaseUpdated] / [onRetryEvent] 回调（事件泵线程，500ms 轮询）。
  *
  * 本地端口候选（[PORT_CANDIDATES]）默认 3080，被占用时退到 13080；端口稳定关系到 WebView
  * origin / cookie / localStorage 的连续性。
@@ -61,11 +61,8 @@ class SshTunnel(
 
     @Volatile var onStateChange: ((String) -> Unit)? = null
 
-    /** 本地端口/基址变化（断线重连后会更换端口）；调用方需据此重新加载。 */
-    @Volatile var onLocalBaseChanged: ((String) -> Unit)? = null
-
-    /** 每次收到 Base 事件都调用（含同端口重连，changed=false）；用于同步事件流生命周期。 */
-    @Volatile var onBaseUpdated: ((String) -> Unit)? = null
+    /** 每次连接成功只发一次：初次和同端口恢复 changed=false，换端口为 true。 */
+    @Volatile var onBaseUpdated: ((base: String, changed: Boolean) -> Unit)? = null
 
     /** Rust 初始自动重试状态（由 Rust TunnelManager 驱动并持久重试，Kotlin 只做 UI 适配）。 */
     @Volatile var onRetryEvent: ((RetrySnapshot) -> Unit)? = null
@@ -126,12 +123,8 @@ class SshTunnel(
                 }
                 is TunnelEvent.Base -> {
                     localBaseUrl = event.base
-                    runCatching { onBaseUpdated?.invoke(event.base) }
+                    runCatching { onBaseUpdated?.invoke(event.base, event.changed) }
                         .onFailure { DiagLog.w(TAG, "onBaseUpdated failed: ${it.message}") }
-                    if (event.changed) {
-                        runCatching { onLocalBaseChanged?.invoke(event.base) }
-                            .onFailure { DiagLog.w(TAG, "onLocalBaseChanged failed: ${it.message}") }
-                    }
                 }
                 TunnelEvent.BaseCleared -> localBaseUrl = null
             }
