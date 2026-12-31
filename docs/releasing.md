@@ -1,6 +1,7 @@
 # 发布说明的公共部分
 
 本文件是各版本发布说明（`docs/release-notes-0.1.*.md`）共用内容的**唯一出处**。
+本文件是各版本发布说明（`docs/release-notes-*.md`）共用内容的**唯一出处**。
 发布说明只写本版差异，安装 / 许可 / 依赖上限一律链到此处，避免三份逐字重复而各自漂移。
 
 ## 安装
@@ -17,9 +18,10 @@
    **电脑登录密码**（隧道用）即可。
 
 **签名兼容性**：0.1.2 及更早用 debug 签名，0.1.3 起改用独立 release 签名（证书 SHA-256
-`a9401663…78e7`，0.1.4 至 0.1.13 / 0.2.0 一直是同一个）。签名不同的包
+`a9401663…78e7`，0.1.4 至 0.1.13 / 0.2.0 / 0.2.9-webview 一直是同一个）。签名不同的包
 Android 不允许覆盖安装，必须先卸载旧版（已保存的连接配置会一并清除）；0.2.0
-（versionCode 42）可直接覆盖安装 0.1.3 及以上的任意版本。
+（versionCode 42）与 0.2.9-webview（versionCode 52）均可直接覆盖安装 0.1.3 及以上的
+正式发布版。0.2.1–0.2.8 为内部开发版，从未单独发布 Release。
 
 ## 许可
 
@@ -37,18 +39,20 @@ Android 不允许覆盖安装，必须先卸载旧版（已保存的连接配置
 
 | 组件 | 许可 | 来源 |
 |---|---|---|
-| `androidx.core:core-ktx` | Apache-2.0 | Gradle 依赖 |
-| Compose / activity-compose / coroutines | Apache-2.0 | Gradle 依赖 |
-| JNA (`net.java.dev.jna:jna`) | Apache-2.0 / LGPL-2.1 双许可 | Gradle 依赖 |
-| `com.github.termux.termux-app:terminal-emulator:0.118.1` | Apache-2.0 | Gradle 依赖（JitPack，仅纯 Java VT 状态机；`libtermux.so` 已从 APK 排除，不引入 `termux-shared`/GPL-only 文件/本地 PTY）；许可证文本见 `android/app/src/main/assets/licenses/Termux-terminal-emulator-Apache-2.0.txt` |
-| `org.jsoup:jsoup:1.21.2` | MIT | Gradle 依赖（HTML 预览白名单静态净化） |
-| `com.caverock:androidsvg-aar:1.4` | Apache-2.0 | Gradle 依赖（SVG 预览） |
+| `androidx.core:core-ktx:1.18.0` | Apache-2.0 | Gradle 依赖 |
+| JNA (`net.java.dev.jna:jna:5.19.1`) | Apache-2.0 / LGPL-2.1 双许可 | Gradle 依赖（UniFFI 绑定加载 `libdsh_core.so`） |
 | Rust 核心及其 crates | 本项目 GPL-3.0；第三方 crates 各自声明 | `rust/Cargo.lock`、`libdsh_core.so` |
 
-电脑上的 dsh web **不在 APK 里**：App 通过 Rust SSH 隧道 + Remote API 访问它，**不再用 WebView 加载网页**（WebView 降级壳已于 2026-12-18 整体移除）。
+原生 Compose UI、原生终端、markdown-renderer、jsoup、AndroidSVG、PDFBox、Termux
+terminal-emulator 等已于 2026-12-28 随原生界面整体移除，不在当前 APK 里。
+
+电脑上的 dsh web **不在 APK 里**：App 通过 Rust SSH 隧道连接它，并在全屏 WebView 中
+加载 dsh 官方前端（页面零注入）。当前是 **WebView-only** 架构：本地 H5 连接页
+（`assets/ui`）负责主机与连接管理，远程页只加载 dsh 页面。
 手机端适配层的注入前后移除过多轮：2026-09-25 首次移除，2026-10-08 以纯注入恢复，
 2026-10-15 再次移除；2026-10-30 曾以 App 侧注入短暂恢复，**2026-11-05 起彻底零注入**
-（最后一轮见 `docs/handheld-injection-sidebar.md`）；2026-12-18 移除 WebView 壳。更早 vendored 的第三方
+（最后一轮见 `docs/handheld-injection-sidebar.md`）；2026-12-18 曾移除 WebView 壳，
+2026-12-28 切回并定为 WebView-only、同时移除原生 UI。更早 vendored 的第三方
 dsh-web-mobile 及其许可证已于 2026-09-13 删除。
 
 ### Dropbear 移除
@@ -62,7 +66,7 @@ Dropbear 的 `dbclient` / `dropbearkey` / `dropbearconvert` 二进制、`scripts
 
 ## 依赖升级上限（结论）
 
-工具链：Gradle **9.7.1** + AGP **9.4.0** + **KGP 2.4.21**（通过顶级 buildscript classpath 覆盖 AGP 内置的 2.2.10）+ Compose 编译插件 **2.4.21** + **JDK 21**，
+工具链：Gradle **9.7.1** + AGP **9.4.0** + AGP 内置 Kotlin **2.2.10** + **JDK 21**，
 `compileSdk` **37** / `targetSdk` **35**（2026-09-22 从 34 升上来，见下）/ `minSdk` 26。`org.jetbrains.kotlin.android`
 插件已移除：AGP 9 起 `android.builtInKotlin` 默认 true，再应用它会直接构建失败。同理
 `android.kotlinOptions{}` 也没了（内置 Kotlin 的 `jvmTarget` 默认取 `compileOptions.targetCompatibility`，
@@ -70,17 +74,18 @@ Dropbear 的 `dbclient` / `dropbearkey` / `dropbearconvert` 二进制、`scripts
 `buildscript { classpath(...) }` —— **不能**再用 `plugins{}` 块（AGP 9 起 KGP 是 AGP 的运行时依赖，
 在 `plugins{}` 里声明它是非法组合）。
 
-2026-12-20 流式 Markdown 升级已采用该方式：markdown-renderer **0.46.0** 要求 Kotlin 2.4.21、
-`minCompileSdk=37`、Compose 1.12.1 和 Java 21 字节码；因此 KGP/Compose 插件升到 2.4.21、
-JDK 升到 **21**（构建与 JVM 测试运行）、`compileSdk` 升到 37、`buildToolsVersion=37.0.0`，
-Compose BOM 升到 2026.08.00（解析 Compose 1.12.1）；`targetSdk` 仍显式固定 35，未跟随。
+当前 APK 运行时依赖只剩 `androidx.core:core-ktx:1.18.0` 与 JNA（见上表）。历史上
+2026-12-20 曾为 markdown-renderer 0.46 升到 KGP 2.4.21、Compose、JDK 21 与 compileSdk 37；
+2026-12-28 原生 UI 删除后 KGP 回到 AGP 内置的 2.2.10，JDK 21、`compileSdk` 37、
+`buildToolsVersion=37.0.0` 保留。`targetSdk` 仍显式固定 35，未跟随。
 
-依赖升级上限受**两个独立约束**，必须同时满足：① AAR 元数据的 `minCompileSdk` ≤ 当前
-`compileSdk`（37）；② 传递依赖的 `kotlin-stdlib` metadata 版本 ≤ Kotlin 编译器可读上限
-（当前 KGP 2.4.21）。第②条曾把项目锁死 —— Kotlin 1.9.22 最多读到 metadata 2.0.0，而
-`core-ktx` 从 1.16 起引入 `kotlin-stdlib:2.1.20`（metadata 2.1.0），一升就编译失败
-（`Module was compiled with an incompatible version of Kotlin`）；2.4.21 下限制已解除。
-`core-ktx` 仍 pin 在 **1.18.0**（1.19.0 的 compileSdk 37 门槛现已满足，留作单独变更）。
+依赖升级上限曾受**两个独立约束**，必须同时满足：① AAR 元数据的 `minCompileSdk` ≤ 当前
+`compileSdk`（37）；② 传递依赖的 `kotlin-stdlib` metadata 版本 ≤ Kotlin 编译器可读上限。
+第②条曾把项目锁死 —— Kotlin 1.9.22 最多读到 metadata 2.0.0，而 `core-ktx` 从 1.16 起
+引入 `kotlin-stdlib:2.1.20`（metadata 2.1.0），一升就编译失败
+（`Module was compiled with an incompatible version of Kotlin`）；原生 UI 删除后依赖面已
+缩小到上表两件。`core-ktx` 仍 pin 在 **1.18.0**（1.19.0 的 compileSdk 37 门槛现已满足，
+留作单独变更）。
 
 > **`targetSdk` 为什么不跟着 `compileSdk` 一起升**：`compileSdk` 只决定能调用哪些 API，
 > `targetSdk` 决定系统按哪一版的行为对待 App，后者是运行时行为变更，每一步都要真机回归。
