@@ -1,0 +1,41 @@
+name: Upload release asset
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.9-webview)'
+        required: true
+        type: string
+      run_id:
+        description: 'CI run ID that produced the dsh-handheld-release artifact'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release APK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p upload
+          gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -n dsh-handheld-release -D upload
+          test -s upload/app-release.apk
+
+      - name: Attach APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="${TAG#v}"
+          asset="dsh-handheld-${version}.apk"
+          mv upload/app-release.apk "upload/$asset"
+          sha256sum "upload/$asset"
+          gh release view "$TAG" -R "$github.repository" --json tagName >/dev/null
+          gh release upload "$TAG" "upload/$asset" -R "$github.repository" --clobber
