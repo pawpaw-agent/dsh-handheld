@@ -37,5 +37,5 @@ jobs:
           asset="dsh-handheld-${version}.apk"
           mv upload/app-release.apk "upload/$asset"
           sha256sum "upload/$asset"
-          gh release view "$TAG" -R "$github.repository" --json tagName >/dev/null
-          gh release upload "$TAG" "upload/$asset" -R "$github.repository" --clobber
+          gh release view "$TAG" -R "${{ github.repository }}" --json tagName >/dev/null
+          gh release upload "$TAG" "upload/$asset" -R "${{ github.repository }}" --clobber
