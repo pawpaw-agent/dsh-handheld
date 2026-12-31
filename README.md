@@ -58,7 +58,7 @@ SSH 本地端口转发让服务端**仍然认为请求来自本机**，因此是
 - `DshStream`：阻塞式 `next(timeout)` / `shutdown()`。
 - 事件客户端：`HarnessEventsClient` 通过 Rust `DshClient.eventsStream()` 订阅 Host `api-session/status` / `api-session/added`，用于任务完成通知与 `pageBusy`，并自动把其他 waterfall 回 `next`。
 
-旧的 dropbear `dbclient` / `dropbearkey` / `dropbearconvert` 子进程方案已随 Rust SSH 内核替换而移除；APK 不再打包这些二进制。当前仅构建 **arm64-v8a**（Rust core 与 APK 均只含 arm64）。
+旧的 dropbear `dbclient` / `dropbearkey` / `dropbearconvert` 子进程方案已随 Rust SSH 内核替换而移除；APK 不再打包这些二进制。当前 Rust 核心仅构建 **arm64-v8a**；APK 内 `libdsh_core.so` 只有 arm64-v8a（JNA 的 `libjnidispatch.so` 仍会打进它自带的各 ABI）。
 
 ---
 

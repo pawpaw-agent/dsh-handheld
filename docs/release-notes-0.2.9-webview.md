@@ -17,7 +17,7 @@ versionCode 52。
 - Rust `TunnelManager` 接管完整隧道状态机：russh 连接、密码与私钥认证（OpenSSH/PEM，支持带口令私钥）、known_hosts 校验与 TOFU、本地端口转发。
 - 真流量健康探针：30s/5s 节奏、连续 4 次失败重建、5s/15s/45s 退避、`nudge` 立即重试、网络恢复唤醒、失败原因与事件队列。
 - token 自动获取：收集 journald/运行日志候选并逐个回环验证；`DshClient` 完成 unary RPC（会话列表/事件/创建/提示/取消等），并在共享 `/api/remote.mux` WebSocket 上按 `streamId` 多路复用（`session/follow`、`$events`、`workspace/follow`）。
-- 旧 dropbear 二进制、构建脚本与许可证资产删除；仅构建 arm64-v8a（Rust 核心与 APK）。
+- 旧 dropbear 二进制、构建脚本与许可证资产删除；Rust 核心仅构建 arm64-v8a（APK 内 `libdsh_core.so` 只有 arm64-v8a，JNA 的 `libjnidispatch.so` 仍包含其自带各 ABI）。
 
 ## 🔐 连接、认证与多主机
 
@@ -49,5 +49,5 @@ versionCode 52。
 ## 📦 升级
 
 - 签名与 0.1.3 起的正式版一致（`a9401663…78e7`），可直接覆盖安装 0.1.3 及以上的正式发布版（含 0.2.0）；versionCode 52。
-- minSdk 26 / targetSdk 35 / compileSdk 37；仅 arm64-v8a。
+- minSdk 26 / targetSdk 35 / compileSdk 37；Rust 核心仅支持 arm64-v8a。
 - 依赖：`androidx.core:core-ktx:1.18.0`、JNA 5.19.1、Rust 核心（russh/tokio/reqwest/tokio-tungstenite/UniFFI 等）。详见 [releasing.md](releasing.md)。
